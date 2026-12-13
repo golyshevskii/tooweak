@@ -1,11 +1,13 @@
 [package]
 name = "tooweak"
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 description = "Finds weak Python tests: mutates one expression and reports the changes your tests did not notice."
 license = "MIT"
 repository = "https://github.com/golyshevskii/tooweak"
 rust-version = "1.98"
+# DO NOT ADD `publish = false` HERE: it silently turns release-plz off (no bump, changelog, tag or
+# release). Publishing is disabled by `[workspace] publish = false` in release-plz.toml instead.
 
 [lints.rust]
 unsafe_code = "deny"

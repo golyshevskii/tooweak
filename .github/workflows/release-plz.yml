@@ -1,0 +1,137 @@
+name: Release-plz
+
+# Version bumps and CHANGELOG.md are generated from the Conventional Commits, never written by hand.
+# All configuration lives in release-plz.toml, and that is also the ONE place registry publishing is
+# switched off (`[workspace] publish = false`). It is deliberately NOT set in Cargo.toml, where the
+# same key would disable release-plz altogether — Cargo.toml carries a comment explaining why.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  # Opens/updates the Release PR: bumps `[package] version` in Cargo.toml and rewrites CHANGELOG.md.
+  release-pr:
+    name: release-pr
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    # Never cancel a half-finished release PR — `cancel-in-progress: true` here could leave the
+    # branch pushed but the PR unopened.
+    concurrency:
+      group: release-plz-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A queued run would otherwise fork the release branch from a stale `github.sha` and tag a
+          # tree that misses later PRs. Removes the cause; the `release` job refuses the outcome.
+          ref: main
+          # release-plz reads every commit since the last tag to compute the bump; a shallow clone
+          # gives it nothing to read.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # No toolchain step: rustup reads rust-toolchain.toml.
+      - name: Run release-plz
+        uses: release-plz/action@2eb1d8bcb770b4c48ccfaad919734b38b51958c9 # v0.5.131
+        with:
+          command: release-pr
+        env:
+          # Not the default GITHUB_TOKEN: its PRs trigger no workflows, so the Release PR would never
+          # get its required checks. Fine-grained PAT, Contents + Pull requests read/write.
+          GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}
+
+  # Tags and creates the GitHub release once the Release PR is merged. `release_always = false` in
+  # release-plz.toml means an ordinary commit on main does nothing here.
+  release:
+    name: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: read
+    # Tagging is not idempotent: two concurrent `release` jobs would race for one tag. Never cancel
+    # a half-finished release.
+    concurrency:
+      group: release-plz-release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The tree about to be tagged must be the tree that landed on main. A merge-commit release
+      # keeps the stale fork point, so later PRs can be missing from the tag.
+      # HEAD is the merge, `HEAD^2` the commit release-plz tags; a non-merge HEAD passes. Only a
+      # release is refused: it is detected by the `Cargo.toml` version moving, not by commit text.
+      # Runs before tagging and fails closed on unresolvable refs.
+      - name: Refuse to tag a tree that is not main's
+        run: |
+          set -euo pipefail
+
+          head=$(git rev-parse --verify "HEAD^{commit}")
+          head_tree=$(git rev-parse --verify "HEAD^{tree}")
+          if [ -z "$head" ] || [ -z "$head_tree" ]; then
+            echo "FAIL: unresolved input (main commit '$head', main tree '$head_tree')." >&2
+            exit 1
+          fi
+
+          if ! release=$(git rev-parse --verify --quiet "HEAD^2"); then
+            echo "OK: HEAD is not a merge commit, so the only commit release-plz can tag is HEAD."
+            exit 0
+          fi
+
+          before=$(git show "$release^:Cargo.toml" | sed -n 's/^version = "\(.*\)"$/\1/p')
+          after=$(git show "$release:Cargo.toml" | sed -n 's/^version = "\(.*\)"$/\1/p')
+
+          # Exactly one top-of-line `version = "…"`, or refuse: the read is lexical, and a decoy
+          # version in another table would read as "no bump" and skip the tree check. Zero matches
+          # (`version.workspace = true`) is refused too.
+          before_n=$(printf '%s' "$before" | grep -c . || true)
+          after_n=$(printf '%s' "$after" | grep -c . || true)
+          if [ "$before_n" != "1" ] || [ "$after_n" != "1" ]; then
+            echo "FAIL: Cargo.toml must hold exactly one top-of-line 'version = \"…\"' for this check to" >&2
+            echo "      be unambiguous; found $before_n at $release^ and $after_n at $release." >&2
+            exit 1
+          fi
+
+          if [ "$before" = "$after" ]; then
+            echo "OK: $release leaves the package version at $after, so it is not a release commit."
+            echo "    release_always = false, so this push creates no tag and there is no tree to guard."
+            exit 0
+          fi
+
+          release_tree=$(git rev-parse --verify "$release^{tree}")
+          if [ -z "$release_tree" ]; then
+            echo "FAIL: unresolved input (release tree of $release is empty)." >&2
+            exit 1
+          fi
+
+          echo "main            $head ($head_tree)"
+          echo "to be tagged    $release ($release_tree)"
+
+          if [ "$release_tree" != "$head_tree" ]; then
+            echo "FAIL: $release would be tagged with tree $release_tree, but main carries $head_tree." >&2
+            echo "      Everything merged after the release branch forked is missing from the tag:" >&2
+            git diff --stat "$release" "$head" >&2
+            exit 1
+          fi
+
+          echo "OK: the commit release-plz will tag carries main's tree."
+
+      - name: Run release-plz
+        uses: release-plz/action@2eb1d8bcb770b4c48ccfaad919734b38b51958c9 # v0.5.131
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}
+          # No CARGO_REGISTRY_TOKEN: a backstop. `[workspace] publish = false` in release-plz.toml
+          # is the switch that keeps crates.io off.

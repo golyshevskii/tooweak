@@ -1,0 +1,20 @@
+# release-plz owns the version and CHANGELOG.md: it opens the Release PR from Conventional Commits and,
+# once merged, tags `vX.Y.Z` and creates the GitHub release. Policy: CONTRIBUTING.md.
+
+[workspace]
+# Nothing is published: not to crates.io here, and the wheel build for PyPI does not exist yet.
+# NOT via `publish = false` in Cargo.toml: that form makes release-plz skip the package entirely.
+publish = false
+
+# Release only when the Release PR is merged, not on every push to main.
+release_always = false
+
+# cargo-semver-checks compares a library's public Rust API; tooweak is a binary with none.
+semver_check = false
+
+git_tag_enable = true
+git_release_enable = true
+
+# The last version comes from the git tag: the crate is never on crates.io, so without this release-plz
+# finds no previous release and never bumps. It refuses a dirty tree and runs `cargo package`.
+git_only = true
