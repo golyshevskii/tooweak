@@ -1,0 +1,987 @@
+//! `tooweak check` end to end on copies of `tests/fixtures/shop`, a synthetic pytest project.
+//!
+//! The tests need `uv` on `PATH`: it builds one virtual environment per Python version under
+//! Cargo's target directory, with pinned pytest, pytest-xdist and pytest-cov.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::{Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use tempfile::TempDir;
+
+const PACKAGES: [&str; 3] = ["pytest==9.2.0", "pytest-xdist==3.9.0", "pytest-cov==7.0.0"];
+const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/shop");
+
+/// The `bin` directory of a virtual environment with `PACKAGES` on Python `version`.
+fn venv(version: &str) -> PathBuf {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("venv-{version}"));
+    let bin = dir.join("bin");
+    if dir.join("ready").exists() {
+        return bin;
+    }
+    let _ = fs::remove_dir_all(&dir);
+    let made = Command::new("uv")
+        .args(["venv", "--seed", "--quiet", "--python", version])
+        .arg(&dir)
+        .status()
+        .expect("uv runs");
+    assert!(made.success(), "uv venv failed");
+    let installed = Command::new(bin.join("python"))
+        .args([
+            "-m",
+            "pip",
+            "install",
+            "--quiet",
+            "--disable-pip-version-check",
+        ])
+        .args(PACKAGES)
+        .status()
+        .expect("pip runs");
+    assert!(installed.success(), "pip install failed");
+    fs::write(dir.join("ready"), "").expect("the marker is written");
+    bin
+}
+
+fn python313() -> &'static PathBuf {
+    static BIN: OnceLock<PathBuf> = OnceLock::new();
+    BIN.get_or_init(|| venv("3.13"))
+}
+
+fn copy(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("a directory is created");
+    for entry in fs::read_dir(from).expect("the fixture is readable") {
+        let entry = entry.expect("an entry");
+        let name = entry.file_name();
+        if name == "__pycache__" || name == ".pytest_cache" {
+            continue;
+        }
+        if entry.file_type().expect("a file type").is_dir() {
+            copy(&entry.path(), &to.join(name));
+        } else {
+            fs::copy(entry.path(), to.join(name)).expect("a file is copied");
+        }
+    }
+}
+
+/// A fresh copy of the fixture project.
+fn project() -> TempDir {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    copy(Path::new(FIXTURE), dir.path());
+    dir
+}
+
+fn write(dir: &Path, name: &str, text: &str) {
+    let path = dir.join(name);
+    fs::create_dir_all(path.parent().expect("a parent")).expect("a directory is created");
+    fs::write(path, text).expect("a file is written");
+}
+
+fn path_with(bin: &Path) -> String {
+    format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    )
+}
+
+fn command(dir: &Path, bin: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tooweak"));
+    command
+        .args(args)
+        .current_dir(dir)
+        .env("PATH", path_with(bin))
+        .env_remove("PYTHONPATH")
+        .env_remove("PYTEST_ADDOPTS");
+    command
+}
+
+fn tooweak(dir: &Path, args: &[&str]) -> Output {
+    command(dir, python313(), args)
+        .output()
+        .expect("tooweak runs")
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn summary(out: &Output) -> String {
+    text(&out.stdout)
+        .lines()
+        .last()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn findings(out: &Output) -> Vec<String> {
+    text(&out.stdout)
+        .lines()
+        .filter(|line| line.contains(" the tests passed with this change"))
+        .map(|line| line.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        .collect()
+}
+
+fn checked(out: &Output) -> String {
+    summary(out)
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Every file of the project but caches, with its content.
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(dir: &Path, found: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in fs::read_dir(dir).expect("readable").flatten() {
+            let name = entry.file_name();
+            if name == "__pycache__" || name == ".pytest_cache" || name == ".git" {
+                continue;
+            }
+            if entry.path().is_dir() {
+                walk(&entry.path(), found);
+            } else {
+                found.insert(entry.path(), fs::read(entry.path()).expect("readable"));
+            }
+        }
+    }
+    let mut found = BTreeMap::new();
+    walk(dir, &mut found);
+    found
+}
+
+/// The original code runs when the project imports it normally, bytecode cache included.
+fn assert_original_code_runs(dir: &Path) {
+    let out = Command::new(python313().join("python"))
+        .args([
+            "-c",
+            "from shop.cart import shipping, discount; from shop.config import currency; \
+             from shop.tax import tax; \
+             assert (shipping(1200), discount(1300), currency({'currency': 'USD'}), tax(1000)) \
+             == (0, 1100, 'USD', 200), 'mutated code ran'",
+        ])
+        .current_dir(dir)
+        .env("PYTHONPATH", "src")
+        .output()
+        .expect("python runs");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+}
+
+/// A killed orphan stays a zombie until init reaps it, so give it two seconds to disappear.
+fn assert_dead(pid: &str) {
+    let started = Instant::now();
+    loop {
+        let alive = Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !alive {
+            return;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "process {pid} survived"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn reports_only_the_mutation_no_test_notices() {
+    let project = project();
+    let dir = project.path();
+    let log = dir.join("..").join(format!(
+        "{}.log",
+        dir.file_name().expect("a name").to_string_lossy()
+    ));
+    let before = snapshot(dir);
+    let out = command(dir, python313(), &["check"])
+        .env("SHOP_RUN_LOG", &log)
+        .output()
+        .expect("tooweak runs");
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert_eq!(findings(&out), ["src/shop/config.py:5: TWK004"], "{stdout}");
+    assert!(
+        stdout.contains(
+            "  - return settings.get(\"currency\") or DEFAULT_CURRENCY\n  + return DEFAULT_CURRENCY\n  executed by: tests/test_config.py::test_default_currency\n"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        summary(&out).starts_with(
+            "checked 12 mutations: 11 noticed by the tests, 1 not noticed, 0 without a reliable answer; 0 not executed by any test; baseline "
+        ),
+        "{stdout}"
+    );
+    let runs = fs::read_to_string(&log).expect("the tests logged their runs");
+    let _ = fs::remove_file(&log);
+    let mut tests_per_run: BTreeMap<&str, usize> = BTreeMap::new();
+    for line in runs.lines() {
+        *tests_per_run
+            .entry(line.split(' ').next().unwrap_or_default())
+            .or_default() += 1;
+    }
+    let full = tests_per_run.values().filter(|count| **count == 7).count();
+    assert_eq!(tests_per_run.len(), 17, "{runs}");
+    assert_eq!(full, 5, "baseline plus four confirmations: {runs}");
+    assert_eq!(snapshot(dir), before, "the project changed");
+    assert_original_code_runs(dir);
+}
+
+#[test]
+fn xdist_and_a_test_path_in_the_command_give_the_same_result() {
+    let project = project();
+    let dir = project.path();
+    let config = fs::read_to_string(dir.join("pyproject.toml")).expect("readable");
+    write(
+        dir,
+        "pyproject.toml",
+        &format!(
+            "{config}\n[tool.tooweak]\npytest = [\"python\", \"-m\", \"pytest\", \"-n\", \"2\", \"tests\"]\n"
+        ),
+    );
+    let out = tooweak(dir, &["check"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert_eq!(findings(&out), ["src/shop/config.py:5: TWK004"]);
+    assert!(summary(&out).starts_with("checked 12 mutations: 11 noticed"));
+}
+
+#[test]
+fn a_coverage_threshold_does_not_turn_passing_tests_into_a_failure() {
+    let project = project();
+    let dir = project.path();
+    let tax = fs::read_to_string(dir.join("src/shop/tax.py")).expect("readable");
+    write(
+        dir,
+        "src/shop/tax.py",
+        &format!("{tax}\n\ndef unused() -> None:\n    pass\n"),
+    );
+    let pytest = ["-m", "pytest", "--cov=shop", "--cov-fail-under=100"];
+    let plain = Command::new(python313().join("python"))
+        .args(pytest)
+        .current_dir(dir)
+        .output()
+        .expect("pytest runs");
+    assert_eq!(
+        plain.status.code(),
+        Some(1),
+        "the threshold must fail the plain run"
+    );
+    assert!(
+        text(&plain.stdout).contains("7 passed"),
+        "{}",
+        text(&plain.stdout)
+    );
+    let config = fs::read_to_string(dir.join("pyproject.toml")).expect("readable");
+    write(
+        dir,
+        "pyproject.toml",
+        &format!(
+            "{config}\n[tool.tooweak]\npytest = [\"python\", \"{}\"]\n",
+            pytest.join("\", \"")
+        ),
+    );
+    let out = tooweak(dir, &["check"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert_eq!(findings(&out), ["src/shop/config.py:5: TWK004"]);
+}
+
+#[test]
+fn paths_limit_the_mutations_to_those_files() {
+    let project = project();
+    let out = tooweak(project.path(), &["check", "src/shop/cart.py"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(checked(&out), "checked 6 mutations");
+}
+
+#[test]
+fn a_multi_line_comparison_is_executed_and_an_unused_function_is_counted() {
+    let project = project();
+    let dir = project.path();
+    write(
+        dir,
+        "src/shop/limits.py",
+        "def within(value: int, limit: int) -> bool:\n    return (\n        value\n        >=\n        limit\n    )\n\n\ndef unused(value: int) -> int:\n    return value + 1\n",
+    );
+    write(
+        dir,
+        "tests/test_limits.py",
+        "from shop.limits import within\n\n\ndef test_within() -> None:\n    assert within(2, 1)\n",
+    );
+    let out = tooweak(dir, &["check", "src/shop/limits.py"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert_eq!(findings(&out), ["src/shop/limits.py:4: TWK001"]);
+    assert!(
+        summary(&out).contains("; 2 not executed by any test;"),
+        "{}",
+        summary(&out)
+    );
+}
+
+#[test]
+fn code_run_by_hooks_around_tests_is_attributed_to_no_test() {
+    let project = project();
+    let dir = project.path();
+    write(
+        dir,
+        "src/shop/audit.py",
+        "def audit(name: str) -> str:\n    return name.upper()\n",
+    );
+    let conftest = fs::read_to_string(dir.join("tests/conftest.py")).expect("readable");
+    write(
+        dir,
+        "tests/conftest.py",
+        &format!(
+            "{conftest}\n\ndef pytest_runtest_logstart(nodeid: str) -> None:\n    from shop.audit import audit\n\n    audit(nodeid)\n\n\ndef pytest_runtest_logfinish(nodeid: str) -> None:\n    from shop.audit import audit\n\n    audit(nodeid)\n\n\ndef pytest_sessionfinish() -> None:\n    from shop.audit import audit\n\n    audit(\"end\")\n"
+        ),
+    );
+    let out = tooweak(dir, &["check", "src/shop/audit.py"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(
+        summary(&out).starts_with("checked 0 mutations: 0 noticed by the tests, 0 not noticed, 0 without a reliable answer; 1 not executed by any test;"),
+        "{}",
+        summary(&out)
+    );
+}
+
+#[test]
+fn a_helper_under_testpaths_is_never_changed() {
+    let project = project();
+    let dir = project.path();
+    let config = fs::read_to_string(dir.join("pyproject.toml")).expect("readable");
+    write(
+        dir,
+        "pyproject.toml",
+        &config.replace(
+            "testpaths = [\"tests\"]",
+            "testpaths = [\"tests\", \"checks\"]",
+        ),
+    );
+    write(
+        dir,
+        "checks/helpers.py",
+        "def double(value: int) -> int:\n    return value * 2\n",
+    );
+    write(
+        dir,
+        "checks/test_double.py",
+        "from helpers import double\n\n\ndef test_double() -> None:\n    assert double(2) >= 1\n",
+    );
+    let out = tooweak(dir, &["check", "checks"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(
+        summary(&out).starts_with("checked 0 mutations: 0 noticed by the tests, 0 not noticed, 0 without a reliable answer; 0 not executed"),
+        "{}",
+        summary(&out)
+    );
+}
+
+#[test]
+fn a_suppression_comment_skips_one_rule_on_one_line() {
+    let project = project();
+    let dir = project.path();
+    let source = fs::read_to_string(dir.join("src/shop/config.py")).expect("readable");
+    write(
+        dir,
+        "src/shop/config.py",
+        &source.replace("DEFAULT_CURRENCY\n", "DEFAULT_CURRENCY  # !TWK004\n"),
+    );
+    let out = tooweak(dir, &["check", "src/shop/config.py"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(checked(&out), "checked 2 mutations");
+}
+
+#[test]
+fn failing_tests_stop_before_any_mutation() {
+    let project = project();
+    let dir = project.path();
+    write(
+        dir,
+        "tests/test_broken.py",
+        "def test_broken() -> None:\n    assert False\n",
+    );
+    let out = tooweak(dir, &["check"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("1 tests fail without any mutation")
+            && stderr.contains("tests/test_broken.py::test_broken"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn no_collected_test_is_an_error() {
+    let project = project();
+    let dir = project.path();
+    let config = fs::read_to_string(dir.join("pyproject.toml")).expect("readable");
+    write(
+        dir,
+        "pyproject.toml",
+        &format!(
+            "{config}\n[tool.tooweak]\npytest = [\"python\", \"-m\", \"pytest\", \"-k\", \"no_such_test\"]\n"
+        ),
+    );
+    let out = tooweak(dir, &["check"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        text(&out.stderr).contains("pytest collected no tests"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn an_unknown_setting_is_named() {
+    let project = project();
+    let dir = project.path();
+    let config = fs::read_to_string(dir.join("pyproject.toml")).expect("readable");
+    write(
+        dir,
+        "pyproject.toml",
+        &format!("{config}\n[tool.tooweak]\nexlude = []\n"),
+    );
+    let out = tooweak(dir, &["check"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        text(&out.stderr).contains("`exlude`"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn python_below_3_12_is_refused_with_the_reason() {
+    let project = project();
+    let out = command(project.path(), &venv("3.11"), &["check"])
+        .output()
+        .expect("tooweak runs");
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("tooweak needs Python 3.12 or newer, found 3.11"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_busy_monitoring_tool_id_is_skipped_and_none_free_is_an_error() {
+    let project = project();
+    let dir = project.path();
+    let conftest = fs::read_to_string(dir.join("tests/conftest.py")).expect("readable");
+    write(
+        dir,
+        "tests/conftest.py",
+        &format!(
+            "{conftest}\nimport sys\n\nfor _tool in (4, 5):\n    sys.monitoring.use_tool_id(_tool, \"other\")\n"
+        ),
+    );
+    let out = tooweak(dir, &["check", "src/shop/config.py"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert_eq!(findings(&out), ["src/shop/config.py:5: TWK004"]);
+
+    write(
+        dir,
+        "tests/conftest.py",
+        &format!(
+            "{conftest}\nimport sys\n\nfor _tool in range(6):\n    sys.monitoring.use_tool_id(_tool, \"other\")\n"
+        ),
+    );
+    let out = tooweak(dir, &["check"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        text(&out.stderr).contains("every sys.monitoring tool id is taken"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn the_project_sitecustomize_still_runs_and_the_mutation_still_applies() {
+    let project = project();
+    let dir = project.path();
+    let mark = dir.join("..").join(format!(
+        "{}.site",
+        dir.file_name().expect("a name").to_string_lossy()
+    ));
+    write(
+        dir,
+        "site/sitecustomize.py",
+        "import os\n\nopen(os.environ[\"SHOP_SITE_MARK\"], \"a\").close()\n",
+    );
+    let out = command(dir, python313(), &["check", "src/shop/config.py"])
+        .env("PYTHONPATH", dir.join("site"))
+        .env("SHOP_SITE_MARK", &mark)
+        .output()
+        .expect("tooweak runs");
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert_eq!(findings(&out), ["src/shop/config.py:5: TWK004"]);
+    assert!(mark.exists(), "the project's sitecustomize did not run");
+    let _ = fs::remove_file(mark);
+}
+
+const HANG: &str = "\
+import time
+
+
+def wait_until(done) -> None:
+    while not done():
+        time.sleep(0.01)
+";
+
+const HANG_TEST: &str = "\
+import os
+import subprocess
+import sys
+
+from shop.wait import wait_until
+
+
+def test_wait_until() -> None:
+    child = subprocess.Popen([sys.executable, \"-c\", \"import time; time.sleep(600)\"])
+    pids = os.environ[\"SHOP_PIDS\"]
+    with open(os.path.join(pids, str(child.pid)), \"w\") as file:
+        file.write(str(child.pid))
+    try:
+        wait_until(lambda: True)
+    finally:
+        child.kill()
+";
+
+fn hanging_project() -> (TempDir, PathBuf) {
+    let project = project();
+    write(project.path(), "src/shop/wait.py", HANG);
+    write(project.path(), "tests/test_wait.py", HANG_TEST);
+    let pids = project.path().join("..").join(format!(
+        "{}.pids",
+        project
+            .path()
+            .file_name()
+            .expect("a name")
+            .to_string_lossy()
+    ));
+    fs::create_dir_all(&pids).expect("a directory is created");
+    (project, pids)
+}
+
+fn pids(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .expect("readable")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn a_hanging_mutation_is_killed_with_its_children_and_only_timeouts_exit_two() {
+    let (project, pid_dir) = hanging_project();
+    let before = snapshot(project.path());
+    let out = command(project.path(), python313(), &["check", "src/shop/wait.py"])
+        .env("SHOP_PIDS", &pid_dir)
+        .output()
+        .expect("tooweak runs");
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("src/shop/wait.py:5: TWK003 no reliable answer: timed out"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("no checked mutation got a reliable answer"),
+        "{stderr}"
+    );
+    assert!(
+        summary(&out).starts_with("checked 1 mutations: 0 noticed by the tests, 0 not noticed, 1 without a reliable answer"),
+        "{}",
+        summary(&out)
+    );
+    let found = pids(&pid_dir);
+    assert_eq!(found.len(), 2, "baseline and mutant children: {found:?}");
+    for pid in found {
+        assert_dead(&pid);
+    }
+    let _ = fs::remove_dir_all(pid_dir);
+    assert_eq!(snapshot(project.path()), before, "the project changed");
+}
+
+#[test]
+fn an_interrupt_kills_the_tests_and_leaves_the_project_unchanged() {
+    let (project, pid_dir) = hanging_project();
+    let before = snapshot(project.path());
+    let child = command(project.path(), python313(), &["check", "src/shop/wait.py"])
+        .env("SHOP_PIDS", &pid_dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("tooweak starts");
+    let started = Instant::now();
+    while pids(&pid_dir).len() < 2 {
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the mutant run never started"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    let sent = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(sent.success());
+    let out = child.wait_with_output().expect("tooweak ends");
+    assert!(
+        started.elapsed() < Duration::from_secs(9),
+        "the interrupt waited for the timeout"
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        text(&out.stderr).contains("interrupted"),
+        "{}",
+        text(&out.stderr)
+    );
+    for pid in pids(&pid_dir) {
+        assert_dead(&pid);
+    }
+    let _ = fs::remove_dir_all(pid_dir);
+    assert_eq!(snapshot(project.path()), before, "the project changed");
+    assert_original_code_runs(project.path());
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git runs");
+    assert!(out.status.success(), "git {args:?}: {}", text(&out.stderr));
+}
+
+/// The fixture committed on `main`, with `.gitignore` for caches.
+fn repository() -> TempDir {
+    let project = project();
+    let dir = project.path();
+    write(dir, ".gitignore", "__pycache__/\n.pytest_cache/\n");
+    git(dir, &["init", "--quiet", "-b", "main"]);
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "--quiet", "-m", "start"]);
+    project
+}
+
+fn edit(dir: &Path, name: &str, from: &str, to: &str) {
+    let source = fs::read_to_string(dir.join(name)).expect("readable");
+    assert!(source.contains(from), "{name} lacks {from:?}");
+    write(dir, name, &source.replacen(from, to, 1));
+}
+
+#[test]
+fn diff_with_only_a_code_line_changed_checks_that_line() {
+    let repo = repository();
+    let dir = repo.path();
+    edit(
+        dir,
+        "src/shop/cart.py",
+        "if discount(total) >= LIMIT:",
+        "if LIMIT <= discount(total):",
+    );
+    let out = tooweak(dir, &["check", "--diff", "main"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(checked(&out), "checked 1 mutations");
+}
+
+#[test]
+fn diff_with_only_a_test_changed_checks_the_code_it_executes() {
+    let repo = repository();
+    let dir = repo.path();
+    edit(
+        dir,
+        "tests/test_cart.py",
+        "assert discount(100) == 100",
+        "assert discount(300) == 300",
+    );
+    let out = tooweak(dir, &["check", "--diff", "main"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(checked(&out), "checked 3 mutations");
+}
+
+#[test]
+fn diff_with_both_changed_checks_each_place_once() {
+    let repo = repository();
+    let dir = repo.path();
+    edit(dir, "src/shop/cart.py", "else total", "else (total)");
+    edit(
+        dir,
+        "tests/test_cart.py",
+        "assert discount(100) == 100",
+        "assert discount(300) == 300",
+    );
+    git(dir, &["commit", "--quiet", "-am", "feature"]);
+    let out = tooweak(dir, &["check", "--diff", "HEAD~1"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(checked(&out), "checked 3 mutations");
+}
+
+#[test]
+fn diff_without_changes_runs_no_test() {
+    let repo = repository();
+    let dir = repo.path();
+    let log = dir.join("run.log");
+    let out = command(dir, python313(), &["check", "--diff", "main"])
+        .env("SHOP_RUN_LOG", &log)
+        .output()
+        .expect("tooweak runs");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "nothing to check: no Python file changed since main\n"
+    );
+    assert!(!log.exists(), "tests ran");
+}
+
+#[test]
+fn diff_counts_an_untracked_test_file_as_new_tests() {
+    let repo = repository();
+    let dir = repo.path();
+    write(
+        dir,
+        "tests/test_new.py",
+        "from shop.cart import shipping\n\n\ndef test_new() -> None:\n    assert shipping(5000) == 0\n",
+    );
+    let out = tooweak(dir, &["check", "--diff", "main"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(checked(&out), "checked 5 mutations");
+}
+
+#[test]
+fn diff_counts_a_test_that_lost_an_assert_as_changed() {
+    let repo = repository();
+    let dir = repo.path();
+    edit(
+        dir,
+        "tests/test_cart.py",
+        "    assert discount(100) == 100\n",
+        "",
+    );
+    let out = tooweak(dir, &["check", "--diff", "main"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(checked(&out), "checked 3 mutations");
+}
+
+#[test]
+fn diff_outside_test_bodies_changes_every_test_of_the_file() {
+    let repo = repository();
+    let dir = repo.path();
+    edit(
+        dir,
+        "tests/test_cart.py",
+        "import os\n",
+        "import math\nimport os\n",
+    );
+    let out = tooweak(dir, &["check", "--diff", "main"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(checked(&out), "checked 6 mutations");
+}
+
+#[test]
+fn diff_outside_a_repository_is_an_error() {
+    let project = project();
+    let out = tooweak(project.path(), &["check", "--diff", "main"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("git"), "{}", text(&out.stderr));
+}
+
+#[test]
+fn a_collection_error_in_the_baseline_is_an_error() {
+    let project = project();
+    let dir = project.path();
+    let config = fs::read_to_string(dir.join("pyproject.toml")).expect("readable");
+    write(
+        dir,
+        "pyproject.toml",
+        &format!(
+            "{config}\n[tool.tooweak]\npytest = [\"python\", \"-m\", \"pytest\", \"--continue-on-collection-errors\"]\n"
+        ),
+    );
+    write(
+        dir,
+        "tests/test_broken_import.py",
+        "import no_such_module\n",
+    );
+    let out = tooweak(dir, &["check"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
+    assert!(
+        text(&out.stderr).contains("collect"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn a_session_that_crashes_after_its_tests_is_no_answer() {
+    let project = project();
+    let dir = project.path();
+    let conftest = fs::read_to_string(dir.join("tests/conftest.py")).expect("readable");
+    write(
+        dir,
+        "tests/conftest.py",
+        &format!(
+            "{conftest}\n\ndef pytest_sessionfinish() -> None:\n    if os.environ.get(\"TOOWEAK_TARGET\"):\n        raise RuntimeError(\"crash\")\n"
+        ),
+    );
+    let out = tooweak(dir, &["check", "src/shop/config.py"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
+    assert!(findings(&out).is_empty(), "{}", text(&out.stdout));
+}
+
+#[test]
+fn a_single_line_function_counts_as_executed() {
+    let project = project();
+    let dir = project.path();
+    write(dir, "src/shop/one.py", "def one() -> int: return 1\n");
+    write(
+        dir,
+        "tests/test_one.py",
+        "from shop.one import one\n\n\ndef test_one() -> None:\n    one()\n",
+    );
+    let out = tooweak(dir, &["check", "src/shop/one.py"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
+    assert_eq!(findings(&out), ["src/shop/one.py:1: TWK005"]);
+}
+
+#[test]
+fn testpaths_globs_exclude_their_helpers() {
+    let project = project();
+    let dir = project.path();
+    let config = fs::read_to_string(dir.join("pyproject.toml")).expect("readable");
+    write(
+        dir,
+        "pyproject.toml",
+        &config.replace(
+            "testpaths = [\"tests\"]",
+            "testpaths = [\"tests\", \"pkg/*/checks\"]",
+        ),
+    );
+    write(
+        dir,
+        "pkg/foo/checks/helpers.py",
+        "def double(value: int) -> int:\n    return value * 2\n",
+    );
+    write(
+        dir,
+        "pkg/foo/checks/test_double.py",
+        "from helpers import double\n\n\ndef test_double() -> None:\n    assert double(2) >= 1\n",
+    );
+    let out = tooweak(dir, &["check", "pkg"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stdout));
+    assert!(
+        summary(&out).starts_with("checked 0 mutations"),
+        "{}",
+        summary(&out)
+    );
+}
+
+#[test]
+fn the_project_sitecustomize_stays_importable() {
+    let project = project();
+    let dir = project.path();
+    write(dir, "site/sitecustomize.py", "SETTING = 1\n");
+    let conftest = fs::read_to_string(dir.join("tests/conftest.py")).expect("readable");
+    write(
+        dir,
+        "tests/conftest.py",
+        &format!("from sitecustomize import SETTING\n{conftest}"),
+    );
+    let out = command(dir, python313(), &["check", "src/shop/config.py"])
+        .env("PYTHONPATH", dir.join("site"))
+        .output()
+        .expect("tooweak runs");
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+}
+
+#[test]
+fn an_undecodable_file_is_skipped_with_a_warning() {
+    let project = project();
+    let dir = project.path();
+    fs::write(
+        dir.join("src/shop/legacy.py"),
+        b"# -*- coding: latin-1 -*-\nNAME = \"caf\xe9\"\n",
+    )
+    .expect("written");
+    let out = tooweak(dir, &["check", "src/shop"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("legacy.py"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn an_interrupt_ends_the_check_even_without_kill_on_path() {
+    let project = project();
+    let dir = project.path();
+    let config = fs::read_to_string(dir.join("pyproject.toml")).expect("readable");
+    write(
+        dir,
+        "pyproject.toml",
+        &format!("{config}\n[tool.tooweak]\npytest = [\"/bin/sleep\", \"600\"]\n"),
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tooweak"))
+        .arg("check")
+        .current_dir(dir)
+        .env("PATH", "/nonexistent")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("tooweak starts");
+    thread::sleep(Duration::from_millis(500));
+    let sent = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(sent.success());
+    let started = Instant::now();
+    while child.try_wait().expect("waitable").is_none() {
+        if started.elapsed() > Duration::from_secs(10) {
+            let _ = child.kill();
+            panic!("tooweak hung after the interrupt");
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(child.wait().expect("ended").code(), Some(2));
+}
+
+#[test]
+fn a_project_module_named_like_a_workspace_file_is_not_shadowed() {
+    let project = project();
+    let dir = project.path();
+    write(dir, "lib/mutant.py", "VALUE = 7\n");
+    write(
+        dir,
+        "lib/calc.py",
+        "def pick(a: int, b: int) -> int:\n    return a or b\n",
+    );
+    write(
+        dir,
+        "tests/test_calc.py",
+        "from calc import pick\nfrom mutant import VALUE\n\n\ndef test_pick() -> None:\n    assert pick(VALUE, 7) == 7\n",
+    );
+    let out = command(dir, python313(), &["check", "lib/calc.py"])
+        .env("PYTHONPATH", dir.join("lib"))
+        .output()
+        .expect("tooweak runs");
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert_eq!(
+        findings(&out),
+        ["lib/calc.py:2: TWK004", "lib/calc.py:2: TWK003"]
+    );
+}

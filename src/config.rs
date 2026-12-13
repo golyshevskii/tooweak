@@ -1,0 +1,137 @@
+//! `[tool.tooweak]` in the `pyproject.toml` of the directory tooweak runs in.
+//!
+//! Two keys: `pytest`, the test command as a list of arguments, and `exclude`, paths that are
+//! never mutated. No file or no table means the defaults; any other key is an error that names it.
+
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Config {
+    pub(crate) pytest: Vec<String>,
+    pub(crate) exclude: Vec<PathBuf>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            pytest: ["python", "-m", "pytest"].map(String::from).to_vec(),
+            exclude: Vec::new(),
+        }
+    }
+}
+
+/// Reads `pyproject.toml` in `dir`.
+///
+/// # Errors
+///
+/// A message naming the file and the offending key when the file or the table is malformed.
+pub(crate) fn load(dir: &Path) -> Result<Config, String> {
+    let path = dir.join("pyproject.toml");
+    match std::fs::read_to_string(&path) {
+        Ok(text) => parse(&text).map_err(|error| format!("{}: {error}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+        Err(error) => Err(format!("cannot read {}: {error}", path.display())),
+    }
+}
+
+fn parse(text: &str) -> Result<Config, String> {
+    let document: toml::Table = text.parse().map_err(|error| format!("{error}"))?;
+    let Some(tool) = document.get("tool") else {
+        return Ok(Config::default());
+    };
+    let Some(table) = tool.get("tooweak") else {
+        return Ok(Config::default());
+    };
+    let table = table.as_table().ok_or("`tool.tooweak` must be a table")?;
+    let mut config = Config::default();
+    for (key, value) in table {
+        if key != "pytest" && key != "exclude" {
+            return Err(format!("unknown key `{key}` in `[tool.tooweak]`"));
+        }
+        let strings = strings(value).ok_or(format!("`{key}` must be a list of strings"))?;
+        match key.as_str() {
+            "pytest" if strings.is_empty() => return Err("`pytest` must not be empty".into()),
+            "pytest" => config.pytest = strings,
+            _ => config.exclude = strings.into_iter().map(PathBuf::from).collect(),
+        }
+    }
+    Ok(config)
+}
+
+fn strings(value: &toml::Value) -> Option<Vec<String>> {
+    value
+        .as_array()?
+        .iter()
+        .map(|item| item.as_str().map(String::from))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn no_table_means_the_defaults() {
+        assert_eq!(parse("[project]\nname = \"x\"\n"), Ok(Config::default()));
+        assert_eq!(Config::default().pytest, ["python", "-m", "pytest"]);
+    }
+
+    #[test]
+    fn both_keys_are_read() {
+        let config = parse(
+            "[tool.tooweak]\npytest = [\"uv\", \"run\", \"pytest\", \"tests\"]\nexclude = [\"src/gen\"]\n",
+        );
+        assert_eq!(
+            config,
+            Ok(Config {
+                pytest: vec!["uv".into(), "run".into(), "pytest".into(), "tests".into()],
+                exclude: vec![PathBuf::from("src/gen")],
+            })
+        );
+    }
+
+    #[test]
+    fn an_unknown_key_is_named() {
+        for text in [
+            "[tool.tooweak]\nexlude = [\"x\"]\n",
+            "[tool.tooweak]\nexlude = 1\n",
+        ] {
+            let error = parse(text).expect_err("unknown key");
+            assert!(error.contains("unknown key `exlude`"), "{error}");
+        }
+    }
+
+    #[test]
+    fn wrong_shapes_are_errors_that_name_the_key() {
+        for (text, key) in [
+            ("[tool.tooweak]\npytest = \"pytest\"\n", "pytest"),
+            ("[tool.tooweak]\npytest = []\n", "pytest"),
+            ("[tool.tooweak]\npytest = [1]\n", "pytest"),
+            ("[tool.tooweak]\nexclude = [true]\n", "exclude"),
+            ("[tool]\ntooweak = 1\n", "tool.tooweak"),
+        ] {
+            let error = parse(text).expect_err(text);
+            assert!(error.contains(key), "{text}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_missing_file_means_the_defaults_and_an_unreadable_one_is_an_error() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        assert_eq!(load(dir.path()), Ok(Config::default()));
+        fs::create_dir(dir.path().join("pyproject.toml")).expect("a directory");
+        assert!(load(dir.path()).is_err_and(|error| error.starts_with("cannot read")));
+        fs::remove_dir(dir.path().join("pyproject.toml")).expect("removed");
+        fs::write(dir.path().join("pyproject.toml"), "[tool.tooweak]\nx = 1\n").expect("written");
+        assert!(
+            load(dir.path()).is_err_and(|error| error.contains("pyproject.toml: unknown key `x`"))
+        );
+    }
+
+    #[test]
+    fn invalid_toml_is_an_error() {
+        assert!(parse("[tool.tooweak\n").is_err());
+    }
+}

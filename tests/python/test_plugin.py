@@ -1,0 +1,265 @@
+from __future__ import annotations
+
+import os
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    import pytest
+    from conftest import Probed
+
+CALC = """def sign(value):
+    if value > 0:
+        return 1
+    return -1
+
+
+def one(): return 1
+"""
+
+
+def test_lines_are_recorded_per_test_and_per_parameter(pytester: pytest.Pytester, probe: Callable[..., Probed]) -> None:
+    pytester.makepyfile(
+        calc=CALC,
+        test_calc="""
+        import pytest
+
+        from calc import sign
+
+
+        @pytest.mark.parametrize("value", [5, -5])
+        def test_sign(value):
+            assert sign(value) in (1, -1)
+        """,
+    )
+    probed = probe(files=["calc.py"])
+    probed.result.assert_outcomes(passed=2)
+    assert probed.lines["test_calc.py::test_sign[5]"] == {"calc.py": {2, 3}}
+    assert probed.lines["test_calc.py::test_sign[-5]"] == {"calc.py": {2, 4}}
+    assert probed.outcomes == {"test_calc.py::test_sign[5]": "passed", "test_calc.py::test_sign[-5]": "passed"}
+
+
+def test_a_function_whose_body_shares_its_first_line_is_executed(
+    pytester: pytest.Pytester, probe: Callable[..., Probed]
+) -> None:
+    pytester.makepyfile(calc=CALC, test_calc="from calc import one\n\n\ndef test_one():\n    one()\n")
+    assert probe(files=["calc.py"]).lines["test_calc.py::test_one"] == {"calc.py": {7}}
+
+
+def test_code_run_by_collection_and_hooks_belongs_to_no_test(
+    pytester: pytest.Pytester, probe: Callable[..., Probed]
+) -> None:
+    pytester.makepyfile(calc=CALC, test_calc="import calc\n\ncalc.sign(1)\n\n\ndef test_nothing():\n    pass\n")
+    pytester.makeconftest(
+        """
+        import calc
+
+
+        def pytest_runtest_logstart(nodeid):
+            calc.sign(1)
+
+
+        def pytest_runtest_logfinish(nodeid):
+            calc.sign(-1)
+
+
+        def pytest_sessionfinish():
+            calc.one()
+        """
+    )
+    assert probe(files=["calc.py"]).lines == {"test_calc.py::test_nothing": {}}
+
+
+def test_outcomes_join_every_phase(pytester: pytest.Pytester, probe: Callable[..., Probed]) -> None:
+    pytester.makepyfile(
+        test_phases="""
+        import pytest
+
+
+        @pytest.fixture
+        def broken_setup():
+            raise RuntimeError
+
+
+        @pytest.fixture
+        def broken_teardown():
+            yield
+            raise RuntimeError
+
+
+        def test_passes():
+            pass
+
+
+        def test_fails():
+            assert False
+
+
+        def test_skips():
+            pytest.skip("no")
+
+
+        @pytest.mark.xfail
+        def test_xfails():
+            assert False
+
+
+        @pytest.mark.xfail
+        def test_xpasses():
+            pass
+
+
+        def test_setup_errors(broken_setup):
+            pass
+
+
+        def test_teardown_errors(broken_teardown):
+            pass
+        """
+    )
+    outcomes = {test.split("::")[1]: outcome for test, outcome in probe().outcomes.items()}
+    assert outcomes == {
+        "test_passes": "passed",
+        "test_fails": "failed",
+        "test_skips": "skipped",
+        "test_xfails": "skipped",
+        "test_xpasses": "skipped",
+        "test_setup_errors": "failed",
+        "test_teardown_errors": "failed",
+    }
+
+
+def test_collection_errors_are_recorded(pytester: pytest.Pytester, probe: Callable[..., Probed]) -> None:
+    pytester.makepyfile(test_ok="def test_ok():\n    pass\n", test_broken="import no_such_module\n")
+    probed = probe("--continue-on-collection-errors")
+    assert probed.records[0]["errors"] == ["test_broken.py"]
+    assert probed.outcomes == {"test_ok.py::test_ok": "passed"}
+
+
+def test_selection_keeps_only_the_listed_tests(pytester: pytest.Pytester, probe: Callable[..., Probed]) -> None:
+    pytester.makepyfile(
+        test_three="def test_a():\n    pass\n\n\ndef test_b():\n    pass\n\n\ndef test_c():\n    pass\n"
+    )
+    probed = probe(select=["test_three.py::test_b"])
+    probed.result.assert_outcomes(passed=1, deselected=2)
+    assert probed.outcomes == {"test_three.py::test_b": "passed"}
+
+
+def test_a_session_that_crashes_while_finishing_leaves_no_record(
+    pytester: pytest.Pytester, probe: Callable[..., Probed]
+) -> None:
+    pytester.makepyfile(test_ok="def test_ok():\n    pass\n")
+    pytester.makeconftest("def pytest_sessionfinish():\n    raise RuntimeError('crash')\n")
+    probed = probe()
+    assert probed.records == []
+
+
+def test_under_xdist_the_controller_keeps_outcomes_and_the_workers_keep_lines(
+    pytester: pytest.Pytester, probe: Callable[..., Probed]
+) -> None:
+    pytester.makepyfile(
+        calc=CALC,
+        test_calc="""
+        import pytest
+
+        from calc import sign
+
+
+        @pytest.mark.parametrize("value", [5, -5, 6, -6])
+        def test_sign(value):
+            assert sign(value) in (1, -1)
+        """,
+    )
+    alone = probe(files=["calc.py"])
+    spread = probe("-n", "2", files=["calc.py"])
+    spread.result.assert_outcomes(passed=4)
+    assert len(spread.records) == 3
+    with_outcomes = [record for record in spread.records if record["outcomes"]]
+    with_lines = [record for record in spread.records if record["lines"]]
+    assert len(with_outcomes) == 1
+    assert not with_outcomes[0]["lines"]
+    assert all(not record["outcomes"] for record in with_lines)
+    assert spread.lines == alone.lines
+    assert spread.outcomes == alone.outcomes
+
+
+def test_busy_monitoring_tool_ids_are_skipped_until_none_is_free(
+    pytester: pytest.Pytester, probe: Callable[..., Probed]
+) -> None:
+    pytester.makepyfile(calc=CALC, test_calc="from calc import one\n\n\ndef test_one():\n    one()\n")
+    pytester.makeconftest("import sys\n\nfor tool in (4, 5):\n    sys.monitoring.use_tool_id(tool, 'other')\n")
+    assert probe(files=["calc.py"]).lines == {"test_calc.py::test_one": {"calc.py": {7}}}
+    pytester.makeconftest("import sys\n\nfor tool in range(6):\n    sys.monitoring.use_tool_id(tool, 'other')\n")
+    probed = probe(files=["calc.py"])
+    assert probed.result.ret != 0
+    assert "every sys.monitoring tool id is taken" in probed.result.stderr.str() + probed.result.stdout.str()
+
+
+def test_the_monitoring_tool_id_is_free_once_the_session_ends(
+    pytester: pytest.Pytester, probe: Callable[..., Probed]
+) -> None:
+    pytester.makepyfile(calc=CALC, test_calc="from calc import one\n\n\ndef test_one():\n    one()\n")
+    pytester.makeconftest(
+        """
+        import sys
+
+
+        def pytest_unconfigure():
+            names = [sys.monitoring.get_tool(tool) for tool in range(6)]
+            open("tools.txt", "w").write(repr(names))
+        """
+    )
+    probe(files=["calc.py"]).result.assert_outcomes(passed=1)
+    assert "tooweak" not in (pytester.path / "tools.txt").read_text()
+
+
+def test_testpaths_globs_resolve_to_the_directories_pytest_collects(
+    pytester: pytest.Pytester, probe: Callable[..., Probed]
+) -> None:
+    pytester.makeini("[pytest]\ntestpaths = pkg/*/checks missing\n")
+    checks = pytester.mkpydir("pkg").joinpath("a", "checks")
+    checks.mkdir(parents=True)
+    checks.joinpath("test_x.py").write_text("def test_x():\n    pass\n")
+    probed = probe()
+    probed.result.assert_outcomes(passed=1)
+    assert probed.records[0]["testpaths"] == [os.path.realpath(checks), os.path.realpath(pytester.path / "missing")]
+
+
+def test_each_collected_test_gets_its_file_and_function_lines(
+    pytester: pytest.Pytester, probe: Callable[..., Probed]
+) -> None:
+    pytester.makepyfile(
+        calc=CALC,
+        test_calc="""
+        import pytest
+
+
+        @pytest.mark.parametrize("value", [1])
+        def test_decorated(value):
+            assert value
+        """,
+    )
+    tests = probe(files=["calc.py"]).records[0]["tests"]
+    assert tests == {
+        "test_calc.py::test_decorated[1]": {"path": os.path.realpath(pytester.path / "test_calc.py"), "span": [4, 6]}
+    }
+
+
+def test_a_pytest_started_by_a_test_writes_no_record(pytester: pytest.Pytester, probe: Callable[..., Probed]) -> None:
+    inner = pytester.mkdir("inner")
+    inner.joinpath("test_inner.py").write_text("def test_inner():\n    pass\n")
+    pytester.makepyfile(
+        test_outer="""
+        import subprocess
+        import sys
+
+
+        def test_outer():
+            subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "inner"], check=True)
+        """
+    )
+    probed = probe("--ignore=inner")
+    probed.result.assert_outcomes(passed=1)
+    assert len(probed.records) == 1
+    assert probed.outcomes == {"test_outer.py::test_outer": "passed"}

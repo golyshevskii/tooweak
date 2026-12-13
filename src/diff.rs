@@ -1,0 +1,229 @@
+//! What changed since the merge base of a revision and `HEAD`, through the `git` executable.
+//!
+//! The working tree is compared with the merge base, so uncommitted edits count. An untracked
+//! file that git does not ignore is changed in full. A hunk that only deletes lines leaves a
+//! deletion point at the line before it, so a test that lost an `assert` still counts as changed.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The changes of one file, in the new version's 1-based lines.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct FileChanges {
+    /// Inclusive ranges of added or modified lines.
+    pub(crate) lines: Vec<(u32, u32)>,
+    /// Lines after which lines were deleted; `0` means before the first line.
+    pub(crate) deleted_after: Vec<u32>,
+}
+
+impl FileChanges {
+    /// Whether a change touches the inclusive line range `span`.
+    pub(crate) fn touches(&self, span: (u32, u32), with_deletions: bool) -> bool {
+        self.lines
+            .iter()
+            .any(|&(first, last)| first <= span.1 && span.0 <= last)
+            || (with_deletions
+                && self
+                    .deleted_after
+                    .iter()
+                    .any(|&line| span.0 <= line.max(1) && line.max(1) <= span.1))
+    }
+}
+
+/// The changed `.py` files, keyed by canonical path.
+///
+/// # Errors
+///
+/// A message when `dir` is not in a git repository, `rev` is unknown, or git fails.
+pub(crate) fn changes(dir: &Path, rev: &str) -> Result<BTreeMap<PathBuf, FileChanges>, String> {
+    let top = PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?.trim_end());
+    let base = git(dir, &["merge-base", rev, "HEAD"])?;
+    let diff = git(
+        &top,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "-U0",
+            "--no-color",
+            "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            base.trim_end(),
+            "--",
+            "*.py",
+        ],
+    )?;
+    let mut found = BTreeMap::new();
+    for (name, file) in parse(&diff) {
+        if let Ok(path) = top.join(name).canonicalize() {
+            found.insert(path, file);
+        }
+    }
+    let untracked = git(
+        &top,
+        &[
+            "ls-files",
+            "-z",
+            "--others",
+            "--exclude-standard",
+            "--",
+            "*.py",
+        ],
+    )?;
+    for name in untracked.split('\0').filter(|name| !name.is_empty()) {
+        if let Ok(path) = top.join(name).canonicalize() {
+            found.insert(
+                path,
+                FileChanges {
+                    lines: vec![(1, u32::MAX)],
+                    deleted_after: Vec::new(),
+                },
+            );
+        }
+    }
+    Ok(found)
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .map_err(|error| format!("cannot run git: {error}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "`git {}` failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Each file of a `git diff -U0` with its changes, by the path after `b/`.
+fn parse(diff: &str) -> Vec<(String, FileChanges)> {
+    let mut files: Vec<(String, FileChanges)> = Vec::new();
+    let mut current = false;
+    let mut header = false;
+    for line in diff.lines() {
+        if line.starts_with("diff --git ") {
+            header = true;
+            current = false;
+        } else if line.starts_with("@@ ") {
+            header = false;
+        }
+        if let (true, Some(name)) = (header, line.strip_prefix("+++ ")) {
+            current = name.starts_with("b/");
+            if current {
+                let name = name[2..].trim_end_matches('\t');
+                files.push((name.to_owned(), FileChanges::default()));
+            }
+        } else if let (true, Some(hunk)) = (current, line.strip_prefix("@@ ")) {
+            let Some((start, count)) = hunk
+                .split(' ')
+                .find_map(|part| part.strip_prefix('+'))
+                .and_then(new_side)
+            else {
+                continue;
+            };
+            if let Some((_, file)) = files.last_mut() {
+                if count == 0 {
+                    file.deleted_after.push(start);
+                } else {
+                    file.lines.push((start, start + count - 1));
+                }
+            }
+        }
+    }
+    files
+}
+
+/// `start[,count]` of a hunk header's new side; the count defaults to one.
+fn new_side(text: &str) -> Option<(u32, u32)> {
+    let (start, count) = text.split_once(',').unwrap_or((text, "1"));
+    Some((start.parse().ok()?, count.parse().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DIFF: &str = "\
+diff --git a/src/cart.py b/src/cart.py
+index 1..2 100644
+--- a/src/cart.py
++++ b/src/cart.py
+@@ -9 +9 @@ def shipping(total: int) -> int:
+--- x
++++ a
+@@ -20,0 +21,3 @@ def other():
++++ a
++    b
++    c
+diff --git a/tests/test_cart.py b/tests/test_cart.py
+--- a/tests/test_cart.py
++++ b/tests/test_cart.py
+@@ -12,2 +11,0 @@ def test_discount():
+-    assert x
+-    assert y
+@@ -1 +0,0 @@
+-import os
+diff --git a/with space/m.py b/with space/m.py
+--- a/with space/m.py	
++++ b/with space/m.py	
+@@ -3 +3 @@
+-x = 1
++x = 2
+diff --git a/old.py b/old.py
+deleted file mode 100644
+--- a/old.py
++++ /dev/null
+@@ -1 +0,0 @@
+-x = 1
+";
+
+    #[test]
+    fn hunks_become_line_ranges_and_deletion_points() {
+        assert_eq!(
+            parse(DIFF),
+            [
+                (
+                    "src/cart.py".to_owned(),
+                    FileChanges {
+                        lines: vec![(9, 9), (21, 23)],
+                        deleted_after: vec![],
+                    }
+                ),
+                (
+                    "tests/test_cart.py".to_owned(),
+                    FileChanges {
+                        lines: vec![],
+                        deleted_after: vec![11, 0],
+                    }
+                ),
+                (
+                    "with space/m.py".to_owned(),
+                    FileChanges {
+                        lines: vec![(3, 3)],
+                        deleted_after: vec![],
+                    }
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_span_is_touched_by_overlap_or_by_a_deletion_inside_it() {
+        let file = FileChanges {
+            lines: vec![(9, 9)],
+            deleted_after: vec![14, 0],
+        };
+        assert!(file.touches((5, 9), false));
+        assert!(!file.touches((10, 13), true));
+        assert!(!file.touches((12, 20), false));
+        assert!(file.touches((12, 20), true));
+        assert!(file.touches((1, 3), true));
+    }
+}

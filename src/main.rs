@@ -1,31 +1,55 @@
 //! The `tooweak` executable.
 
+mod check;
+mod cli;
+mod config;
+mod diff;
+mod mutate;
+mod run;
+
 use std::io::{self, Write};
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
-const USAGE: &str = "\
-Usage: tooweak [OPTIONS]
+use cli::Command;
 
-Options:
-  -h, --help     Print this help
-  -V, --version  Print the version
-
-No commands exist yet: `tooweak check` is in development.";
-
-/// Exit codes: `0` for `--help` and `--version`, `2` for anything the executable cannot do.
+/// Exit codes: `0` and `1` from `check`, `0` for `--help` and `--version`, `2` for any error.
 ///
-/// A stdout whose reader went away (`tooweak --help | head -0`) is success, not a panic.
+/// A stdout whose reader went away (`tooweak --help | head -0`) is success, not a panic. The first
+/// SIGINT, SIGTERM or SIGHUP stops the check and kills its tests; a second one exits at once with 2.
 fn main() -> ExitCode {
-    let mut args = std::env::args_os().skip(1);
-    let first = args.next();
-    let text = match first.as_deref().and_then(|arg| arg.to_str()) {
-        Some("-h" | "--help") => format!("{USAGE}\n"),
-        Some("-V" | "--version") => format!("tooweak {}\n", env!("CARGO_PKG_VERSION")),
-        _ => {
-            if let Some(arg) = first {
-                eprintln!("error: unexpected argument `{}`\n", arg.display());
+    let text = match cli::parse(std::env::args_os().skip(1)) {
+        Ok(Command::Help) => format!("{}\n", cli::USAGE),
+        Ok(Command::Version) => format!("tooweak {}\n", env!("CARGO_PKG_VERSION")),
+        Ok(Command::Check(args)) => {
+            let interrupted = Arc::new(AtomicBool::new(false));
+            for signal in [
+                signal_hook::consts::SIGINT,
+                signal_hook::consts::SIGTERM,
+                signal_hook::consts::SIGHUP,
+            ] {
+                let registered = signal_hook::flag::register_conditional_shutdown(
+                    signal,
+                    2,
+                    Arc::clone(&interrupted),
+                )
+                .and_then(|_| signal_hook::flag::register(signal, Arc::clone(&interrupted)));
+                if let Err(error) = registered {
+                    eprintln!("error: cannot handle signal {signal}: {error}");
+                    return ExitCode::from(2);
+                }
             }
-            eprintln!("{USAGE}");
+            let code = check::check(
+                &args,
+                interrupted,
+                &mut io::stdout().lock(),
+                &mut io::stderr().lock(),
+            );
+            return ExitCode::from(code);
+        }
+        Err(error) => {
+            eprintln!("error: {error}\n\n{}", cli::USAGE);
             return ExitCode::from(2);
         }
     };

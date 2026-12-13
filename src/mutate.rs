@@ -1,0 +1,545 @@
+//! The seven mutation rules `TWK001`–`TWK007`, frozen before the first private run.
+//!
+//! A mutation replaces one byte range of a source file. Its span is the node whose lines decide
+//! whether a test executed it. A `# !TWK00N` comment at the end of the line or alone on the line
+//! above switches rule `TWK00N` off for that line.
+
+use std::collections::HashMap;
+use std::fmt;
+
+use ruff_python_ast::token::{TokenKind, Tokens};
+use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
+use ruff_python_ast::{self as ast, BoolOp, CmpOp, Expr, Operator, Stmt, UnaryOp};
+use ruff_python_parser::parse_module;
+use ruff_source_file::LineIndex;
+use ruff_text_size::{Ranged, TextRange, TextSize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Rule {
+    Boundary,
+    Equality,
+    Logic,
+    Fallback,
+    Return,
+    Arithmetic,
+    Call,
+}
+
+impl fmt::Display for Rule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let n = *self as u8 + 1;
+        write!(f, "TWK00{n}")
+    }
+}
+
+/// One change to one file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Mutation {
+    pub(crate) rule: Rule,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) replacement: String,
+    /// The 1-based line of `start`.
+    pub(crate) line: u32,
+    /// The 1-based first and last lines of the node a test must execute.
+    pub(crate) span: (u32, u32),
+}
+
+impl Mutation {
+    pub(crate) fn apply(&self, source: &str) -> String {
+        format!(
+            "{}{}{}",
+            &source[..self.start],
+            self.replacement,
+            &source[self.end..]
+        )
+    }
+}
+
+/// Every mutation of `source`, ordered by position and then by rule.
+///
+/// # Errors
+///
+/// The parser's message when `source` is not valid Python.
+pub(crate) fn mutations(source: &str) -> Result<Vec<Mutation>, String> {
+    let parsed = parse_module(source).map_err(|error| error.to_string())?;
+    let mut finder = Finder {
+        tokens: parsed.tokens(),
+        index: LineIndex::from_source_text(source),
+        found: Vec::new(),
+    };
+    finder.visit_body(&parsed.syntax().body);
+    let off = suppressed(source, parsed.tokens(), &finder.index);
+    let mut found: Vec<Mutation> = finder
+        .found
+        .into_iter()
+        .filter(|mutation| {
+            off.get(&mutation.line)
+                .is_none_or(|rules| !rules.contains(&mutation.rule))
+        })
+        .filter(|mutation| source[mutation.start..mutation.end] != mutation.replacement)
+        .map(|mutation| separated(source, mutation))
+        .collect();
+    found.sort_by_key(|mutation| (mutation.start, mutation.rule, mutation.end));
+    Ok(found)
+}
+
+/// Keeps the replacement from fusing with a neighbouring name: `return[1]` must not become
+/// `returnNone`.
+fn separated(source: &str, mut mutation: Mutation) -> Mutation {
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let before = source[..mutation.start].chars().next_back();
+    let after = source[mutation.end..].chars().next();
+    let first = mutation.replacement.chars().next().or(after);
+    let last = mutation.replacement.chars().next_back().or(before);
+    if word(before) && word(first) {
+        mutation.replacement.insert(0, ' ');
+    }
+    if word(after) && word(last) {
+        mutation.replacement.push(' ');
+    }
+    mutation
+}
+
+/// The rules each line switches off: a trailing comment for its own line, a comment alone on
+/// its line for the next one.
+fn suppressed(source: &str, tokens: &Tokens, index: &LineIndex) -> HashMap<u32, Vec<Rule>> {
+    let mut off: HashMap<u32, Vec<Rule>> = HashMap::new();
+    for token in tokens
+        .iter()
+        .filter(|token| token.kind() == TokenKind::Comment)
+    {
+        let line = line_of(index, token.start());
+        let line_start = index.line_start(line_number(line), source);
+        let alone = source[line_start.to_usize()..token.start().to_usize()]
+            .trim()
+            .is_empty();
+        let target = if alone { line + 1 } else { line };
+        for word in source[token.range()].split(|c: char| c.is_whitespace() || c == '#') {
+            if let Some(rule) = word.strip_prefix('!').and_then(Rule::from_code) {
+                off.entry(target).or_default().push(rule);
+            }
+        }
+    }
+    off
+}
+
+impl Rule {
+    const ALL: [Rule; 7] = [
+        Rule::Boundary,
+        Rule::Equality,
+        Rule::Logic,
+        Rule::Fallback,
+        Rule::Return,
+        Rule::Arithmetic,
+        Rule::Call,
+    ];
+
+    fn from_code(code: &str) -> Option<Rule> {
+        Rule::ALL.into_iter().find(|rule| rule.to_string() == code)
+    }
+}
+
+fn line_of(index: &LineIndex, offset: TextSize) -> u32 {
+    u32::try_from(index.line_index(offset).get()).unwrap_or(u32::MAX)
+}
+
+fn line_number(line: u32) -> ruff_source_file::OneIndexed {
+    ruff_source_file::OneIndexed::from_zero_indexed(line as usize - 1)
+}
+
+struct Finder<'a> {
+    tokens: &'a Tokens,
+    index: LineIndex,
+    found: Vec<Mutation>,
+}
+
+impl Finder<'_> {
+    fn push(&mut self, rule: Rule, range: TextRange, replacement: &str, node: TextRange) {
+        self.found.push(Mutation {
+            rule,
+            start: range.start().to_usize(),
+            end: range.end().to_usize(),
+            replacement: replacement.to_owned(),
+            line: line_of(&self.index, range.start()),
+            span: (
+                line_of(&self.index, node.start()),
+                line_of(&self.index, node.end()),
+            ),
+        });
+    }
+
+    /// The operator tokens between two operands, without parentheses and comments.
+    fn operator(&self, left: TextSize, right: TextSize) -> Option<TextRange> {
+        let mut inside = self
+            .tokens
+            .in_range(TextRange::new(left, right))
+            .iter()
+            .filter(|token| {
+                !token.kind().is_trivia()
+                    && !matches!(token.kind(), TokenKind::Lpar | TokenKind::Rpar)
+            });
+        let first = inside.next()?.range();
+        let last = inside.next_back().map_or(first, Ranged::range);
+        Some(first.cover(last))
+    }
+
+    /// The start of the first token after `offset` that is not trivia.
+    fn next_token(&self, offset: TextSize) -> TextSize {
+        self.tokens
+            .after(offset)
+            .iter()
+            .find(|token| !token.kind().is_trivia())
+            .map_or(offset, Ranged::start)
+    }
+
+    fn bool_op(&mut self, node: &ast::ExprBoolOp) {
+        for pair in node.values.windows(2) {
+            if let Some(op) = self.operator(pair[0].end(), pair[1].start()) {
+                if node.op == BoolOp::Or && pair[0].start() == node.values[0].start() {
+                    let to = self.next_token(op.end());
+                    self.push(
+                        Rule::Fallback,
+                        TextRange::new(node.start(), to),
+                        "",
+                        node.range,
+                    );
+                }
+                let flipped = if node.op == BoolOp::Or { "and" } else { "or" };
+                self.push(Rule::Logic, op, flipped, node.range);
+            }
+        }
+    }
+
+    fn compare(&mut self, node: &ast::ExprCompare) {
+        for (op, pair) in node.ops.iter().zip(node.operands.windows(2)) {
+            let (rule, flipped) = match op {
+                CmpOp::Lt => (Rule::Boundary, "<="),
+                CmpOp::LtE => (Rule::Boundary, "<"),
+                CmpOp::Gt => (Rule::Boundary, ">="),
+                CmpOp::GtE => (Rule::Boundary, ">"),
+                CmpOp::Eq => (Rule::Equality, "!="),
+                CmpOp::NotEq => (Rule::Equality, "=="),
+                CmpOp::Is => (Rule::Equality, "is not"),
+                CmpOp::IsNot => (Rule::Equality, "is"),
+                CmpOp::In => (Rule::Equality, "not in"),
+                CmpOp::NotIn => (Rule::Equality, "in"),
+            };
+            if let Some(range) = self.operator(pair[0].end(), pair[1].start()) {
+                self.push(rule, range, flipped, node.range);
+            }
+        }
+    }
+
+    fn bin_op(&mut self, node: &ast::ExprBinOp) {
+        let flipped = match node.op {
+            Operator::Add => "-",
+            Operator::Sub => "+",
+            Operator::Mult => "/",
+            Operator::Div => "*",
+            _ => return,
+        };
+        if let Some(range) = self.operator(node.left.end(), node.right.start()) {
+            self.push(Rule::Arithmetic, range, flipped, node.range);
+        }
+    }
+}
+
+/// A logging method called on a logger: a name or an attribute called `logging`, `log` or `logger`
+/// in any case, with or without a leading underscore, or the result of a `getLogger(...)` call.
+fn is_logging(call: &ast::ExprCall) -> bool {
+    let Expr::Attribute(attribute) = call.func.as_ref() else {
+        return false;
+    };
+    let named_logger = |name: &str| {
+        matches!(
+            name.trim_start_matches('_').to_lowercase().as_str(),
+            "logging" | "log" | "logger"
+        )
+    };
+    let logger = match attribute.value.as_ref() {
+        Expr::Name(owner) => named_logger(&owner.id),
+        Expr::Attribute(owner) => named_logger(&owner.attr),
+        Expr::Call(factory) => match factory.func.as_ref() {
+            Expr::Name(name) => name.id.as_str() == "getLogger",
+            Expr::Attribute(name) => name.attr.as_str() == "getLogger",
+            _ => false,
+        },
+        _ => false,
+    };
+    logger
+        && matches!(
+            attribute.attr.as_str(),
+            "debug" | "info" | "warning" | "error" | "exception" | "critical" | "log"
+        )
+}
+
+impl<'a> Visitor<'a> for Finder<'_> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        match stmt {
+            Stmt::Return(ast::StmtReturn {
+                value: Some(value),
+                range,
+                ..
+            }) => {
+                self.push(Rule::Return, value.range(), "None", *range);
+            }
+            Stmt::Expr(ast::StmtExpr { value, range, .. }) => {
+                let call = match value.as_ref() {
+                    Expr::Await(awaited) => awaited.value.as_call_expr(),
+                    other => other.as_call_expr(),
+                };
+                if call.is_some_and(|call| !is_logging(call)) {
+                    self.push(Rule::Call, *range, "pass", *range);
+                }
+            }
+            _ => {}
+        }
+        walk_stmt(self, stmt);
+    }
+
+    fn visit_annotation(&mut self, _: &'a Expr) {}
+
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        match expr {
+            Expr::BoolOp(node) => self.bool_op(node),
+            Expr::Compare(node) => self.compare(node),
+            Expr::BinOp(node) => self.bin_op(node),
+            Expr::UnaryOp(node) if node.op == UnaryOp::Not => {
+                let to = self.next_token(node.start() + TextSize::from(3));
+                self.push(
+                    Rule::Logic,
+                    TextRange::new(node.start(), to),
+                    "",
+                    node.range,
+                );
+            }
+            _ => {}
+        }
+        walk_expr(self, expr);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mutants(source: &str) -> Vec<String> {
+        mutations(source)
+            .expect("the source parses")
+            .iter()
+            .map(|mutation| format!("{} {}", mutation.rule, mutation.apply(source).trim_end()))
+            .collect()
+    }
+
+    #[test]
+    fn rule_codes_follow_the_table() {
+        assert_eq!(Rule::Boundary.to_string(), "TWK001");
+        assert_eq!(Rule::Call.to_string(), "TWK007");
+    }
+
+    #[test]
+    fn a_chained_or_gives_one_fallback_and_one_logic_mutation_per_operator() {
+        assert_eq!(
+            mutants("x = a or b or c\n"),
+            [
+                "TWK004 x = b or c",
+                "TWK003 x = a and b or c",
+                "TWK003 x = a or b and c"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_mixed_and_or_drops_the_whole_first_operand() {
+        assert_eq!(
+            mutants("x = a and b or c\n"),
+            [
+                "TWK004 x = c",
+                "TWK003 x = a or b or c",
+                "TWK003 x = a and b and c"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_chained_comparison_mutates_each_operator() {
+        assert_eq!(
+            mutants("x = a < b <= c\n"),
+            ["TWK001 x = a <= b <= c", "TWK001 x = a < b < c"]
+        );
+        assert_eq!(
+            mutants("x = a > b >= c\n"),
+            ["TWK001 x = a >= b >= c", "TWK001 x = a > b > c"]
+        );
+    }
+
+    #[test]
+    fn equality_identity_and_membership_flip() {
+        assert_eq!(
+            mutants("x = a == b != c\n"),
+            ["TWK002 x = a != b != c", "TWK002 x = a == b == c"]
+        );
+        assert_eq!(
+            mutants("x = a is b\ny = a is not b\n"),
+            [
+                "TWK002 x = a is not b\ny = a is not b",
+                "TWK002 x = a is b\ny = a is b"
+            ]
+        );
+        assert_eq!(
+            mutants("x = a in b\ny = a not in b\n"),
+            [
+                "TWK002 x = a not in b\ny = a not in b",
+                "TWK002 x = a in b\ny = a in b"
+            ]
+        );
+    }
+
+    #[test]
+    fn not_is_removed_but_never_added() {
+        assert_eq!(mutants("x = not a\n"), ["TWK003 x = a"]);
+        assert_eq!(mutants("x = not(a)\n"), ["TWK003 x = (a)"]);
+        assert!(mutants("x = -a\ny = ~a\nz = +a\n").is_empty());
+    }
+
+    #[test]
+    fn return_becomes_none_unless_it_already_is() {
+        assert_eq!(
+            mutants("def f():\n    return a\n"),
+            ["TWK005 def f():\n    return None"]
+        );
+        assert!(mutants("def f():\n    return None\n").is_empty());
+        assert_eq!(
+            mutants("def f():\n    return[1, 2]\n"),
+            ["TWK005 def f():\n    return None"]
+        );
+        assert!(mutants("def f():\n    return\n").is_empty());
+    }
+
+    #[test]
+    fn binary_arithmetic_swaps_but_augmented_assignment_does_not() {
+        assert_eq!(
+            mutants("x = a + b - c * d / e\n"),
+            [
+                "TWK006 x = a - b - c * d / e",
+                "TWK006 x = a + b + c * d / e",
+                "TWK006 x = a + b - c / d / e",
+                "TWK006 x = a + b - c * d * e"
+            ]
+        );
+        assert!(mutants("x += 1\nx = a % b // c ** d\n").is_empty());
+    }
+
+    #[test]
+    fn a_call_statement_becomes_pass_including_await_and_several_lines() {
+        assert_eq!(mutants("save()\n"), ["TWK007 pass"]);
+        assert_eq!(
+            mutants("async def f():\n    await save()\n"),
+            ["TWK007 async def f():\n    pass"]
+        );
+        let several = mutations("save(\n    a,\n    b,\n)\nx = 1\n").expect("parses");
+        assert_eq!(several.len(), 1);
+        assert_eq!(several[0].span, (1, 4));
+        assert_eq!(
+            several[0].apply("save(\n    a,\n    b,\n)\nx = 1\n"),
+            "pass\nx = 1\n"
+        );
+    }
+
+    #[test]
+    fn logging_calls_are_never_removed() {
+        for call in [
+            "logger.error(\"failed\", exc_info=True)",
+            "logging.info(1)",
+            "LOG.warning(1)",
+            "_logger.exception(1)",
+            "Logger.log(10, 1)",
+            "_LOG.critical(1)",
+            "log.debug(1)",
+            "logging.getLogger(__name__).info(1)",
+            "getLogger(\"x\").warning(1)",
+            "self.logger.info(1)",
+            "self._log.error(1)",
+            "cls.LOGGER.debug(1)",
+            "app.log.critical(1)",
+        ] {
+            assert!(mutants(&format!("{call}\n")).is_empty(), "{call}");
+        }
+        assert_eq!(mutants("logger.flush()\n"), ["TWK007 pass"]);
+        assert_eq!(mutants("audit.error(1)\n"), ["TWK007 pass"]);
+        assert_eq!(mutants("self.audit.error(1)\n"), ["TWK007 pass"]);
+        assert_eq!(mutants("make_logger().info(1)\n"), ["TWK007 pass"]);
+        assert_eq!(mutants("self.logger.flush()\n"), ["TWK007 pass"]);
+    }
+
+    #[test]
+    fn a_parenthesised_operand_keeps_the_file_valid() {
+        assert_eq!(
+            mutants("x = (a) or (b)\n"),
+            ["TWK004 x = (b)", "TWK003 x = (a) and (b)"]
+        );
+        assert_eq!(
+            mutants("x = (a\n     >=\n     b)\n"),
+            ["TWK001 x = (a\n     >\n     b)"]
+        );
+    }
+
+    #[test]
+    fn a_multi_line_expression_spans_all_its_lines() {
+        let found = mutations("x = (a\n     >=\n     b)\n").expect("parses");
+        assert_eq!(found[0].line, 2);
+        assert_eq!(found[0].span, (1, 3));
+    }
+
+    #[test]
+    fn a_suppression_comment_switches_off_one_rule_on_one_line() {
+        let source = "x = a >= b or c  # !TWK001\n# !TWK004 !TWK003\ny = a >= b or c\nz = a >= b\n";
+        let found: Vec<String> = mutations(source)
+            .expect("parses")
+            .iter()
+            .map(|mutation| format!("{}:{}", mutation.line, mutation.rule))
+            .collect();
+        assert_eq!(found, ["1:TWK004", "1:TWK003", "3:TWK001", "4:TWK001"]);
+    }
+
+    #[test]
+    fn every_mutation_parses_and_differs_from_the_original() {
+        let source = include_str!("../tests/fixtures/rules.py");
+        let found = mutations(source).expect("the rules fixture parses");
+        assert!(found.len() > 20, "{}", found.len());
+        for mutation in &found {
+            let mutated = mutation.apply(source);
+            assert_ne!(mutated, source, "{mutation:?}");
+            assert!(
+                ruff_python_parser::parse_module(&mutated).is_ok(),
+                "{mutation:?}"
+            );
+        }
+        let mut sorted = found.clone();
+        sorted.sort_by_key(|mutation| (mutation.start, mutation.rule));
+        assert_eq!(sorted, found);
+    }
+
+    #[test]
+    fn the_rules_fixture_snapshot() {
+        let source = include_str!("../tests/fixtures/rules.py");
+        let lines: Vec<&str> = source.lines().collect();
+        let rendered: Vec<String> = mutations(source)
+            .expect("the rules fixture parses")
+            .iter()
+            .map(|mutation| {
+                let mutated = mutation.apply(source);
+                let index = mutation.line as usize - 1;
+                format!(
+                    "{}:{} {} -> {}",
+                    mutation.line,
+                    mutation.rule,
+                    lines[index].trim(),
+                    mutated.lines().nth(index).unwrap_or_default().trim()
+                )
+            })
+            .collect();
+        insta::assert_snapshot!(rendered.join("\n"));
+    }
+}

@@ -1,0 +1,47 @@
+---
+source: src/mutate.rs
+expression: "rendered.join(\"\\n\")"
+---
+10:TWK005 return low < total <= high and total > 0 and total >= LIMIT -> return None
+10:TWK001 return low < total <= high and total > 0 and total >= LIMIT -> return low <= total <= high and total > 0 and total >= LIMIT
+10:TWK001 return low < total <= high and total > 0 and total >= LIMIT -> return low < total < high and total > 0 and total >= LIMIT
+10:TWK003 return low < total <= high and total > 0 and total >= LIMIT -> return low < total <= high or total > 0 and total >= LIMIT
+10:TWK001 return low < total <= high and total > 0 and total >= LIMIT -> return low < total <= high and total >= 0 and total >= LIMIT
+10:TWK003 return low < total <= high and total > 0 and total >= LIMIT -> return low < total <= high and total > 0 or total >= LIMIT
+10:TWK001 return low < total <= high and total > 0 and total >= LIMIT -> return low < total <= high and total > 0 and total > LIMIT
+14:TWK004 return a == b or a != items or a is None or a is not b or a in items or b not in items -> return a != items or a is None or a is not b or a in items or b not in items
+14:TWK005 return a == b or a != items or a is None or a is not b or a in items or b not in items -> return None
+14:TWK002 return a == b or a != items or a is None or a is not b or a in items or b not in items -> return a != b or a != items or a is None or a is not b or a in items or b not in items
+14:TWK003 return a == b or a != items or a is None or a is not b or a in items or b not in items -> return a == b and a != items or a is None or a is not b or a in items or b not in items
+14:TWK002 return a == b or a != items or a is None or a is not b or a in items or b not in items -> return a == b or a == items or a is None or a is not b or a in items or b not in items
+14:TWK003 return a == b or a != items or a is None or a is not b or a in items or b not in items -> return a == b or a != items and a is None or a is not b or a in items or b not in items
+14:TWK002 return a == b or a != items or a is None or a is not b or a in items or b not in items -> return a == b or a != items or a is not None or a is not b or a in items or b not in items
+14:TWK003 return a == b or a != items or a is None or a is not b or a in items or b not in items -> return a == b or a != items or a is None and a is not b or a in items or b not in items
+14:TWK002 return a == b or a != items or a is None or a is not b or a in items or b not in items -> return a == b or a != items or a is None or a is b or a in items or b not in items
+14:TWK003 return a == b or a != items or a is None or a is not b or a in items or b not in items -> return a == b or a != items or a is None or a is not b and a in items or b not in items
+14:TWK002 return a == b or a != items or a is None or a is not b or a in items or b not in items -> return a == b or a != items or a is None or a is not b or a not in items or b not in items
+14:TWK003 return a == b or a != items or a is None or a is not b or a in items or b not in items -> return a == b or a != items or a is None or a is not b or a in items and b not in items
+14:TWK002 return a == b or a != items or a is None or a is not b or a in items or b not in items -> return a == b or a != items or a is None or a is not b or a in items or b in items
+18:TWK005 return (a or b or c) and not (a and b or c) -> return None
+18:TWK004 return (a or b or c) and not (a and b or c) -> return (b or c) and not (a and b or c)
+18:TWK003 return (a or b or c) and not (a and b or c) -> return (a and b or c) and not (a and b or c)
+18:TWK003 return (a or b or c) and not (a and b or c) -> return (a or b and c) and not (a and b or c)
+18:TWK003 return (a or b or c) and not (a and b or c) -> return (a or b or c) or not (a and b or c)
+18:TWK003 return (a or b or c) and not (a and b or c) -> return (a or b or c) and (a and b or c)
+18:TWK004 return (a or b or c) and not (a and b or c) -> return (a or b or c) and not (c)
+18:TWK003 return (a or b or c) and not (a and b or c) -> return (a or b or c) and not (a or b or c)
+18:TWK003 return (a or b or c) and not (a and b or c) -> return (a or b or c) and not (a and b and c)
+22:TWK004 return found or default -> return default
+22:TWK005 return found or default -> return None
+22:TWK003 return found or default -> return found and default
+34:TWK005 return a + b - a * b / 2 -> return None
+34:TWK006 return a + b - a * b / 2 -> return a - b - a * b / 2
+34:TWK006 return a + b - a * b / 2 -> return a + b + a * b / 2
+34:TWK006 return a + b - a * b / 2 -> return a + b - a / b / 2
+34:TWK006 return a + b - a * b / 2 -> return a + b - a * b * 2
+39:TWK005 return a % 3 -> return None
+43:TWK007 await record.pop("x") -> pass
+44:TWK007 record.clear() -> pass
+47:TWK007 print( -> pass
+55:TWK005 value -> None
+56:TWK001 >= -> >

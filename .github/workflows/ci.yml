@@ -25,6 +25,30 @@ jobs:
   # No `paths:` or `if:` on a work job: a skipped job satisfies branch protection, and a workflow
   # skipped by a filter never reports its checks. rustup takes the toolchain from rust-toolchain.toml.
 
+  ci-python:
+    name: ci-python
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: false
+
+      - name: make lint.check
+        run: make lint.check
+
+      - name: make type
+        run: make type
+
+      - name: make test
+        run: make test
+
   ci-rust:
     name: ci-rust
     runs-on: ubuntu-latest
@@ -88,7 +112,7 @@ jobs:
     name: ci-required
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [ci-rust, cargo-doc]
+    needs: [ci-python, ci-rust, cargo-doc]
     if: always()
     steps:
       - name: Every required job must have concluded success

@@ -26,17 +26,16 @@ fn help_goes_to_stdout_and_exits_zero() {
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("Usage: tooweak"));
 }
 
-/// `check` is the planned command: until it exists it must fail loudly, never exit 0.
 #[test]
 fn anything_else_names_the_argument_and_exits_two() {
-    for args in [&["check"][..], &["--nope"], &[]] {
+    for args in [&["--nope"][..], &["check", "--nope"], &["run"], &[]] {
         let out = tooweak(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(out.stdout.is_empty(), "{args:?}");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stderr.contains("Usage: tooweak"), "{args:?}: {stderr}");
-        if let Some(first) = args.first() {
-            assert!(stderr.contains(&format!("`{first}`")), "{args:?}: {stderr}");
+        if let Some(last) = args.last() {
+            assert!(stderr.contains(&format!("`{last}`")), "{args:?}: {stderr}");
         }
     }
 }

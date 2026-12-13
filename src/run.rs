@@ -1,0 +1,500 @@
+//! One run of the project's test command, with the plugin and, for a mutant, the substitution.
+//!
+//! The command runs in its own process group. A timeout or an interrupt kills the whole group,
+//! so xdist workers and processes the tests started die with it. Both Python files live in a
+//! temporary directory put first on `PYTHONPATH`; it is removed when [`Workspace`] drops.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::Deserialize;
+
+const SITECUSTOMIZE: &str = include_str!("python/sitecustomize.py");
+const PLUGIN: &str = include_str!("python/_tooweak_plugin.py");
+const PLUGIN_MODULE: &str = "_tooweak_plugin";
+
+/// The temporary directory of one tooweak invocation.
+pub(crate) struct Workspace {
+    dir: PathBuf,
+}
+
+impl Workspace {
+    /// Creates the directory and writes both Python files into it.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error that stopped it.
+    pub(crate) fn new() -> io::Result<Workspace> {
+        static CREATED: AtomicUsize = AtomicUsize::new(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |time| time.as_nanos());
+        let count = CREATED.fetch_add(1, Ordering::Relaxed);
+        let dir = env::temp_dir().join(format!("tooweak-{}-{nanos}-{count}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        let workspace = Workspace {
+            dir: dir.canonicalize()?,
+        };
+        fs::write(workspace.dir.join("sitecustomize.py"), SITECUSTOMIZE)?;
+        fs::write(workspace.dir.join(format!("{PLUGIN_MODULE}.py")), PLUGIN)?;
+        Ok(workspace)
+    }
+
+    fn fresh(&self, name: &str) -> io::Result<PathBuf> {
+        let path = self.dir.join(name);
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir(&path)?;
+        Ok(path)
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// What one run is for.
+pub(crate) enum Mode<'a> {
+    /// The baseline: record which lines of `files` each test executes.
+    Map { files: &'a [PathBuf] },
+    /// Serve `text` in place of `target`; run only `select`, or every test when `None`.
+    Mutant {
+        target: &'a Path,
+        text: &'a str,
+        select: Option<&'a [String]>,
+    },
+}
+
+/// How the test command ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ended {
+    Exited(Option<i32>),
+    TimedOut,
+}
+
+/// Why a run produced no result.
+#[derive(Debug)]
+pub(crate) enum Stop {
+    Interrupted,
+    Failed(String),
+}
+
+/// A test's outcome over all its phases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Outcome {
+    Passed,
+    Failed,
+    Skipped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct TestInfo {
+    pub(crate) path: PathBuf,
+    pub(crate) span: Option<(u32, u32)>,
+}
+
+/// One process's `<pid>.json`.
+#[derive(Debug, Default, Deserialize)]
+struct Record {
+    outcomes: BTreeMap<String, Outcome>,
+    errors: Vec<String>,
+    lines: BTreeMap<String, BTreeMap<PathBuf, Vec<u32>>>,
+    tests: BTreeMap<String, TestInfo>,
+    testpaths: Vec<PathBuf>,
+}
+
+/// Every record of one run, merged.
+#[derive(Debug, Default)]
+pub(crate) struct Ran {
+    pub(crate) ended: Option<Ended>,
+    /// Whether any process wrote a record: pytest got as far as its session's end.
+    pub(crate) recorded: bool,
+    pub(crate) outcomes: BTreeMap<String, Outcome>,
+    /// Node ids pytest failed to collect.
+    pub(crate) errors: Vec<String>,
+    pub(crate) lines: BTreeMap<String, BTreeMap<PathBuf, BTreeSet<u32>>>,
+    pub(crate) tests: BTreeMap<String, TestInfo>,
+    pub(crate) testpaths: BTreeSet<PathBuf>,
+    /// Whether some process compiled the mutated text.
+    pub(crate) compiled: bool,
+    pub(crate) elapsed: Duration,
+    /// The last lines of the command's combined output.
+    pub(crate) output: String,
+    /// Why the first record that did not parse was rejected.
+    pub(crate) unreadable: Option<String>,
+}
+
+/// Runs the project's test command.
+pub(crate) struct Runner<'a> {
+    pub(crate) command: &'a [String],
+    pub(crate) dir: &'a Path,
+    pub(crate) workspace: &'a Workspace,
+    pub(crate) interrupted: Arc<AtomicBool>,
+}
+
+impl Runner<'_> {
+    /// One run of the command in `mode`, killed after `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// [`Stop::Interrupted`] after a signal, once the process group is dead;
+    /// [`Stop::Failed`] when the command or the workspace cannot be used.
+    pub(crate) fn run(&self, mode: &Mode<'_>, timeout: Option<Duration>) -> Result<Ran, Stop> {
+        if self.interrupted.load(Ordering::Relaxed) {
+            return Err(Stop::Interrupted);
+        }
+        let failed = |error: io::Error| Stop::Failed(error.to_string());
+        let out = self.workspace.fresh("out").map_err(failed)?;
+        let marks = self.workspace.fresh("marks").map_err(failed)?;
+        let log = self.workspace.dir.join("output.log");
+        let mut command = Command::new(&self.command[0]);
+        command
+            .args(&self.command[1..])
+            .current_dir(self.dir)
+            .stdin(Stdio::null())
+            .process_group(0);
+        for (key, _) in env::vars_os() {
+            if key.to_string_lossy().starts_with("TOOWEAK_") {
+                command.env_remove(key);
+            }
+        }
+        command
+            .env(
+                "PYTHONPATH",
+                prepend(&self.workspace.dir, "PYTHONPATH", ":"),
+            )
+            .env(
+                "PYTEST_PLUGINS",
+                prepend(Path::new(PLUGIN_MODULE), "PYTEST_PLUGINS", ","),
+            )
+            .env("PYTEST_ADDOPTS", self.addopts())
+            .env("TOOWEAK_OUT", &out);
+        match mode {
+            Mode::Map { files } => {
+                let list = self.workspace.dir.join("files");
+                fs::write(
+                    &list,
+                    lines(files.iter().map(|file| file.to_string_lossy())),
+                )
+                .map_err(failed)?;
+                command.env("TOOWEAK_FILES", list);
+            }
+            Mode::Mutant {
+                target,
+                text,
+                select,
+            } => {
+                let patch = self.workspace.dir.join("mutant.txt");
+                fs::write(&patch, text).map_err(failed)?;
+                command
+                    .env("TOOWEAK_TARGET", target)
+                    .env("TOOWEAK_PATCH", patch)
+                    .env("TOOWEAK_MARKS", &marks);
+                if let Some(select) = select {
+                    let list = self.workspace.dir.join("select");
+                    fs::write(&list, lines(select.iter().map(String::as_str))).map_err(failed)?;
+                    command.env("TOOWEAK_SELECT", list);
+                }
+            }
+        }
+        let file = fs::File::create(&log).map_err(failed)?;
+        command
+            .stdout(file.try_clone().map_err(failed)?)
+            .stderr(file);
+        let started = Instant::now();
+        let ended = self.wait(&mut command, timeout)?;
+        let mut ran = collect(&out).map_err(failed)?;
+        ran.ended = Some(ended);
+        ran.elapsed = started.elapsed();
+        ran.compiled = fs::read_dir(&marks).map_err(failed)?.next().is_some();
+        ran.output = tail(&log, 30).map_err(failed)?;
+        Ok(ran)
+    }
+
+    fn addopts(&self) -> OsString {
+        let mut addopts = env::var_os("PYTEST_ADDOPTS").unwrap_or_default();
+        addopts.push(" -o \"cache_dir=");
+        addopts.push(self.workspace.dir.join("cache"));
+        addopts.push("\"");
+        addopts
+    }
+
+    fn wait(&self, command: &mut Command, timeout: Option<Duration>) -> Result<Ended, Stop> {
+        let mut child = command.spawn().map_err(|error| {
+            Stop::Failed(format!("cannot run `{}`: {error}", self.command.join(" ")))
+        })?;
+        let group = child.id();
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = sender.send(child.wait().ok().and_then(|status| status.code()));
+        });
+        let started = Instant::now();
+        loop {
+            match receiver.recv_timeout(Duration::from_millis(50)) {
+                Ok(code) => return Ok(Ended::Exited(code)),
+                Err(RecvTimeoutError::Disconnected) => return Ok(Ended::Exited(None)),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            let interrupted = self.interrupted.load(Ordering::Relaxed);
+            if interrupted || timeout.is_some_and(|limit| started.elapsed() >= limit) {
+                kill_group(group);
+                if receiver.recv_timeout(Duration::from_secs(5)).is_err() {
+                    return Err(Stop::Failed(format!(
+                        "cannot kill the test process group {group}"
+                    )));
+                }
+                return if interrupted {
+                    Err(Stop::Interrupted)
+                } else {
+                    Ok(Ended::TimedOut)
+                };
+            }
+        }
+    }
+}
+
+/// `SIGKILL` to every process in the group led by `group`, through the shell's built-in `kill`:
+/// a slim image may have no `kill` executable, and `PATH` may not reach one.
+fn kill_group(group: u32) {
+    let _ = Command::new("/bin/sh")
+        .args(["-c", "kill -KILL \"-$1\"", "sh", &group.to_string()])
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn prepend(first: &Path, variable: &str, separator: &str) -> OsString {
+    let mut value = OsString::from(first);
+    if let Some(rest) = env::var_os(variable).filter(|rest| !rest.is_empty()) {
+        value.push(separator);
+        value.push(rest);
+    }
+    value
+}
+
+fn lines<'a>(items: impl Iterator<Item = impl AsRef<str> + 'a>) -> String {
+    items.fold(String::new(), |mut all, item| {
+        all.push_str(item.as_ref());
+        all.push('\n');
+        all
+    })
+}
+
+/// The last `count` lines within the last 64 KiB of the file at `path`.
+fn tail(path: &Path, count: usize) -> io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let length = file.metadata()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(64 * 1024)))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let all: Vec<&str> = text.lines().collect();
+    Ok(all[all.len().saturating_sub(count)..].join("\n"))
+}
+
+fn collect(out: &Path) -> io::Result<Ran> {
+    let mut ran = Ran::default();
+    for entry in fs::read_dir(out)? {
+        let path = entry?.path();
+        let record = match serde_json::from_slice::<Record>(&fs::read(&path)?) {
+            Ok(record) => record,
+            Err(error) => {
+                ran.unreadable
+                    .get_or_insert_with(|| format!("{}: {error}", path.display()));
+                continue;
+            }
+        };
+        ran.recorded = true;
+        ran.outcomes.extend(record.outcomes);
+        ran.errors.extend(record.errors);
+        for (test, files) in record.lines {
+            let merged = ran.lines.entry(test).or_default();
+            for (path, lines) in files {
+                merged.entry(path).or_default().extend(lines);
+            }
+        }
+        ran.tests.extend(record.tests);
+        ran.testpaths.extend(record.testpaths);
+    }
+    Ok(ran)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sh(script: &str) -> Vec<String> {
+        vec!["sh".into(), "-c".into(), script.into()]
+    }
+
+    /// Whether `pid` still exists two seconds on: a killed orphan stays a zombie until init reaps it.
+    fn alive(pid: &str) -> bool {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(2) {
+            let exists = Command::new("kill")
+                .args(["-0", pid.trim()])
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success());
+            if !exists {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        true
+    }
+
+    fn mutant() -> Mode<'static> {
+        Mode::Mutant {
+            target: Path::new("/nonexistent.py"),
+            text: "",
+            select: None,
+        }
+    }
+
+    #[test]
+    fn a_timeout_kills_the_command_and_its_descendants() {
+        let workspace = Workspace::new().expect("a workspace");
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let command = sh("sleep 600 & echo $! > pid; wait");
+        let runner = Runner {
+            command: &command,
+            dir: dir.path(),
+            workspace: &workspace,
+            interrupted: Arc::new(AtomicBool::new(false)),
+        };
+        let ran = runner
+            .run(&mutant(), Some(Duration::from_millis(500)))
+            .expect("the run ends");
+        assert_eq!(ran.ended, Some(Ended::TimedOut));
+        assert!(!ran.recorded);
+        let pid = fs::read_to_string(dir.path().join("pid")).expect("the child wrote its pid");
+        assert!(!alive(&pid), "the grandchild {pid} survived");
+    }
+
+    #[test]
+    fn an_interrupt_kills_the_group_and_stops() {
+        let workspace = Workspace::new().expect("a workspace");
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let command = sh("sleep 600 & echo $! > pid; wait");
+        let interrupted = Arc::new(AtomicBool::new(false));
+        let runner = Runner {
+            command: &command,
+            dir: dir.path(),
+            workspace: &workspace,
+            interrupted: Arc::clone(&interrupted),
+        };
+        let flag = Arc::clone(&interrupted);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            flag.store(true, Ordering::Relaxed);
+        });
+        assert!(matches!(
+            runner.run(&mutant(), None),
+            Err(Stop::Interrupted)
+        ));
+        let pid = fs::read_to_string(dir.path().join("pid")).expect("the child wrote its pid");
+        assert!(!alive(&pid), "the grandchild {pid} survived");
+    }
+
+    #[test]
+    fn an_interrupt_before_a_run_starts_nothing() {
+        let workspace = Workspace::new().expect("a workspace");
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let command = sh("echo started > started");
+        let runner = Runner {
+            command: &command,
+            dir: dir.path(),
+            workspace: &workspace,
+            interrupted: Arc::new(AtomicBool::new(true)),
+        };
+        assert!(matches!(
+            runner.run(&mutant(), None),
+            Err(Stop::Interrupted)
+        ));
+        assert!(!dir.path().join("started").exists());
+    }
+
+    #[test]
+    fn the_environment_carries_the_plugin_and_the_mutant() {
+        let workspace = Workspace::new().expect("a workspace");
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let command = sh(
+            "echo \"$PYTHONPATH|$PYTEST_PLUGINS|$PYTEST_ADDOPTS|$TOOWEAK_TARGET|${TOOWEAK_SELECT:+set}\" > env",
+        );
+        let runner = Runner {
+            command: &command,
+            dir: dir.path(),
+            workspace: &workspace,
+            interrupted: Arc::new(AtomicBool::new(false)),
+        };
+        let select = ["t::a".to_owned()];
+        let mode = Mode::Mutant {
+            target: Path::new("/p/a.py"),
+            text: "x = 1\n",
+            select: Some(&select),
+        };
+        let ran = runner.run(&mode, None).expect("the run ends");
+        assert_eq!(ran.ended, Some(Ended::Exited(Some(0))));
+        let seen = fs::read_to_string(dir.path().join("env")).expect("env written");
+        let parts: Vec<&str> = seen.trim_end().split('|').collect();
+        assert!(
+            parts[0].starts_with(&*workspace.dir.to_string_lossy()),
+            "{seen}"
+        );
+        assert!(parts[1].starts_with(PLUGIN_MODULE), "{seen}");
+        assert!(parts[2].contains("cache_dir="), "{seen}");
+        assert_eq!(&parts[3..], ["/p/a.py", "set"]);
+        assert_eq!(
+            fs::read_to_string(workspace.dir.join("select")).expect("select written"),
+            "t::a\n"
+        );
+    }
+
+    #[test]
+    fn the_output_tail_reads_only_the_end_of_a_long_log() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("log");
+        let lines: String = (0..100_000)
+            .map(|n| format!("line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(&path, lines).expect("written");
+        assert_eq!(tail(&path, 2).expect("read"), "line 99998\nline 99999");
+        fs::write(&path, "x".repeat(100_000)).expect("written");
+        assert_eq!(tail(&path, 2).expect("read").len(), 64 * 1024);
+    }
+
+    #[test]
+    fn the_workspace_is_private_to_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let workspace = Workspace::new().expect("a workspace");
+        let mode = fs::metadata(&workspace.dir)
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn the_workspace_is_removed_on_drop() {
+        let workspace = Workspace::new().expect("a workspace");
+        let dir = workspace.dir.clone();
+        assert!(dir.join("sitecustomize.py").is_file());
+        drop(workspace);
+        assert!(!dir.exists());
+    }
+}

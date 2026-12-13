@@ -15,7 +15,24 @@ pedantic = { level = "warn", priority = -1 }
 # `unwrap()` panics without context; tests use `expect("...")`.
 unwrap_used = "deny"
 
+[dependencies]
+# Exact pins: ruff's internal 0.0.x crates have no semver contract; the same as tooprolix.
+# `stacker`, as in ruff: deep nesting grows the parser's stack instead of aborting the run.
+ruff_python_ast = "=0.0.23"
+ruff_python_parser = { version = "=0.0.23", features = ["stacker"] }
+ruff_source_file = "=0.0.23"
+ruff_text_size = "=0.0.23"
+# The pytest plugin's per-process records.
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+# Ctrl-C and SIGTERM must kill the test process group, not orphan it.
+signal-hook = "0.4.6"
+# Read-only `[tool.tooweak]`; `serde` is required for `toml::Table`.
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde"] }
+
 [dev-dependencies]
+insta = "1.49.0"
 # Exact pin: the crate republishes rustc internals with no semver contract. Later versions carry
 # rustc's own Unicode tables and build only on the matching rustc.
 ra-ap-rustc_lexer = "=0.186.0"
+tempfile = "3.27.0"

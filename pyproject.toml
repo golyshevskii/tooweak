@@ -28,6 +28,19 @@ requires-python = ">=3.12"
 Repository = "https://github.com/golyshevskii/tooweak"
 Issues = "https://github.com/golyshevskii/tooweak/issues"
 
+[dependency-groups]
+lint = [
+    "ruff>=0.16.0",
+]
+# The plugin's tests drive pytest and xdist in subprocesses; ty also needs pytest for the plugin.
+test = [
+    "pytest>=9.1.1",
+    "pytest-xdist>=3.8.0",
+]
+type = [
+    "ty>=1.0.0",
+]
+
 [tool.maturin]
 # The wheel carries the native executable, not an importable module.
 bindings = "bin"
@@ -35,3 +48,129 @@ bindings = "bin"
 [tool.tooprolix]
 # No comments in Python files at all; docstrings keep the 200-word default.
 comment-max-volume = 0
+
+[tool.ruff]
+line-length = 120
+# target-version is inferred from requires-python (py312).
+# Fixture trees are test data: `tests/fixtures/rules.py` is the rules snapshot's input, so `ruff format`
+# must not touch it. LINT_PATHS already skip them; this is for a bare `ruff check .`.
+extend-exclude = ["tests/fixtures"]
+
+[tool.ruff.format]
+line-ending = "native"           # Line endings will be converted to \n on Unix and \r\n on Windows.
+skip-magic-trailing-comma = true
+
+[tool.ruff.lint]
+extend-select = [
+    "E",   # pycodestyle rules
+    "ISC", # Checks for implicit literal string concatenation (auto-fixable)
+    "PT",  # flake8-pytest-style rules
+    "TC",  # Rules around TYPE_CHECKING blocks
+    "UP",  # Pyupgrade
+    "W",   # pycodestyle rules
+    # By rule enables
+    "B004",   # Checks for use of hasattr(x, "__call__") and replaces it with callable(x)
+    "B006",   # Checks for uses of mutable objects as function argument defaults.
+    "B007",   # Checks for unused variables in the loop
+    "D101",   # Missing docstring in public class
+    "D2",     # All D2* docstring rules, except ignored
+    "D213",   # Conflicts with D212. Both can not be enabled. Multi-line docstring summary should start at the second line
+    "D3",     # All D3* docstring rules, except ignored
+    "D400",   # First line should end with a period in docstring
+    "D401",   # First line of docstring should be in imperative mood. Example: Create dataset, not creates dataset
+    "D402",   # First line should not be the function's signature
+    "D403",   # First word of the docstring should be capitalized
+    "D412",   # No blank lines allowed between a section header and its content
+    "D419",   # Missing blank line after last section
+    "I001",   # Organize imports
+    "I002",   # Missing required import (auto-fixable)
+    "PGH004", # Use specific rule codes when using noqa
+    "PGH005", # Invalid unittest.mock.Mock methods/attributes/properties
+    "RUF015", # Checks for unnecessary iterable allocation for first element
+    "RUF019", # Checks for unnecessary key check
+    "RUF100", # Unused noqa (auto-fixable)
+    "TID25",  # flake8-tidy-imports rules
+    "SIM300", # Checks for conditions that position a constant on the left-hand side of the comparison
+              # operator, rather than the right-hand side.
+]
+# The same rule set as tooprolix. PT* is kept: the embedded plugin is a pytest plugin.
+ignore = [
+    "D100", # Docstring at the top of every file.
+    "D102", # Missing docstring in public method
+    "D103", # Missing docstring in public function
+    "D104", # Docstring at the top of every `__init__.py` file.
+    "D105", # See https://lists.apache.org/thread/8jbg1dd2lr2cfydtqbjxsd6pb6q2wkc3
+    "D107", # Docstring in every constructor is unnecessary if the class has a docstring.
+    "D203", # 1 blank line required before class docstring
+    "D205", # 1 blank line required between summary line and description
+    "D212", # Conflicts with D213.  Both can not be enabled.
+    "E731", # Do not assign a lambda expression, use a def
+    "TC003", # Do not move imports from stdlib to TYPE_CHECKING block
+    "PT006", # Wrong type of names in @pytest.mark.parametrize
+    "PT007", # Wrong type of values in @pytest.mark.parametrize
+    "PT011", # pytest.raises() is too broad, set the match parameter
+    "PT013", # silly rule prohibiting e.g. `from pytest import param`
+    "PT019", # fixture without value is injected as parameter, use @pytest.mark.usefixtures instead
+    # Rules below explicitly set off which could overlap with Ruff's formatter
+    # as it recommended by https://docs.astral.sh/ruff/formatter/#conflicting-lint-rules
+    # Except ISC rules
+    "W191",
+    "E111",
+    "E114",
+    "E117",
+    "D206",
+    "D300",
+    "Q000",
+    "Q001",
+    "Q002",
+    "Q003",
+    "COM812",
+    "COM819",
+    "E501", # Formatted code may exceed the line length, leading to line-too-long (E501) errors.
+]
+
+unfixable = [
+    # PT022 replaces an empty `yield` with an empty `return`; it cannot reason about the
+    # annotations that protect the fixture, so the "fix" is not always sound.
+    "PT022",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# The plugin runs in the checked project's interpreter, which may be older than tooweak's own
+# requires-python: its version check is what reports that, so it is not an outdated block.
+"src/python/_tooweak_plugin.py" = ["UP036"]
+
+[tool.ruff.lint.isort]
+combine-as-imports = true
+split-on-trailing-comma = false # If a comma is placed after the last member in a multi-line import,
+                                # then the imports will never be folded into one line.
+
+[tool.ty.environment]
+# The same search path as pytest's `pythonpath`: the tests import their shared fixture module.
+extra-paths = ["tests/python"]
+
+[tool.ty.src]
+# Fixtures are data, not code, as in ruff's extend-exclude above.
+exclude = ["tests/fixtures"]
+
+[tool.ty.terminal]
+error-on-warning = true # Exit with code 1 even if all diagnostics are warnings (strict CI)
+
+[tool.ty.rules]
+possibly-unresolved-reference = "error" # Treat unresolved references as errors, not warnings
+unused-ignore-comment = "warn"          # Warn on dead `ty: ignore` comments
+
+[tool.pytest.ini_options]
+minversion = "9.0"
+testpaths = ["tests/python"]
+# The tests share `SRC` and the `probe` fixture's types through `conftest`, which importlib mode
+# does not put on `sys.path` by itself.
+pythonpath = ["tests/python"]
+addopts = [
+    "-ra",              # Show short summary for all non-passing tests
+    "--strict-config",  # Any warnings while parsing the pytest configuration raise errors
+    "--strict-markers", # Markers not registered in configuration raise errors
+    "--import-mode=importlib",
+    "-p",
+    "pytester",         # The plugin's tests run pytest in subprocesses through `pytester`
+]
