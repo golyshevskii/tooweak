@@ -58,9 +58,10 @@ line.
 
 ## Verdicts and exit codes
 
-Each change is run against the tests that executed its lines. If one fails, the change is
-noticed. If they all pass, the full test command runs with the same change; only a change that
-survives it too, and that some test process compiled, is printed. A timeout (10 s plus twice
+Each change is run against the tests that executed its lines. The first failing test stops
+the run, whatever `--maxfail` the command sets, and the change is noticed. If they all pass,
+the full test command runs with the same change; only a change that survives it too, and that
+some test process compiled, is printed. A timeout (10 s plus twice
 the first run), a crash outside tests, or tests that did not run give no reliable answer.
 
 | Code | Meaning |

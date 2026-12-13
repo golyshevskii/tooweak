@@ -134,7 +134,12 @@ fn run(
     if runner.interrupted.load(Ordering::Relaxed) {
         return Err(stopped(Stop::Interrupted));
     }
-    if !places.is_empty() && noticed + missed == 0 {
+    exit_code(noticed, missed, unknown)
+}
+
+/// `1` with a finding, `0` without; an error when every checked mutation went without an answer.
+fn exit_code(noticed: usize, missed: usize, unknown: usize) -> Result<u8, String> {
+    if unknown > 0 && noticed + missed == 0 {
         return Err("no checked mutation got a reliable answer".into());
     }
     Ok(u8::from(missed > 0))
@@ -539,6 +544,14 @@ mod tests {
             finding("a.py:1: TWK004", "x = b\n", &place),
             "a.py:1: TWK004 the tests passed with this change\n  - x = a or b\n  + x = b\n  executed by: t1, t2, t3 and 2 more"
         );
+    }
+
+    #[test]
+    fn unanswered_mutations_change_the_exit_code_only_when_nothing_else_answered() {
+        assert_eq!(exit_code(0, 1, 9), Ok(1));
+        assert_eq!(exit_code(9, 0, 1), Ok(0));
+        assert!(exit_code(0, 0, 3).is_err());
+        assert_eq!(exit_code(0, 0, 0), Ok(0));
     }
 
     #[test]

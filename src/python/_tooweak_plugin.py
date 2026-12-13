@@ -4,7 +4,7 @@ pytest plugin that tooweak loads through `PYTEST_PLUGINS`.
 Every process that runs tests writes `<pid>.json` into `TOOWEAK_OUT` once pytest unconfigures. With `TOOWEAK_FILES`, a file
 of real paths one per line, it records which lines of those files each test executed and where
 each test function lies. With `TOOWEAK_SELECT`, a file of node ids one per line, it deselects
-every other collected test. Under xdist the controller records outcomes and the workers record
+every other collected test. With `TOOWEAK_TARGET`, the session stops at its first failure. Under xdist the controller records outcomes and the workers record
 lines, so nothing is counted twice; a crashed worker's test still gets its outcome. A pytest
 started inside a test is left alone.
 """
@@ -175,4 +175,6 @@ def pytest_configure(config: pytest.Config) -> None:
         if os.environ.get(_CLAIMED):
             return
         os.environ[_CLAIMED] = "1"
+    if os.environ.get("TOOWEAK_TARGET"):
+        config.option.maxfail = 1
     config.pluginmanager.register(Probe(worker), "tooweak-probe")

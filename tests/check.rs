@@ -232,7 +232,11 @@ fn reports_only_the_mutation_no_test_notices() {
     }
     let full = tests_per_run.values().filter(|count| **count == 7).count();
     assert_eq!(tests_per_run.len(), 17, "{runs}");
-    assert_eq!(full, 5, "baseline plus four confirmations: {runs}");
+    assert_eq!(
+        full, 4,
+        "all seven tests run in the baseline, the survivor's confirmation and two confirmations \
+         only the last test fails; the fourth confirmation stops at its first failure: {runs}"
+    );
     assert_eq!(snapshot(dir), before, "the project changed");
     assert_original_code_runs(dir);
 }
@@ -983,5 +987,112 @@ fn a_project_module_named_like_a_workspace_file_is_not_shadowed() {
     assert_eq!(
         findings(&out),
         ["lib/calc.py:2: TWK004", "lib/calc.py:2: TWK003"]
+    );
+}
+
+#[test]
+fn a_mutant_run_stops_at_the_first_failing_test() {
+    let project = project();
+    let dir = project.path();
+    write(
+        dir,
+        "src/shop/double.py",
+        "def double(x):\n    return x * 2\n",
+    );
+    write(
+        dir,
+        "tests/test_double.py",
+        "import os\n\nfrom shop.double import double\n\n\n\
+         def test_first_notices():\n    assert double(3) == 6\n\n\n\
+         def test_second_records_its_run():\n    \
+         with open(os.environ[\"SHOP_RUNS\"], \"a\") as file:\n        file.write(\"ran\\n\")\n    \
+         assert double(0) == 0\n",
+    );
+    let runs = dir.join("..").join(format!(
+        "{}.runs",
+        dir.file_name().expect("a name").to_string_lossy()
+    ));
+    let out = command(dir, python313(), &["check", "src/shop/double.py"])
+        .env("SHOP_RUNS", &runs)
+        .output()
+        .expect("tooweak runs");
+    let recorded = fs::read_to_string(&runs).unwrap_or_default();
+    let _ = fs::remove_file(&runs);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(
+        summary(&out).starts_with("checked 2 mutations: 2 noticed by the tests"),
+        "{}",
+        summary(&out)
+    );
+    assert_eq!(
+        recorded, "ran\n",
+        "only the baseline reaches the second test; a mutant run stops at the first"
+    );
+    let config = fs::read_to_string(dir.join("pyproject.toml")).expect("readable");
+    for (pytest, serial) in [
+        ("\"--maxfail=0\"", true),
+        ("\"-n\", \"2\", \"--maxfail=0\"", false),
+    ] {
+        write(
+            dir,
+            "pyproject.toml",
+            &format!(
+                "{config}\n[tool.tooweak]\npytest = [\"python\", \"-m\", \"pytest\", {pytest}]\n"
+            ),
+        );
+        let out = command(dir, python313(), &["check", "src/shop/double.py"])
+            .env("SHOP_RUNS", &runs)
+            .output()
+            .expect("tooweak runs");
+        let recorded = fs::read_to_string(&runs).unwrap_or_default();
+        let _ = fs::remove_file(&runs);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert!(
+            summary(&out).starts_with("checked 2 mutations: 2 noticed by the tests"),
+            "{pytest}: {}",
+            summary(&out)
+        );
+        if serial {
+            assert_eq!(recorded, "ran\n", "the command's own --maxfail won");
+        }
+    }
+}
+
+#[test]
+fn a_pytest_session_started_by_a_test_keeps_its_own_failure_limit() {
+    let project = project();
+    let dir = project.path();
+    write(
+        dir,
+        "src/shop/double.py",
+        "def double(x):\n    return x * 2\n",
+    );
+    write(
+        dir,
+        "nested/test_inner.py",
+        "from shop.double import double\n\n\n\
+         def test_a():\n    assert double(3) == 0\n\n\n\
+         def test_b():\n    assert double(4) == 0\n",
+    );
+    write(
+        dir,
+        "tests/test_nested.py",
+        "import subprocess\nimport sys\n\nfrom shop.double import double\n\n\n\
+         def test_the_inner_session_reports_both_failures():\n    \
+         double(1)\n    \
+         inner = subprocess.run([sys.executable, \"-m\", \"pytest\", \"nested\"], \
+         capture_output=True, text=True)\n    \
+         assert \"2 failed\" in inner.stdout, inner.stdout\n",
+    );
+    let out = tooweak(dir, &["check", "src/shop/double.py"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert_eq!(
+        findings(&out),
+        [
+            "src/shop/double.py:2: TWK005",
+            "src/shop/double.py:2: TWK006"
+        ],
+        "{}",
+        text(&out.stdout)
     );
 }
