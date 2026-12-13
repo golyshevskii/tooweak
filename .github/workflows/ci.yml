@@ -1,0 +1,113 @@
+name: CI
+
+# Least-privilege GITHUB_TOKEN: every job here only reads the checked-out code.
+permissions:
+  contents: read
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Key on the ref so a re-push cancels the stale run instead of racing it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # No incremental on a cold runner; retries keep a flaky crates.io from reading as a code failure.
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+  CARGO_TERM_COLOR: always
+  RUSTUP_MAX_RETRIES: "10"
+
+jobs:
+  # No `paths:` or `if:` on a work job: a skipped job satisfies branch protection, and a workflow
+  # skipped by a filter never reports its checks. rustup takes the toolchain from rust-toolchain.toml.
+
+  ci-rust:
+    name: ci-rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # `tests/style.rs` runs tooprolix through `uvx`.
+      - name: Install uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: false
+
+      - name: Show the pinned toolchain
+        run: rustup show
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+        with:
+          # Only `main` writes the cache, so parallel PRs read one stable entry.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # Cheapest first: rustfmt only parses the source.
+      - name: make rust.fmt.check
+        run: make rust.fmt.check
+
+      - name: make rust.lint
+        run: make rust.lint
+
+      - name: make rust.test
+        run: make rust.test
+
+  cargo-doc:
+    name: cargo-doc
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show the pinned toolchain
+        run: rustup show
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: make rust.doc
+        run: make rust.doc
+
+  # The one check branch protection requires. `if: always()`: otherwise a failed dependency skips
+  # it, and protection accepts a skipped required job. Only `success` passes, and an empty
+  # `needs:` fails closed.
+  ci-required:
+    name: ci-required
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [ci-rust, cargo-doc]
+    if: always()
+    steps:
+      - name: Every required job must have concluded success
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "$RESULTS"
+
+          graded=$(jq 'length' <<<"$RESULTS")
+          if [ "$graded" -eq 0 ]; then
+            echo "FAIL: this job needed nothing, so it graded nothing." >&2
+            exit 1
+          fi
+
+          unsuccessful=$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"' <<<"$RESULTS")
+          if [ -n "$unsuccessful" ]; then
+            echo "FAIL: not every required job succeeded: $unsuccessful" >&2
+            exit 1
+          fi
+
+          echo "OK: $graded required job(s), every one of them success."

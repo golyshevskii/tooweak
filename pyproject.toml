@@ -1,0 +1,37 @@
+[build-system]
+requires = ["maturin>=1.14,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "tooweak"
+# The version lives only in Cargo.toml's `[package]`.
+dynamic = ["version"]
+description = "Finds weak Python tests: mutates one expression and reports the changes your tests did not notice."
+readme = "README.md"
+keywords = ["code-quality", "mutation-testing", "pytest", "python", "testing"]
+license = "MIT"
+license-files = ["LICENSE"]
+# No `Python :: 3.x` rows: the wheel is `py3-none-<platform>` with no Python code in it.
+classifiers = [
+    "Development Status :: 1 - Planning",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Programming Language :: Rust",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Testing",
+]
+requires-python = ">=3.12"
+
+# No `[project.scripts]`: with `bindings = "bin"` the installer puts the executable on PATH itself.
+
+[project.urls]
+Repository = "https://github.com/golyshevskii/tooweak"
+Issues = "https://github.com/golyshevskii/tooweak/issues"
+
+[tool.maturin]
+# The wheel carries the native executable, not an importable module.
+bindings = "bin"
+
+[tool.tooprolix]
+# No comments in Python files at all; docstrings keep the 200-word default.
+comment-max-volume = 0
