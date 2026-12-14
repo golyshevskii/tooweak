@@ -146,6 +146,54 @@ def test_selection_keeps_only_the_listed_tests(pytester: pytest.Pytester, probe:
     assert probed.outcomes == {"test_three.py::test_b": "passed"}
 
 
+def test_selection_runs_the_tests_in_the_listed_order(pytester: pytest.Pytester, probe: Callable[..., Probed]) -> None:
+    pytester.makepyfile(
+        test_three="def test_a():\n    pass\n\n\ndef test_b():\n    pass\n\n\ndef test_c():\n    pass\n"
+    )
+    probed = probe("-v", select=["test_three.py::test_c", "test_three.py::test_a"], ordered=True)
+    probed.result.assert_outcomes(passed=2, deselected=1)
+    probed.result.stdout.fnmatch_lines(["*test_three.py::test_c PASSED*", "*test_three.py::test_a PASSED*"])
+
+
+def test_an_unordered_selection_keeps_the_order_pytest_chose(
+    pytester: pytest.Pytester, probe: Callable[..., Probed]
+) -> None:
+    pytester.makepyfile(
+        test_three="def test_a():\n    pass\n\n\ndef test_b():\n    pass\n\n\ndef test_c():\n    pass\n"
+    )
+    probed = probe("-v", select=["test_three.py::test_c", "test_three.py::test_a"])
+    probed.result.stdout.fnmatch_lines(["*test_three.py::test_a PASSED*", "*test_three.py::test_c PASSED*"])
+
+
+def test_the_baseline_records_how_long_each_test_took(pytester: pytest.Pytester, probe: Callable[..., Probed]) -> None:
+    pytester.makepyfile(
+        calc=CALC,
+        test_calc="""
+        import time
+
+        import pytest
+
+        from calc import sign
+
+
+        @pytest.fixture
+        def slow():
+            time.sleep(0.2)
+
+
+        def test_slow(slow):
+            assert sign(1) == 1
+
+
+        def test_fast():
+            assert sign(-1) == -1
+        """,
+    )
+    durations = probe(files=["calc.py"]).records[0]["durations"]
+    assert durations["test_calc.py::test_slow"] >= 0.2
+    assert durations["test_calc.py::test_fast"] < 0.1
+
+
 def test_a_session_that_crashes_while_finishing_leaves_no_record(
     pytester: pytest.Pytester, probe: Callable[..., Probed]
 ) -> None:

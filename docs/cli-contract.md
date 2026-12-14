@@ -1,7 +1,7 @@
 # `tooweak check`
 
 ```console
-$ tooweak check [--diff <rev>] [PATH...]
+$ tooweak check [--diff <rev>] [--jobs <n>] [PATH...]
 ```
 
 `tooweak` runs your tests once, then changes one expression at a time and reruns the tests that
@@ -58,10 +58,11 @@ line.
 
 ## Verdicts and exit codes
 
-Each change is run against the tests that executed its lines. The first failing test stops
-the run, whatever `--maxfail` the command sets, and the change is noticed. If they all pass,
-the full test command runs with the same change; only a change that survives it too, and that
-some test process compiled, is printed. A timeout (10 s plus twice
+Each change is run against the tests that executed its lines: first those that noticed an
+earlier change in the same file, then the fastest in the first run. The first failing test
+stops the run, whatever `--maxfail` the command sets, and the change is noticed. If they all
+pass, every other test of the first run runs with the same change, in pytest's order; only a change
+that survives it too, and that some test process compiled, is printed. A timeout (10 s plus twice
 the first run), a crash outside tests, or tests that did not run give no reliable answer.
 
 | Code | Meaning |
@@ -75,7 +76,18 @@ Ctrl-C, `SIGTERM` or `SIGHUP` kills the running tests with everything they start
 
 A finding shows the line before and after the change and up to three of the tests that
 executed it, with the number of the others. The last line of stdout counts checked changes by
-verdict and changes no test executed, with the time of the first run and of the whole check.
+verdict and changes no test executed, with the time of the first run, the number and summed
+time of the runs with the mapped tests and of the confirmation runs, and the time of the whole
+check.
+
+## Parallel checks
+
+`--jobs <n>` checks `n` changes at once, each in its own test run (default: 1). The report
+keeps the order it has with one job. The tests that noticed earlier changes run first, and with
+several jobs which earlier changes have finished varies, so only a test that depends on the
+order of tests can give a different verdict. Each run is a separate pytest session, so tests
+that share a fixed port, file or external service between sessions can fail each other and make
+a change look noticed; keep the default for them. The time limit stays per run.
 
 ## Limits
 
@@ -84,5 +96,8 @@ verdict and changes no test executed, with the time of the first run and of the 
 - Only the pytest processes are mapped: code run at import time, or only by a child Python
   process, counts as not executed and is never changed.
 - An explicit `PATH` is walked as given, even inside a hidden directory or a virtual environment.
-- A selected test that fails only outside the full run's order makes a change look noticed.
+- A selected test that fails only outside the full run's order makes a change look noticed;
+  tests run in a different order than in the first run.
+- The confirmation leaves out the tests that already passed with the change: a test that would
+  fail only after them in one session is not run after them.
 - "Executed" means a test ran a line of the expression, not the expression itself.

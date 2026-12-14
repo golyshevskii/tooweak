@@ -1,17 +1,20 @@
 //! `tooweak check`: the baseline run, the choice of mutations, one verdict per mutation, the report.
 //!
-//! A mutation is first run against the tests that executed its span in the baseline. If they all
-//! pass, the full test command runs with the same mutation, and only a mutation that survives
-//! both, compiled by some test process, is reported.
+//! A mutation is first run against the tests that executed its span in the baseline, those that
+//! noticed an earlier mutation of the file first, then the fastest. If they all pass, the other
+//! passing tests run with the same mutation, and only a mutation that survives both, compiled by
+//! some test process, is reported. With `--jobs`, several mutations are judged at once, each in
+//! its own workspace; the report keeps the order of the places.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{IsTerminal, Write};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::cli;
@@ -32,9 +35,27 @@ enum Verdict {
 struct Place {
     path: PathBuf,
     /// The text the mutation's offsets refer to, shared by the places of one file.
-    source: Rc<str>,
+    source: Arc<str>,
     mutation: Mutation,
     tests: Vec<String>,
+}
+
+/// The runs made for the verdicts and the time they took, summed.
+#[derive(Debug, Default, Clone, Copy)]
+struct Spent {
+    mapped: usize,
+    mapped_time: Duration,
+    confirmations: usize,
+    confirmation_time: Duration,
+}
+
+impl Spent {
+    fn add(&mut self, other: Spent) {
+        self.mapped += other.mapped;
+        self.mapped_time += other.mapped_time;
+        self.confirmations += other.confirmations;
+        self.confirmation_time += other.confirmation_time;
+    }
 }
 
 /// The passing tests of the baseline and the lines each executed, by file.
@@ -43,7 +64,7 @@ type Coverage<'a> = BTreeMap<&'a Path, Vec<(&'a String, &'a BTreeSet<u32>)>>;
 /// Runs the command and returns the exit code: `0`, `1` or `2`.
 pub(crate) fn check(
     args: &cli::Check,
-    interrupted: Arc<AtomicBool>,
+    interrupted: &Arc<AtomicBool>,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> u8 {
@@ -58,7 +79,7 @@ pub(crate) fn check(
 
 fn run(
     args: &cli::Check,
-    interrupted: Arc<AtomicBool>,
+    interrupted: &Arc<AtomicBool>,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> Result<u8, String> {
@@ -80,58 +101,66 @@ fn run(
         None => None,
     };
     let files = candidates(&dir, &args.paths, &config)?;
-    let workspace = Workspace::new()
-        .map_err(|error| format!("cannot create a temporary directory: {error}"))?;
-    let runner = Runner {
+    let workspace = Workspace::new().map_err(|error| no_workspace(&error))?;
+    let baseline = Runner {
         command: &config.pytest,
         dir: &dir,
         workspace: &workspace,
-        interrupted,
-    };
-    let baseline = runner
-        .run(&Mode::Map { files: &files }, None)
-        .map_err(stopped)?;
+        interrupted: Arc::clone(interrupted),
+    }
+    .run(&Mode::Map { files: &files }, None)
+    .map_err(stopped)?;
     let passed = baseline_tests(&baseline)?;
     let (places, unexecuted) = choose(&dir, &files, &baseline, &passed, changes.as_ref(), err)?;
-    let timeout = timeout(baseline.elapsed);
-    let everything: Vec<String> = passed.iter().cloned().collect();
-    let progress = std::io::stderr().is_terminal();
-    let (mut noticed, mut missed, mut unknown) = (0, 0, 0);
-    for (index, place) in places.iter().enumerate() {
-        let text = place.mutation.apply(&place.source);
-        let label = format!(
-            "{}:{}: {}",
-            shown(&dir, &place.path),
-            place.mutation.line,
-            place.mutation.rule
-        );
-        if progress {
-            let _ = writeln!(err, "[{}/{}] {label}", index + 1, places.len());
-        }
-        match judge(&runner, place, &text, timeout, &everything)? {
-            Verdict::Noticed => noticed += 1,
-            Verdict::Survived => {
-                missed += 1;
-                writeln!(out, "{}", finding(&label, &text, place))
-                    .map_err(|error| error.to_string())?;
-            }
-            Verdict::Unknown(reason) => {
-                unknown += 1;
-                let _ = writeln!(err, "{label} no reliable answer: {reason}");
-            }
-        }
-    }
+    let jobs = args
+        .jobs
+        .map_or(1, NonZeroUsize::get)
+        .min(places.len().max(1));
+    let extra = (1..jobs)
+        .map(|_| Workspace::new())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| no_workspace(&error))?;
+    let shared = Shared {
+        places: &places,
+        next: AtomicUsize::new(0),
+        stop: AtomicBool::new(false),
+        killers: Mutex::new(BTreeMap::new()),
+        durations: &baseline.durations,
+        passed: &passed,
+        collected: &baseline.outcomes,
+        timeout: timeout(baseline.elapsed),
+    };
+    let spaces: Vec<&Workspace> = std::iter::once(&workspace).chain(&extra).collect();
+    let tally = judge_all(
+        &shared,
+        &spaces,
+        &config.pytest,
+        &dir,
+        interrupted,
+        out,
+        err,
+    )?;
+    let Tally {
+        noticed,
+        missed,
+        unknown,
+        spent,
+    } = tally;
     writeln!(
         out,
         "checked {} mutations: {noticed} noticed by the tests, {missed} not noticed, {unknown} \
          without a reliable answer; {unexecuted} not executed by any test; baseline {:.1}s, \
-         total {:.1}s",
+         {} mapped runs {:.1}s, {} confirmation runs {:.1}s, total {:.1}s",
         places.len(),
         baseline.elapsed.as_secs_f64(),
+        spent.mapped,
+        spent.mapped_time.as_secs_f64(),
+        spent.confirmations,
+        spent.confirmation_time.as_secs_f64(),
         started.elapsed().as_secs_f64()
     )
     .map_err(|error| error.to_string())?;
-    if runner.interrupted.load(Ordering::Relaxed) {
+    if interrupted.load(Ordering::Relaxed) {
         return Err(stopped(Stop::Interrupted));
     }
     exit_code(noticed, missed, unknown)
@@ -145,28 +174,217 @@ fn exit_code(noticed: usize, missed: usize, unknown: usize) -> Result<u8, String
     Ok(u8::from(missed > 0))
 }
 
-/// The mapped tests first; only a mutation they all pass with meets the full command.
+/// What the threads that judge mutations share.
+struct Shared<'a> {
+    places: &'a [Place],
+    /// The index of the next place to judge.
+    next: AtomicUsize,
+    /// Set when a run failed: no thread takes another place.
+    stop: AtomicBool,
+    /// The tests that noticed an earlier mutation, by file, latest first.
+    killers: Mutex<BTreeMap<&'a Path, Vec<String>>>,
+    durations: &'a BTreeMap<String, f64>,
+    passed: &'a BTreeSet<String>,
+    /// Every test the baseline ran, with its outcome.
+    collected: &'a BTreeMap<String, Outcome>,
+    timeout: Duration,
+}
+
+/// Judges places one at a time until none is left or another thread failed, sending each result
+/// with its place's index.
+fn work(
+    shared: &Shared<'_>,
+    runner: &Runner<'_>,
+    sender: &mpsc::Sender<(usize, Result<Judged, String>)>,
+) {
+    while !shared.stop.load(Ordering::Relaxed) {
+        let index = shared.next.fetch_add(1, Ordering::Relaxed);
+        let Some(place) = shared.places.get(index) else {
+            return;
+        };
+        let ordered = {
+            let killers = shared
+                .killers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let file = killers
+                .get(place.path.as_path())
+                .map_or(&[][..], Vec::as_slice);
+            order(&place.tests, file, shared.durations)
+        };
+        let text = place.mutation.apply(&place.source);
+        let judged = judge(runner, shared, place, &text, &ordered);
+        if let Ok(judged) = &judged {
+            let mut killers = shared
+                .killers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let file = killers.entry(&place.path).or_default();
+            for test in &judged.killed_by {
+                file.retain(|killer| killer != test);
+                file.insert(0, test.clone());
+            }
+        }
+        if sender.send((index, judged)).is_err() {
+            return;
+        }
+    }
+}
+
+/// The verdicts reported so far and the runs they took.
+#[derive(Default)]
+struct Tally {
+    noticed: usize,
+    missed: usize,
+    unknown: usize,
+    spent: Spent,
+}
+
+/// Judges every place on one thread per workspace and reports the verdicts in the places' order:
+/// a finding on `out`, a mutation without an answer on `err`.
+///
+/// # Errors
+///
+/// The first run that failed or was interrupted, once every thread has stopped.
+fn judge_all(
+    shared: &Shared<'_>,
+    spaces: &[&Workspace],
+    command: &[String],
+    dir: &Path,
+    interrupted: &Arc<AtomicBool>,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> Result<Tally, String> {
+    let progress = std::io::stderr().is_terminal();
+    let mut tally = Tally::default();
+    let mut failure = None;
+    let (sender, receiver) = mpsc::channel();
+    thread::scope(|scope| -> Result<(), String> {
+        for space in spaces {
+            let runner = Runner {
+                command,
+                dir,
+                workspace: space,
+                interrupted: Arc::clone(interrupted),
+            };
+            let sender = sender.clone();
+            scope.spawn(move || work(shared, &runner, &sender));
+        }
+        drop(sender);
+        let mut done: Vec<Option<Judged>> = shared.places.iter().map(|_| None).collect();
+        let mut reported = 0;
+        for (index, judged) in receiver {
+            match judged {
+                Ok(judged) => done[index] = Some(judged),
+                Err(message) => {
+                    shared.stop.store(true, Ordering::Relaxed);
+                    failure.get_or_insert(message);
+                }
+            }
+            while let Some(judged) = done.get_mut(reported).and_then(Option::take) {
+                let place = &shared.places[reported];
+                reported += 1;
+                let label = format!(
+                    "{}:{}: {}",
+                    shown(dir, &place.path),
+                    place.mutation.line,
+                    place.mutation.rule
+                );
+                if progress {
+                    let _ = writeln!(err, "[{reported}/{}] {label}", shared.places.len());
+                }
+                tally.spent.add(judged.spent);
+                match judged.verdict {
+                    Verdict::Noticed => tally.noticed += 1,
+                    Verdict::Survived => {
+                        tally.missed += 1;
+                        let text = place.mutation.apply(&place.source);
+                        writeln!(out, "{}", finding(&label, &text, place))
+                            .map_err(|error| error.to_string())?;
+                    }
+                    Verdict::Unknown(reason) => {
+                        tally.unknown += 1;
+                        let _ = writeln!(err, "{label} no reliable answer: {reason}");
+                    }
+                }
+            }
+        }
+        Ok(())
+    })?;
+    failure.map_or(Ok(tally), Err)
+}
+
+/// What judging one mutation found, and the runs it took.
+struct Judged {
+    verdict: Verdict,
+    /// The mapped tests that failed.
+    killed_by: Vec<String>,
+    spent: Spent,
+}
+
+/// The mapped tests first, in `ordered`; only a mutation they all pass with meets the rest of the
+/// passing tests.
+///
+/// The confirmation runs every test the baseline ran but the mapped ones, which already passed
+/// with this mutation, in pytest's order; it expects the baseline's passing tests among them to
+/// pass, and counts as compiled because the mapped run compiled the mutated file. Without other
+/// tests there is nothing to confirm.
 fn judge(
     runner: &Runner<'_>,
+    shared: &Shared<'_>,
     place: &Place,
     text: &str,
-    timeout: Duration,
-    everything: &[String],
-) -> Result<Verdict, String> {
+    ordered: &[String],
+) -> Result<Judged, String> {
     let mapped = runner
         .run(
-            &mutant(&place.path, text, Some(&place.tests)),
-            Some(timeout),
+            &mutant(&place.path, text, ordered, true),
+            Some(shared.timeout),
         )
         .map_err(stopped)?;
-    let first = verdict(&mapped, &place.tests);
-    if first != Verdict::Survived {
-        return Ok(first);
+    let mut judged = Judged {
+        verdict: verdict(&mapped, &place.tests),
+        killed_by: mapped
+            .outcomes
+            .iter()
+            .filter(|(_, outcome)| **outcome == Outcome::Failed)
+            .map(|(test, _)| test.clone())
+            .collect(),
+        spent: Spent {
+            mapped: 1,
+            mapped_time: mapped.elapsed,
+            ..Spent::default()
+        },
+    };
+    if judged.verdict != Verdict::Survived {
+        return Ok(judged);
     }
-    let full = runner
-        .run(&mutant(&place.path, text, None), Some(timeout))
+    let mapped_tests: BTreeSet<&String> = place.tests.iter().collect();
+    let rest: Vec<String> = shared
+        .collected
+        .keys()
+        .filter(|test| !mapped_tests.contains(test))
+        .cloned()
+        .collect();
+    if rest.is_empty() {
+        return Ok(judged);
+    }
+    let expected: Vec<String> = rest
+        .iter()
+        .filter(|test| shared.passed.contains(*test))
+        .cloned()
+        .collect();
+    let mut confirmation = runner
+        .run(
+            &mutant(&place.path, text, &rest, false),
+            Some(shared.timeout),
+        )
         .map_err(stopped)?;
-    Ok(verdict(&full, everything))
+    confirmation.compiled = true;
+    judged.verdict = verdict(&confirmation, &expected);
+    judged.spent.confirmations = 1;
+    judged.spent.confirmation_time = confirmation.elapsed;
+    Ok(judged)
 }
 
 /// The mutations to check, with the tests that executed each, and how many no test executed.
@@ -207,7 +425,7 @@ fn choose(
                 continue;
             }
         }
-        let source: Rc<str> = match fs::read(path).map(String::from_utf8) {
+        let source: Arc<str> = match fs::read(path).map(String::from_utf8) {
             Ok(Ok(source)) => source.into(),
             Ok(Err(_)) => {
                 let _ = writeln!(err, "warning: {} skipped: not UTF-8", shown(dir, path));
@@ -238,7 +456,7 @@ fn choose(
             } else if chosen {
                 places.push(Place {
                     path: path.clone(),
-                    source: Rc::clone(&source),
+                    source: Arc::clone(&source),
                     mutation,
                     tests,
                 });
@@ -248,17 +466,39 @@ fn choose(
     Ok((places, unexecuted))
 }
 
+/// The order to run `tests` in: those that noticed an earlier mutation of the file, latest first,
+/// then the rest by their baseline time, fastest first.
+fn order(tests: &[String], killers: &[String], durations: &BTreeMap<String, f64>) -> Vec<String> {
+    let rank = |test: &String| killers.iter().position(|killer| killer == test);
+    let mut ordered = tests.to_vec();
+    ordered.sort_by(|a, b| match (rank(a), rank(b)) {
+        (Some(a), Some(b)) => a.cmp(&b),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => {
+            let time = |test: &String| durations.get(test).copied().unwrap_or_default();
+            time(a).total_cmp(&time(b))
+        }
+    });
+    ordered
+}
+
 /// The limit on one mutant run: ten seconds plus twice the baseline.
 fn timeout(baseline: Duration) -> Duration {
     Duration::from_secs(10) + baseline * 2
 }
 
-fn mutant<'a>(path: &'a Path, text: &'a str, select: Option<&'a [String]>) -> Mode<'a> {
+fn mutant<'a>(path: &'a Path, text: &'a str, select: &'a [String], ordered: bool) -> Mode<'a> {
     Mode::Mutant {
         target: path,
         text,
-        select,
+        select: Some(select),
+        ordered,
     }
+}
+
+fn no_workspace(error: &std::io::Error) -> String {
+    format!("cannot create a temporary directory: {error}")
 }
 
 fn stopped(stop: Stop) -> String {
@@ -552,6 +792,19 @@ mod tests {
         assert_eq!(exit_code(9, 0, 1), Ok(0));
         assert!(exit_code(0, 0, 3).is_err());
         assert_eq!(exit_code(0, 0, 0), Ok(0));
+    }
+
+    #[test]
+    fn mapped_tests_run_earlier_killers_first_then_the_fastest_first() {
+        let tests = ["a", "b", "c", "d"].map(String::from);
+        let durations = BTreeMap::from([
+            ("a".to_owned(), 3.0),
+            ("b".to_owned(), 1.0),
+            ("c".to_owned(), 2.0),
+        ]);
+        let killers = ["x", "c"].map(String::from);
+        assert_eq!(order(&tests, &killers, &durations), ["c", "d", "b", "a"]);
+        assert_eq!(order(&tests, &[], &BTreeMap::new()), tests);
     }
 
     #[test]

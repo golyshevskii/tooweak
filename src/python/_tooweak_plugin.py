@@ -1,12 +1,14 @@
 """
 pytest plugin that tooweak loads through `PYTEST_PLUGINS`.
 
-Every process that runs tests writes `<pid>.json` into `TOOWEAK_OUT` once pytest unconfigures. With `TOOWEAK_FILES`, a file
-of real paths one per line, it records which lines of those files each test executed and where
-each test function lies. With `TOOWEAK_SELECT`, a file of node ids one per line, it deselects
-every other collected test. With `TOOWEAK_TARGET`, the session stops at its first failure. Under xdist the controller records outcomes and the workers record
-lines, so nothing is counted twice; a crashed worker's test still gets its outcome. A pytest
-started inside a test is left alone.
+Every process that runs tests writes `<pid>.json` into `TOOWEAK_OUT` once pytest unconfigures.
+With `TOOWEAK_FILES`, a file of real paths one per line, it records which lines of those files
+each test executed, where each test function lies, and how long each test took. With
+`TOOWEAK_SELECT`, a file of node ids one per line, it deselects every other collected test; with
+`TOOWEAK_ORDER` as well, it runs the rest in the listed order, else in the order pytest chose. With `TOOWEAK_TARGET`, the session stops at its first failure.
+Under xdist the controller records outcomes and the workers record lines, so nothing is counted
+twice; a crashed worker's test still gets its outcome. A pytest started inside a test is left
+alone.
 """
 
 from __future__ import annotations
@@ -23,12 +25,12 @@ import pytest
 _CLAIMED = "TOOWEAK_CLAIMED"
 
 
-def _read_lines(variable: str) -> set[str] | None:
+def _read_lines(variable: str) -> list[str] | None:
     path = os.environ.get(variable)
     if path is None:
         return None
     with open(path, encoding="utf-8") as file:
-        return {line for line in file.read().splitlines() if line}
+        return [line for line in file.read().splitlines() if line]
 
 
 def _span(item: pytest.Item) -> list[int] | None:
@@ -48,9 +50,12 @@ class Probe:
     def __init__(self, worker: bool) -> None:
         self.worker = worker
         self.out = os.environ["TOOWEAK_OUT"]
-        self.files = _read_lines("TOOWEAK_FILES")
+        files = _read_lines("TOOWEAK_FILES")
+        self.files = None if files is None else set(files)
         self.select = _read_lines("TOOWEAK_SELECT")
+        self.ordered = bool(os.environ.get("TOOWEAK_ORDER"))
         self.outcomes: dict[str, str] = {}
+        self.durations: dict[str, float] = {}
         self.errors: list[str] = []
         self.lines: dict[str, dict[str, set[int]]] = {}
         self.tests: dict[str, dict[str, object]] = {}
@@ -106,11 +111,13 @@ class Probe:
             for item in items:
                 self.tests[item.nodeid] = {"path": os.path.realpath(item.path), "span": _span(item)}
         if self.select is not None:
-            kept = [item for item in items if item.nodeid in self.select]
-            dropped = [item for item in items if item.nodeid not in self.select]
+            order = {test: index for index, test in enumerate(self.select)}
+            dropped = [item for item in items if item.nodeid not in order]
             if dropped:
                 config.hook.pytest_deselected(items=dropped)
-                items[:] = kept
+            items[:] = [item for item in items if item.nodeid in order]
+            if self.ordered:
+                items.sort(key=lambda item: order[item.nodeid])
 
     @pytest.hookimpl(trylast=True)
     def pytest_runtest_logstart(self, nodeid: str) -> None:
@@ -129,6 +136,8 @@ class Probe:
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         if self.worker:
             return
+        if self.files is not None:
+            self.durations[report.nodeid] = self.durations.get(report.nodeid, 0.0) + report.duration
         before = self.outcomes.get(report.nodeid)
         if report.failed or before == "failed":
             self.outcomes[report.nodeid] = "failed"
@@ -155,6 +164,7 @@ class Probe:
             return
         record = {
             "outcomes": self.outcomes,
+            "durations": self.durations,
             "errors": self.errors,
             "lines": {
                 test: {path: sorted(lines) for path, lines in files.items()} for test, files in self.lines.items()

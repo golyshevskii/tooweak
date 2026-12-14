@@ -42,7 +42,7 @@ fn main() -> ExitCode {
             }
             let code = check::check(
                 &args,
-                interrupted,
+                &interrupted,
                 &mut io::stdout().lock(),
                 &mut io::stderr().lock(),
             );

@@ -70,11 +70,13 @@ impl Drop for Workspace {
 pub(crate) enum Mode<'a> {
     /// The baseline: record which lines of `files` each test executes.
     Map { files: &'a [PathBuf] },
-    /// Serve `text` in place of `target`; run only `select`, or every test when `None`.
+    /// Serve `text` in place of `target`; run only `select`, or every test when `None`, in the
+    /// order of `select` when `ordered`, else in pytest's.
     Mutant {
         target: &'a Path,
         text: &'a str,
         select: Option<&'a [String]>,
+        ordered: bool,
     },
 }
 
@@ -111,6 +113,7 @@ pub(crate) struct TestInfo {
 #[derive(Debug, Default, Deserialize)]
 struct Record {
     outcomes: BTreeMap<String, Outcome>,
+    durations: BTreeMap<String, f64>,
     errors: Vec<String>,
     lines: BTreeMap<String, BTreeMap<PathBuf, Vec<u32>>>,
     tests: BTreeMap<String, TestInfo>,
@@ -124,6 +127,8 @@ pub(crate) struct Ran {
     /// Whether any process wrote a record: pytest got as far as its session's end.
     pub(crate) recorded: bool,
     pub(crate) outcomes: BTreeMap<String, Outcome>,
+    /// Seconds each test took over its phases, in the baseline.
+    pub(crate) durations: BTreeMap<String, f64>,
     /// Node ids pytest failed to collect.
     pub(crate) errors: Vec<String>,
     pub(crate) lines: BTreeMap<String, BTreeMap<PathBuf, BTreeSet<u32>>>,
@@ -197,6 +202,7 @@ impl Runner<'_> {
                 target,
                 text,
                 select,
+                ordered,
             } => {
                 let patch = self.workspace.dir.join("mutant.txt");
                 fs::write(&patch, text).map_err(failed)?;
@@ -208,6 +214,9 @@ impl Runner<'_> {
                     let list = self.workspace.dir.join("select");
                     fs::write(&list, lines(select.iter().map(String::as_str))).map_err(failed)?;
                     command.env("TOOWEAK_SELECT", list);
+                }
+                if *ordered {
+                    command.env("TOOWEAK_ORDER", "1");
                 }
             }
         }
@@ -319,6 +328,7 @@ fn collect(out: &Path) -> io::Result<Ran> {
         };
         ran.recorded = true;
         ran.outcomes.extend(record.outcomes);
+        ran.durations.extend(record.durations);
         ran.errors.extend(record.errors);
         for (test, files) in record.lines {
             let merged = ran.lines.entry(test).or_default();
@@ -362,6 +372,7 @@ mod tests {
             target: Path::new("/nonexistent.py"),
             text: "",
             select: None,
+            ordered: false,
         }
     }
 
@@ -446,6 +457,7 @@ mod tests {
             target: Path::new("/p/a.py"),
             text: "x = 1\n",
             select: Some(&select),
+            ordered: false,
         };
         let ran = runner.run(&mode, None).expect("the run ends");
         assert_eq!(ran.ended, Some(Ended::Exited(Some(0))));

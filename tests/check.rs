@@ -222,6 +222,11 @@ fn reports_only_the_mutation_no_test_notices() {
         ),
         "{stdout}"
     );
+    assert!(
+        summary(&out).contains(", 12 mapped runs ")
+            && summary(&out).contains(", 4 confirmation runs "),
+        "{stdout}"
+    );
     let runs = fs::read_to_string(&log).expect("the tests logged their runs");
     let _ = fs::remove_file(&log);
     let mut tests_per_run: BTreeMap<&str, usize> = BTreeMap::new();
@@ -233,9 +238,9 @@ fn reports_only_the_mutation_no_test_notices() {
     let full = tests_per_run.values().filter(|count| **count == 7).count();
     assert_eq!(tests_per_run.len(), 17, "{runs}");
     assert_eq!(
-        full, 4,
-        "all seven tests run in the baseline, the survivor's confirmation and two confirmations \
-         only the last test fails; the fourth confirmation stops at its first failure: {runs}"
+        full, 1,
+        "only the baseline runs all seven tests: a confirmation skips the tests its mapped run \
+         passed: {runs}"
     );
     assert_eq!(snapshot(dir), before, "the project changed");
     assert_original_code_runs(dir);
@@ -1093,6 +1098,229 @@ fn a_pytest_session_started_by_a_test_keeps_its_own_failure_limit() {
             "src/shop/double.py:2: TWK006"
         ],
         "{}",
+        text(&out.stdout)
+    );
+}
+
+/// A minimal project: `src/lazy.py` and the tests in `tests`, each `(file name, text)`.
+fn lazy_project(tests: &[(&str, &str)]) -> TempDir {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    write(
+        dir.path(),
+        "pyproject.toml",
+        "[project]\nname = \"lazy\"\nversion = \"0\"\n\n[tool.pytest.ini_options]\n\
+         pythonpath = [\"src\"]\ntestpaths = [\"tests\"]\n",
+    );
+    write(
+        dir.path(),
+        "src/lazy.py",
+        "def pick(a, b):\n    return a or b\n",
+    );
+    for (name, text) in tests {
+        write(dir.path(), &format!("tests/{name}"), text);
+    }
+    dir
+}
+
+#[test]
+fn a_survivor_imported_only_by_its_mapped_test_is_still_a_finding() {
+    let project = lazy_project(&[(
+        "test_lazy.py",
+        "def test_pick():\n    from lazy import pick\n\n    pick(1, 2)\n\n\n\
+         def test_other():\n    assert True\n",
+    )]);
+    let out = tooweak(project.path(), &["check", "src"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert_eq!(
+        findings(&out),
+        [
+            "src/lazy.py:2: TWK004",
+            "src/lazy.py:2: TWK005",
+            "src/lazy.py:2: TWK003"
+        ]
+    );
+    assert!(
+        summary(&out).contains(", 3 confirmation runs "),
+        "{}",
+        summary(&out)
+    );
+}
+
+#[test]
+fn a_survivor_that_every_test_executes_needs_no_confirmation_run() {
+    let project = lazy_project(&[(
+        "test_lazy.py",
+        "from lazy import pick\n\n\ndef test_pick():\n    pick(1, 2)\n",
+    )]);
+    let out = tooweak(project.path(), &["check", "src"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert_eq!(
+        findings(&out),
+        [
+            "src/lazy.py:2: TWK004",
+            "src/lazy.py:2: TWK005",
+            "src/lazy.py:2: TWK003"
+        ]
+    );
+    assert!(
+        summary(&out).contains(", 0 confirmation runs "),
+        "{}",
+        summary(&out)
+    );
+}
+
+/// Checks `def h(x): return x + 1` (two mutations) with `tests`; returns the output and what the
+/// tests appended to the file `SHOP_RUNS` names.
+fn ordered(tests: &str) -> (Output, String) {
+    let project = lazy_project(&[("test_order.py", tests)]);
+    let dir = project.path();
+    write(dir, "src/lazy.py", "def h(x):\n    return x + 1\n");
+    let runs = dir.join("runs.log");
+    let out = command(dir, python313(), &["check", "src"])
+        .env("SHOP_RUNS", &runs)
+        .output()
+        .expect("tooweak runs");
+    let recorded = fs::read_to_string(&runs).unwrap_or_default();
+    (out, recorded)
+}
+
+#[test]
+fn a_mutant_run_starts_with_the_fastest_mapped_test() {
+    let (out, recorded) = ordered(
+        "import os\nimport time\n\nfrom lazy import h\n\n\n\
+         def test_slow_and_weak():\n    time.sleep(0.3)\n    \
+         with open(os.environ[\"SHOP_RUNS\"], \"a\") as file:\n        file.write(\"slow\\n\")\n    \
+         h(1)\n\n\n\
+         def test_fast_and_strong():\n    assert h(1) == 2\n",
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        recorded, "slow\n",
+        "the fast test noticed each mutation before the slow one ran"
+    );
+}
+
+#[test]
+fn a_mutant_run_starts_with_the_test_that_noticed_the_last_mutation_of_the_file() {
+    let (out, recorded) = ordered(
+        "import os\nimport time\n\nfrom lazy import h\n\n\n\
+         def test_strong_and_slow():\n    time.sleep(0.3)\n    assert h(1) == 2\n\n\n\
+         def test_weak_and_fast():\n    \
+         with open(os.environ[\"SHOP_RUNS\"], \"a\") as file:\n        file.write(\"fast\\n\")\n    \
+         h(1)\n",
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        recorded, "fast\nfast\n",
+        "the baseline and the first mutation run the fast test; the second starts with the killer"
+    );
+}
+
+/// The seconds the summary line gives after `label`, as in `3 mapped runs 4.2s`.
+fn seconds(out: &Output, label: &str) -> f64 {
+    let line = summary(out);
+    let after = line
+        .split(label)
+        .nth(1)
+        .unwrap_or_else(|| panic!("no `{label}` in {line}"));
+    let value = after.trim_start().split('s').next().unwrap_or_default();
+    value
+        .parse()
+        .unwrap_or_else(|_| panic!("no seconds after `{label}` in {line}"))
+}
+
+#[test]
+fn jobs_check_mutations_at_once_and_report_in_the_same_order() {
+    let project = lazy_project(&[(
+        "test_lazy.py",
+        "import time\n\nfrom lazy import pick\n\n\ndef test_pick():\n    time.sleep(1.5)\n    pick(1, 2)\n",
+    )]);
+    let serial = tooweak(project.path(), &["check", "src"]);
+    let parallel = tooweak(project.path(), &["check", "--jobs", "3", "src"]);
+    assert_eq!(
+        parallel.status.code(),
+        Some(1),
+        "{}",
+        text(&parallel.stderr)
+    );
+    let report = |out: &Output| {
+        let stdout = text(&out.stdout);
+        stdout.lines().rev().skip(1).collect::<Vec<_>>().join("\n")
+    };
+    assert_eq!(report(&parallel), report(&serial));
+    assert_eq!(findings(&parallel).len(), 3);
+    assert!(
+        seconds(&parallel, "total") < seconds(&parallel, "mapped runs"),
+        "the mapped runs did not overlap: {}",
+        summary(&parallel)
+    );
+}
+
+#[test]
+fn an_interrupt_kills_every_parallel_run() {
+    let (project, pid_dir) = hanging_project();
+    write(project.path(), "src/shop/wait2.py", HANG);
+    write(
+        project.path(),
+        "tests/test_wait2.py",
+        &HANG_TEST
+            .replace("shop.wait ", "shop.wait2 ")
+            .replace("test_wait_until", "test_wait_until_2"),
+    );
+    let child = command(
+        project.path(),
+        python313(),
+        &[
+            "check",
+            "--jobs",
+            "2",
+            "src/shop/wait.py",
+            "src/shop/wait2.py",
+        ],
+    )
+    .env("SHOP_PIDS", &pid_dir)
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .expect("tooweak starts");
+    let started = Instant::now();
+    while pids(&pid_dir).len() < 4 {
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "two mutant runs never ran at once: {:?}",
+            pids(&pid_dir)
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    let sent = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(sent.success());
+    let out = child.wait_with_output().expect("tooweak ends");
+    assert!(
+        started.elapsed() < Duration::from_secs(9),
+        "the interrupt waited for the timeout"
+    );
+    assert_eq!(out.status.code(), Some(2));
+    for pid in pids(&pid_dir) {
+        assert_dead(&pid);
+    }
+    let _ = fs::remove_dir_all(pid_dir);
+    assert_original_code_runs(project.path());
+}
+
+#[test]
+fn a_confirmation_also_runs_the_tests_that_were_expected_to_fail() {
+    let (out, _) = ordered(
+        "import pytest\n\nfrom lazy import h\n\n\ndef test_smoke():\n    h(2)\n\n\n\
+         @pytest.mark.xfail(strict=True)\ndef test_known_bug():\n    assert h(2) == 1\n",
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert_eq!(
+        findings(&out),
+        ["src/lazy.py:2: TWK005"],
+        "`x - 1` makes the strict xfail pass, which fails the run: {}",
         text(&out.stdout)
     );
 }
