@@ -1008,10 +1008,10 @@ fn a_mutant_run_stops_at_the_first_failing_test() {
         dir,
         "tests/test_double.py",
         "import os\n\nfrom shop.double import double\n\n\n\
-         def test_first_notices():\n    assert double(3) == 6\n\n\n\
-         def test_second_records_its_run():\n    \
-         with open(os.environ[\"SHOP_RUNS\"], \"a\") as file:\n        file.write(\"ran\\n\")\n    \
-         assert double(0) == 0\n",
+         def record():\n    with open(os.environ[\"SHOP_RUNS\"], \"a\") as file:\n        \
+         file.write(\"ran\\n\")\n\n\n\
+         def test_one():\n    record()\n    assert double(3) == 6\n\n\n\
+         def test_two():\n    record()\n    assert double(4) == 8\n",
     );
     let runs = dir.join("..").join(format!(
         "{}.runs",
@@ -1030,8 +1030,10 @@ fn a_mutant_run_stops_at_the_first_failing_test() {
         summary(&out)
     );
     assert_eq!(
-        recorded, "ran\n",
-        "only the baseline reaches the second test; a mutant run stops at the first"
+        recorded.lines().count(),
+        4,
+        "both tests notice both mutations, in either order: two runs in the baseline, then one \
+         per mutant run"
     );
     let config = fs::read_to_string(dir.join("pyproject.toml")).expect("readable");
     for (pytest, serial) in [
@@ -1058,7 +1060,11 @@ fn a_mutant_run_stops_at_the_first_failing_test() {
             summary(&out)
         );
         if serial {
-            assert_eq!(recorded, "ran\n", "the command's own --maxfail won");
+            assert_eq!(
+                recorded.lines().count(),
+                4,
+                "the command's own --maxfail won"
+            );
         }
     }
 }
