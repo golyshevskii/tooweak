@@ -1,0 +1,4 @@
+# Tests grouped on one xdist worker with `--dist loadgroup` get the verdicts they get without xdist.
+src/stock.py:2 TWK001 noticed
+src/stock.py:3 TWK005 missed
+src/stock.py:4 TWK005 noticed

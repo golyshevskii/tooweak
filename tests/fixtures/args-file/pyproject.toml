@@ -1,0 +1,11 @@
+[project]
+name = "args-file"
+version = "0"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.tooweak]
+pytest = ["env", "FEES_MODE=strict", "python", "-m", "pytest", "@args"]

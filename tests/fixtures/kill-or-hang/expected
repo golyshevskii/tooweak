@@ -1,0 +1,3 @@
+# Under the mutation one test fails at once and a slower one hangs: the mutant run stops at the
+# first failure, so the hanging test never starts.
+src/limits.py:2 TWK005 noticed

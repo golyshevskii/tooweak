@@ -202,12 +202,37 @@ fn reports_only_the_mutation_no_test_notices() {
         "{}.log",
         dir.file_name().expect("a name").to_string_lossy()
     ));
+    let verdicts = log.with_extension("verdicts");
     let before = snapshot(dir);
     let out = command(dir, python313(), &["check"])
         .env("SHOP_RUN_LOG", &log)
+        .env("TOOWEAK_VERDICTS", &verdicts)
         .output()
         .expect("tooweak runs");
+    let written = fs::read_to_string(&verdicts).unwrap_or_default();
+    let _ = fs::remove_file(&verdicts);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert_eq!(
+        written,
+        "src/shop/cart.py:5:12 TWK005 noticed\n\
+         src/shop/cart.py:5:18 TWK006 noticed\n\
+         src/shop/cart.py:5:33 TWK001 noticed\n\
+         src/shop/cart.py:9:24 TWK001 noticed\n\
+         src/shop/cart.py:10:16 TWK005 noticed\n\
+         src/shop/cart.py:11:12 TWK005 noticed\n\
+         src/shop/config.py:5:12 TWK004 missed\n\
+         src/shop/config.py:5:12 TWK005 noticed\n\
+         src/shop/config.py:5:37 TWK003 noticed\n\
+         src/shop/tax.py:2:12 TWK005 noticed\n\
+         src/shop/tax.py:2:18 TWK006 noticed\n\
+         src/shop/tax.py:2:23 TWK006 noticed\n",
+        "one line per mutation in the report's order; two TWK006 on one line differ by column"
+    );
+    assert_eq!(
+        text(&out.stderr),
+        "",
+        "the verdicts file adds nothing to stderr"
+    );
     let stdout = text(&out.stdout);
     assert_eq!(findings(&out), ["src/shop/config.py:5: TWK004"], "{stdout}");
     assert!(
@@ -326,9 +351,26 @@ fn a_multi_line_comparison_is_executed_and_an_unused_function_is_counted() {
         "tests/test_limits.py",
         "from shop.limits import within\n\n\ndef test_within() -> None:\n    assert within(2, 1)\n",
     );
-    let out = tooweak(dir, &["check", "src/shop/limits.py"]);
+    let verdicts = dir.join("..").join(format!(
+        "{}.verdicts",
+        dir.file_name().expect("a name").to_string_lossy()
+    ));
+    let out = command(dir, python313(), &["check", "src/shop/limits.py"])
+        .env("TOOWEAK_VERDICTS", &verdicts)
+        .output()
+        .expect("tooweak runs");
+    let written = fs::read_to_string(&verdicts).unwrap_or_default();
+    let _ = fs::remove_file(&verdicts);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     assert_eq!(findings(&out), ["src/shop/limits.py:4: TWK001"]);
+    assert_eq!(
+        written,
+        "src/shop/limits.py:3:9 TWK005 noticed\n\
+         src/shop/limits.py:4:9 TWK001 missed\n\
+         src/shop/limits.py:10:12 TWK005 unexecuted\n\
+         src/shop/limits.py:10:18 TWK006 unexecuted\n",
+        "a place no test executed is written too, in the order of the file"
+    );
     assert!(
         summary(&out).contains("; 2 not executed by any test;"),
         "{}",
@@ -410,6 +452,26 @@ fn a_suppression_comment_skips_one_rule_on_one_line() {
 }
 
 #[test]
+fn a_verdicts_file_that_cannot_be_created_stops_before_any_test() {
+    let project = project();
+    let dir = project.path();
+    let log = dir.join("runs.log");
+    let out = command(dir, python313(), &["check"])
+        .env("SHOP_RUN_LOG", &log)
+        .env("TOOWEAK_VERDICTS", "missing/dir/verdicts")
+        .output()
+        .expect("tooweak runs");
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
+    assert!(
+        text(&out.stderr)
+            .starts_with("error: cannot write the verdicts file missing/dir/verdicts: "),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!log.exists(), "a test ran");
+}
+
+#[test]
 fn failing_tests_stop_before_any_mutation() {
     let project = project();
     let dir = project.path();
@@ -418,8 +480,15 @@ fn failing_tests_stop_before_any_mutation() {
         "tests/test_broken.py",
         "def test_broken() -> None:\n    assert False\n",
     );
-    let out = tooweak(dir, &["check"]);
+    let out = command(dir, python313(), &["check"])
+        .env("TOOWEAK_VERDICTS", "verdicts")
+        .output()
+        .expect("tooweak runs");
     assert_eq!(out.status.code(), Some(2));
+    assert!(
+        !dir.join("verdicts").exists(),
+        "an empty verdicts file would read as a run that chose no mutation"
+    );
     assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
     let stderr = text(&out.stderr);
     assert!(
@@ -460,8 +529,16 @@ fn an_unknown_setting_is_named() {
         "pyproject.toml",
         &format!("{config}\n[tool.tooweak]\nexlude = []\n"),
     );
-    let out = tooweak(dir, &["check"]);
+    write(dir, "verdicts", "src/a.py:1:1 TWK005 missed\n");
+    let out = command(dir, python313(), &["check"])
+        .env("TOOWEAK_VERDICTS", "verdicts")
+        .output()
+        .expect("tooweak runs");
     assert_eq!(out.status.code(), Some(2));
+    assert!(
+        !dir.join("verdicts").exists(),
+        "a failed rerun left the verdicts of an earlier run"
+    );
     assert!(
         text(&out.stderr).contains("`exlude`"),
         "{}",
@@ -595,11 +672,20 @@ fn pids(dir: &Path) -> Vec<String> {
 fn a_hanging_mutation_is_killed_with_its_children_and_only_timeouts_exit_two() {
     let (project, pid_dir) = hanging_project();
     let before = snapshot(project.path());
+    let verdicts = pid_dir.with_extension("verdicts");
     let out = command(project.path(), python313(), &["check", "src/shop/wait.py"])
         .env("SHOP_PIDS", &pid_dir)
+        .env("TOOWEAK_VERDICTS", &verdicts)
         .output()
         .expect("tooweak runs");
+    let written = fs::read_to_string(&verdicts).unwrap_or_default();
+    let _ = fs::remove_file(&verdicts);
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
+    assert_eq!(
+        written,
+        "src/shop/wait.py:5:11 TWK003 unknown timeout\n\
+         src/shop/wait.py:6:9 TWK007 unexecuted\n"
+    );
     let stderr = text(&out.stderr);
     assert!(
         stderr.contains("src/shop/wait.py:5: TWK003 no reliable answer: timed out"),
@@ -627,8 +713,10 @@ fn a_hanging_mutation_is_killed_with_its_children_and_only_timeouts_exit_two() {
 fn an_interrupt_kills_the_tests_and_leaves_the_project_unchanged() {
     let (project, pid_dir) = hanging_project();
     let before = snapshot(project.path());
+    let verdicts = pid_dir.with_extension("verdicts");
     let child = command(project.path(), python313(), &["check", "src/shop/wait.py"])
         .env("SHOP_PIDS", &pid_dir)
+        .env("TOOWEAK_VERDICTS", &verdicts)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -641,6 +729,10 @@ fn an_interrupt_kills_the_tests_and_leaves_the_project_unchanged() {
         );
         thread::sleep(Duration::from_millis(50));
     }
+    assert!(
+        !verdicts.exists(),
+        "a check still running has a verdicts file that a second signal would leave behind"
+    );
     let sent = Command::new("kill")
         .args(["-INT", &child.id().to_string()])
         .status()
@@ -653,9 +745,17 @@ fn an_interrupt_kills_the_tests_and_leaves_the_project_unchanged() {
     );
     assert_eq!(out.status.code(), Some(2));
     assert!(
+        !verdicts.with_extension("verdicts.partial").exists(),
+        "an interrupted check left its partial file"
+    );
+    assert!(
         text(&out.stderr).contains("interrupted"),
         "{}",
         text(&out.stderr)
+    );
+    assert!(
+        !verdicts.exists(),
+        "an interrupted check left its verdicts file"
     );
     for pid in pids(&pid_dir) {
         assert_dead(&pid);
@@ -744,8 +844,10 @@ fn diff_without_changes_runs_no_test() {
     let repo = repository();
     let dir = repo.path();
     let log = dir.join("run.log");
+    let verdicts = log.with_extension("verdicts");
     let out = command(dir, python313(), &["check", "--diff", "main"])
         .env("SHOP_RUN_LOG", &log)
+        .env("TOOWEAK_VERDICTS", &verdicts)
         .output()
         .expect("tooweak runs");
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
@@ -754,6 +856,11 @@ fn diff_without_changes_runs_no_test() {
         "nothing to check: no Python file changed since main\n"
     );
     assert!(!log.exists(), "tests ran");
+    assert_eq!(
+        fs::read_to_string(&verdicts).ok().as_deref(),
+        Some(""),
+        "a check that chose nothing writes an empty file"
+    );
 }
 
 #[test]
@@ -1153,6 +1260,35 @@ fn a_survivor_imported_only_by_its_mapped_test_is_still_a_finding() {
 }
 
 #[test]
+fn the_verdicts_file_names_a_collection_error_without_pytest_text() {
+    let project = lazy_project(&[(
+        "test_lazy.py",
+        "from lazy import pick\n\nVALUE = pick(0, 2) + 1\n\n\n\
+         def test_pick():\n    assert pick(0, 2) == 2\n",
+    )]);
+    let verdicts = project.path().join("verdicts");
+    let out = command(project.path(), python313(), &["check", "src"])
+        .env("TOOWEAK_VERDICTS", "verdicts")
+        .output()
+        .expect("tooweak runs");
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains(
+            "src/lazy.py:2: TWK005 no reliable answer: pytest could not collect tests/test_lazy.py"
+        ),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(verdicts).expect("written"),
+        "src/lazy.py:2:12 TWK004 missed\n\
+         src/lazy.py:2:12 TWK005 unknown collect\n\
+         src/lazy.py:2:14 TWK003 noticed\n",
+        "a relative path is relative to the current directory"
+    );
+}
+
+#[test]
 fn a_survivor_that_every_test_executes_needs_no_confirmation_run() {
     let project = lazy_project(&[(
         "test_lazy.py",
@@ -1237,18 +1373,43 @@ fn seconds(out: &Output, label: &str) -> f64 {
 
 #[test]
 fn jobs_check_mutations_at_once_and_report_in_the_same_order() {
-    let project = lazy_project(&[(
-        "test_lazy.py",
-        "import time\n\nfrom lazy import pick\n\n\ndef test_pick():\n    time.sleep(1.5)\n    pick(1, 2)\n",
-    )]);
-    let serial = tooweak(project.path(), &["check", "src"]);
-    let parallel = tooweak(project.path(), &["check", "--jobs", "3", "src"]);
+    let project = lazy_project(&[
+        (
+            "test_lazy.py",
+            "import time\n\nfrom lazy import pick\n\n\ndef test_pick():\n    time.sleep(1.5)\n    pick(1, 2)\n",
+        ),
+        (
+            "test_strong.py",
+            "from strong import inc\n\n\ndef test_inc():\n    assert inc(1) == 2\n",
+        ),
+    ]);
+    write(
+        project.path(),
+        "src/strong.py",
+        "def inc(x):\n    return x + 1\n\n\ndef unused():\n    return 1\n",
+    );
+    let run = |name: &str, args: &[&str]| {
+        let out = command(project.path(), python313(), args)
+            .env("TOOWEAK_VERDICTS", name)
+            .output()
+            .expect("tooweak runs");
+        let written = fs::read_to_string(project.path().join(name)).expect("written");
+        (out, written)
+    };
+    let (serial, first) = run("serial-1", &["check", "src"]);
+    let (_, second) = run("serial-2", &["check", "src"]);
+    let (parallel, at_once) = run("parallel", &["check", "--jobs", "3", "src"]);
     assert_eq!(
         parallel.status.code(),
         Some(1),
         "{}",
         text(&parallel.stderr)
     );
+    for word in [" noticed\n", " missed\n", " unexecuted\n"] {
+        assert!(first.contains(word), "no{word}in {first}");
+    }
+    assert_eq!(second, first, "a repeat wrote other verdicts");
+    assert_eq!(at_once, first, "--jobs 3 wrote other verdicts");
     let report = |out: &Output| {
         let stdout = text(&out.stdout);
         stdout.lines().rev().skip(1).collect::<Vec<_>>().join("\n")
@@ -1328,5 +1489,236 @@ fn a_confirmation_also_runs_the_tests_that_were_expected_to_fail() {
         ["src/lazy.py:2: TWK005"],
         "`x - 1` makes the strict xfail pass, which fails the run: {}",
         text(&out.stdout)
+    );
+    assert!(
+        summary(&out).starts_with(
+            "checked 2 mutations: 1 noticed by the tests, 1 not noticed, 0 without a reliable \
+             answer; 0 not executed by any test; "
+        ),
+        "{}",
+        summary(&out)
+    );
+}
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+
+/// The most mutations one case may check.
+const CASE_LIMIT: usize = 12;
+
+/// What the verdicts `got` break in the `expected` file of `case`, one message per problem.
+///
+/// An expectation is a line of the verdicts file, optionally without the column and optionally
+/// followed by `want <verdict>`; lines starting with `#` describe the case.
+fn case_errors(case: &str, expected: &str, got: &str) -> Vec<String> {
+    let verdicts: Vec<(&str, &str, &str)> = got
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, ' ');
+            Some((parts.next()?, parts.next()?, parts.next()?))
+        })
+        .collect();
+    let mut errors = Vec::new();
+    if !expected.lines().any(|line| line.starts_with('#')) {
+        errors.push(format!(
+            "{case}: `expected` has no `#` line that names the mechanism"
+        ));
+    }
+    let entries: Vec<&str> = expected
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+        .collect();
+    if entries.len() > CASE_LIMIT {
+        errors.push(format!(
+            "{case}: {} expectations, more than {CASE_LIMIT}: split the case",
+            entries.len()
+        ));
+    }
+    for line in entries {
+        let (entry, want) = match line.split_once(" want ") {
+            Some((entry, want)) => (entry, Some(want)),
+            None => (line, None),
+        };
+        let mut parts = entry.splitn(3, ' ');
+        let (Some(location), Some(rule), Some(verdict)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            errors.push(format!("{case}: unreadable line `{line}`"));
+            continue;
+        };
+        let found: Vec<&(&str, &str, &str)> = verdicts
+            .iter()
+            .filter(|(at, got_rule, _)| {
+                *got_rule == rule
+                    && (*at == location
+                        || at
+                            .rsplit_once(':')
+                            .is_some_and(|(line, _)| line == location))
+            })
+            .collect();
+        match found.as_slice() {
+            [] => errors.push(format!("{case}: {location} {rule} is not in the verdicts")),
+            [(at, _, got)] if want == Some(*got) => errors.push(format!(
+                "{case}: {at} {rule} is {got} as wanted: write `{got}` and drop `want`"
+            )),
+            [(at, _, got)] if *got != verdict => {
+                errors.push(format!("{case}: {at} {rule} expected {verdict}, got {got}"));
+            }
+            [_] => {}
+            several => {
+                let columns: Vec<&str> = several
+                    .iter()
+                    .filter_map(|(at, _, _)| at.rsplit_once(':').map(|(_, column)| column))
+                    .collect();
+                errors.push(format!(
+                    "{case}: {location} {rule} matches columns {}: write the column",
+                    columns.join(" and ")
+                ));
+            }
+        }
+    }
+    errors
+}
+
+/// Every directory of `tests/fixtures` with an `expected` file, checked at once.
+#[test]
+fn verdict_cases() {
+    let mut cases: Vec<PathBuf> = fs::read_dir(FIXTURES)
+        .expect("readable")
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.join("expected").is_file())
+        .collect();
+    cases.sort();
+    let errors: Vec<String> = thread::scope(|scope| {
+        let running: Vec<_> = cases
+            .iter()
+            .map(|case| scope.spawn(move || run_case(case)))
+            .collect();
+        running
+            .into_iter()
+            .flat_map(|case| case.join().expect("a case ran"))
+            .collect()
+    });
+    assert!(errors.is_empty(), "\n{}", errors.join("\n"));
+}
+
+/// Checks a copy of the case directory `dir` and returns what its `expected` file finds wrong.
+fn run_case(dir: &Path) -> Vec<String> {
+    let name = dir
+        .file_name()
+        .expect("a name")
+        .to_string_lossy()
+        .into_owned();
+    let expected = fs::read_to_string(dir.join("expected")).expect("the case has `expected`");
+    let copied = tempfile::tempdir().expect("a temp dir");
+    copy(dir, copied.path());
+    fs::remove_file(copied.path().join("expected")).expect("removed");
+    let verdicts = copied.path().join("..").join(format!(
+        "{}.verdicts",
+        copied.path().file_name().expect("a name").to_string_lossy()
+    ));
+    let out = command(copied.path(), python313(), &["check"])
+        .env("TOOWEAK_VERDICTS", &verdicts)
+        .output()
+        .expect("tooweak runs");
+    let got = fs::read_to_string(&verdicts).unwrap_or_default();
+    let _ = fs::remove_file(&verdicts);
+    let mut errors = case_errors(&name, &expected, &got);
+    if !errors.is_empty() {
+        errors.push(format!(
+            "{name}: the check printed\n{}{}",
+            text(&out.stdout),
+            text(&out.stderr)
+        ));
+    }
+    errors
+}
+
+#[test]
+fn a_wrong_expectation_names_the_case_the_key_and_both_verdicts() {
+    let project = lazy_project(&[(
+        "test_lazy.py",
+        "from lazy import pick\n\n\ndef test_pick():\n    pick(1, 2)\n",
+    )]);
+    write(
+        project.path(),
+        "expected",
+        "# The test asserts nothing.\nsrc/lazy.py:2 TWK005 noticed\n",
+    );
+    let name = project
+        .path()
+        .file_name()
+        .expect("a name")
+        .to_string_lossy()
+        .into_owned();
+    let errors = run_case(project.path());
+    assert_eq!(
+        errors.first().map(String::as_str),
+        Some(format!("{name}: src/lazy.py:2:12 TWK005 expected noticed, got missed").as_str()),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn an_expectation_must_be_unambiguous_and_found() {
+    let got = "a.py:2:12 TWK006 noticed\na.py:2:18 TWK006 missed\n";
+    assert_eq!(
+        case_errors("c", "# m\na.py:2 TWK006 noticed\n", got),
+        ["c: a.py:2 TWK006 matches columns 12 and 18: write the column"]
+    );
+    assert_eq!(
+        case_errors(
+            "c",
+            "# m\na.py:2:18 TWK006 missed\na.py:3 TWK005 noticed\n",
+            got
+        ),
+        ["c: a.py:3 TWK005 is not in the verdicts"]
+    );
+    assert!(case_errors("c", "# m\na.py:2:12 TWK006 noticed\n", got).is_empty());
+}
+
+#[test]
+fn a_closed_debt_fails_until_its_want_is_dropped() {
+    let got = "a.py:2:12 TWK005 noticed\na.py:3:5 TWK007 unknown collect\n";
+    assert!(
+        case_errors(
+            "c",
+            "# m\na.py:3 TWK007 unknown collect want noticed\n",
+            got
+        )
+        .is_empty(),
+        "an open debt passes"
+    );
+    assert_eq!(
+        case_errors(
+            "c",
+            "# m\na.py:2 TWK005 unknown collect want noticed\n",
+            got
+        ),
+        ["c: a.py:2:12 TWK005 is noticed as wanted: write `noticed` and drop `want`"]
+    );
+}
+
+#[test]
+fn a_case_names_its_mechanism_and_checks_at_most_twelve_mutations() {
+    let got = (1..=13)
+        .map(|line| format!("a.py:{line}:5 TWK007 noticed\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    let thirteen = (1..=13)
+        .map(|line| format!("a.py:{line} TWK007 noticed\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    assert_eq!(
+        case_errors("c", &format!("# m\n{thirteen}"), &got),
+        ["c: 13 expectations, more than 12: split the case"]
+    );
+    assert_eq!(
+        case_errors("c", "a.py:1 TWK007 noticed\n", &got),
+        ["c: `expected` has no `#` line that names the mechanism"]
+    );
+    assert_eq!(
+        case_errors("c", "# m\na.py:1 noticed\n", &got),
+        ["c: unreadable line `a.py:1 noticed`"]
     );
 }

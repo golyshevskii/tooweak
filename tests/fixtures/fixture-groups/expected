@@ -1,0 +1,3 @@
+# The confirmation keeps pytest's order, which sets a parametrized module fixture up once per
+# parameter; sorted by node id, the tests would set it up twice per parameter and fail.
+src/labels.py:2 TWK005 missed

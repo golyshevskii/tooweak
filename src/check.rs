@@ -28,7 +28,33 @@ use crate::run::{Ended, Mode, Outcome, Ran, Runner, Stop, TestInfo, Workspace};
 enum Verdict {
     Noticed,
     Survived,
-    Unknown(String),
+    /// No reliable answer, and the message that explains it.
+    Unknown(Reason, String),
+}
+
+/// Why a mutation got no reliable answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reason {
+    Timeout,
+    Collect,
+    Unfinished,
+    NotRun,
+    NotCompiled,
+}
+
+impl Verdict {
+    /// The verdict as the verdicts file writes it.
+    fn word(&self) -> &'static str {
+        match self {
+            Verdict::Noticed => "noticed",
+            Verdict::Survived => "missed",
+            Verdict::Unknown(Reason::Timeout, _) => "unknown timeout",
+            Verdict::Unknown(Reason::Collect, _) => "unknown collect",
+            Verdict::Unknown(Reason::Unfinished, _) => "unknown unfinished",
+            Verdict::Unknown(Reason::NotRun, _) => "unknown not-run",
+            Verdict::Unknown(Reason::NotCompiled, _) => "unknown not-compiled",
+        }
+    }
 }
 
 /// A mutation chosen for checking, with the tests that executed its span.
@@ -58,6 +84,10 @@ impl Spent {
     }
 }
 
+/// The verdicts file's line of each chosen mutation no test executed, with its position among
+/// the chosen mutations.
+type Unexecuted = Vec<(usize, String)>;
+
 /// The passing tests of the baseline and the lines each executed, by file.
 type Coverage<'a> = BTreeMap<&'a Path, Vec<(&'a String, &'a BTreeSet<u32>)>>;
 
@@ -84,6 +114,7 @@ fn run(
     err: &mut impl Write,
 ) -> Result<u8, String> {
     let started = Instant::now();
+    let verdicts = verdicts_file()?;
     let dir = std::env::current_dir()
         .and_then(|dir| dir.canonicalize())
         .map_err(|error| format!("cannot read the current directory: {error}"))?;
@@ -94,6 +125,9 @@ fn run(
             if changes.is_empty() {
                 writeln!(out, "nothing to check: no Python file changed since {rev}")
                     .map_err(|error| error.to_string())?;
+                if let Some(verdicts) = verdicts {
+                    verdicts.write("")?;
+                }
                 return Ok(0);
             }
             Some(changes)
@@ -145,11 +179,13 @@ fn run(
         missed,
         unknown,
         spent,
+        verdicts: mut lines,
     } = tally;
+    let unexecuted_count = unexecuted.len();
     writeln!(
         out,
         "checked {} mutations: {noticed} noticed by the tests, {missed} not noticed, {unknown} \
-         without a reliable answer; {unexecuted} not executed by any test; baseline {:.1}s, \
+         without a reliable answer; {unexecuted_count} not executed by any test; baseline {:.1}s, \
          {} mapped runs {:.1}s, {} confirmation runs {:.1}s, total {:.1}s",
         places.len(),
         baseline.elapsed.as_secs_f64(),
@@ -163,7 +199,74 @@ fn run(
     if interrupted.load(Ordering::Relaxed) {
         return Err(stopped(Stop::Interrupted));
     }
+    if let Some(verdicts) = verdicts {
+        for (position, line) in unexecuted {
+            lines.insert(position, line);
+        }
+        verdicts.write(&lines.concat())?;
+    }
     exit_code(noticed, missed, unknown)
+}
+
+/// The file `TOOWEAK_VERDICTS` names. It appears only when the check finishes: the verdicts go
+/// to `<path>.partial`, renamed once complete and removed when dropped unwritten, so a check
+/// that failed, was interrupted or was killed never leaves a file that reads as a finished run.
+struct Verdicts {
+    path: PathBuf,
+    partial: PathBuf,
+    file: Option<fs::File>,
+}
+
+impl Verdicts {
+    /// Writes the whole file and puts it at its path.
+    fn write(mut self, text: &str) -> Result<(), String> {
+        if let Some(file) = &mut self.file {
+            file.write_all(text.as_bytes())
+                .and_then(|()| fs::rename(&self.partial, &self.path))
+                .map_err(|error| cannot_write(&self.path, &error))?;
+        }
+        self.file = None;
+        Ok(())
+    }
+}
+
+impl Drop for Verdicts {
+    fn drop(&mut self) {
+        if self.file.take().is_some() {
+            let _ = fs::remove_file(&self.partial);
+        }
+    }
+}
+
+/// The file `TOOWEAK_VERDICTS` names, with the verdicts of an earlier run removed.
+///
+/// # Errors
+///
+/// A message naming the path when the earlier file cannot be removed or the partial file cannot
+/// be created.
+fn verdicts_file() -> Result<Option<Verdicts>, String> {
+    let Some(path) = std::env::var_os("TOOWEAK_VERDICTS").map(PathBuf::from) else {
+        return Ok(None);
+    };
+    match fs::remove_file(&path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(cannot_write(&path, &error));
+        }
+        _ => {}
+    }
+    let mut partial = path.clone().into_os_string();
+    partial.push(".partial");
+    let partial = PathBuf::from(partial);
+    let file = fs::File::create(&partial).map_err(|error| cannot_write(&path, &error))?;
+    Ok(Some(Verdicts {
+        path,
+        partial,
+        file: Some(file),
+    }))
+}
+
+fn cannot_write(path: &Path, error: &std::io::Error) -> String {
+    format!("cannot write the verdicts file {}: {error}", path.display())
 }
 
 /// `1` with a finding, `0` without; an error when every checked mutation went without an answer.
@@ -238,6 +341,8 @@ struct Tally {
     missed: usize,
     unknown: usize,
     spent: Spent,
+    /// One line of the verdicts file per reported place.
+    verdicts: Vec<String>,
 }
 
 /// Judges every place on one thread per workspace and reports the verdicts in the places' order:
@@ -294,6 +399,11 @@ fn judge_all(
                     let _ = writeln!(err, "[{reported}/{}] {label}", shared.places.len());
                 }
                 tally.spent.add(judged.spent);
+                tally.verdicts.push(format!(
+                    "{} {}\n",
+                    key(dir, &place.path, &place.mutation),
+                    judged.verdict.word()
+                ));
                 match judged.verdict {
                     Verdict::Noticed => tally.noticed += 1,
                     Verdict::Survived => {
@@ -302,7 +412,7 @@ fn judge_all(
                         writeln!(out, "{}", finding(&label, &text, place))
                             .map_err(|error| error.to_string())?;
                     }
-                    Verdict::Unknown(reason) => {
+                    Verdict::Unknown(_, reason) => {
                         tally.unknown += 1;
                         let _ = writeln!(err, "{label} no reliable answer: {reason}");
                     }
@@ -387,7 +497,7 @@ fn judge(
     Ok(judged)
 }
 
-/// The mutations to check, with the tests that executed each, and how many no test executed.
+/// The mutations to check, with the tests that executed each, and those no test executed.
 ///
 /// With `changes`, only a mutation on a changed line or executed by a changed test is chosen.
 fn choose(
@@ -397,7 +507,7 @@ fn choose(
     passed: &BTreeSet<String>,
     changes: Option<&BTreeMap<PathBuf, FileChanges>>,
     err: &mut impl Write,
-) -> Result<(Vec<Place>, usize), String> {
+) -> Result<(Vec<Place>, Unexecuted), String> {
     let tests_changed = changes.map(|changes| changed_tests(&baseline.tests, changes));
     let mut coverage: Coverage<'_> = BTreeMap::new();
     for (test, files) in baseline
@@ -410,7 +520,7 @@ fn choose(
         }
     }
     let mut places = Vec::new();
-    let mut unexecuted = 0;
+    let mut unexecuted = Vec::new();
     let code_files = files.iter().filter(|file| {
         !baseline.tests.values().any(|test| &test.path == *file)
             && !baseline.testpaths.iter().any(|root| file.starts_with(root))
@@ -452,7 +562,8 @@ fn choose(
                 _ => true,
             };
             if chosen && tests.is_empty() {
-                unexecuted += 1;
+                let line = format!("{} unexecuted\n", key(dir, path, &mutation));
+                unexecuted.push((places.len() + unexecuted.len(), line));
             } else if chosen {
                 places.push(Place {
                     path: path.clone(),
@@ -622,13 +733,16 @@ fn completed(ran: &Ran) -> bool {
 /// The verdict of one run that expected every test in `expected` to run.
 fn verdict(ran: &Ran, expected: &[String]) -> Verdict {
     if ran.ended == Some(Ended::TimedOut) {
-        return Verdict::Unknown("timed out, the test processes were killed".into());
+        return Verdict::Unknown(
+            Reason::Timeout,
+            "timed out, the test processes were killed".into(),
+        );
     }
     if !ran.errors.is_empty() {
-        return Verdict::Unknown(format!(
-            "pytest could not collect {}",
-            ran.errors.join(", ")
-        ));
+        return Verdict::Unknown(
+            Reason::Collect,
+            format!("pytest could not collect {}", ran.errors.join(", ")),
+        );
     }
     if ran
         .outcomes
@@ -639,7 +753,10 @@ fn verdict(ran: &Ran, expected: &[String]) -> Verdict {
     }
     if !completed(ran) {
         let last = ran.output.lines().last().unwrap_or_default();
-        return Verdict::Unknown(format!("pytest did not finish its session: {last}"));
+        return Verdict::Unknown(
+            Reason::Unfinished,
+            format!("pytest did not finish its session: {last}"),
+        );
     }
     let missing = expected
         .iter()
@@ -647,12 +764,16 @@ fn verdict(ran: &Ran, expected: &[String]) -> Verdict {
         .count();
     if missing > 0 {
         let last = ran.output.lines().last().unwrap_or_default();
-        return Verdict::Unknown(format!(
-            "{missing} expected tests did not pass or run: {last}"
-        ));
+        return Verdict::Unknown(
+            Reason::NotRun,
+            format!("{missing} expected tests did not pass or run: {last}"),
+        );
     }
     if !ran.compiled {
-        return Verdict::Unknown("no test process compiled the mutated file".into());
+        return Verdict::Unknown(
+            Reason::NotCompiled,
+            "no test process compiled the mutated file".into(),
+        );
     }
     Verdict::Survived
 }
@@ -669,6 +790,17 @@ fn finding(label: &str, mutated: &str, place: &Place) -> String {
         let _ = write!(text, " and {} more", place.tests.len() - shown);
     }
     text
+}
+
+/// `path:line:column RULE`, the key of a mutation in the verdicts file.
+fn key(dir: &Path, path: &Path, mutation: &Mutation) -> String {
+    format!(
+        "{}:{}:{} {}",
+        shown(dir, path),
+        mutation.line,
+        mutation.column,
+        mutation.rule
+    )
 }
 
 fn shown(dir: &Path, path: &Path) -> String {
@@ -832,20 +964,38 @@ mod tests {
             errors: vec!["tests/test_x.py".into()],
             ..ran(&[("a", pass), ("b", pass)], true, exited)
         };
-        for unreliable in [
-            collection,
-            ran(&[("a", pass), ("b", pass)], true, Ended::Exited(Some(3))),
-            ran(&[("a", pass), ("b", pass)], true, Ended::Exited(None)),
-            ran(&[("a", pass), ("b", pass)], true, Ended::TimedOut),
-            ran(&[("a", pass), ("b", Outcome::Skipped)], true, exited),
-            ran(&[("a", pass)], true, exited),
-            ran(&[("a", pass), ("b", pass)], false, exited),
+        for (unreliable, word) in [
+            (collection, "unknown collect"),
+            (
+                ran(&[("a", pass), ("b", pass)], true, Ended::Exited(Some(3))),
+                "unknown unfinished",
+            ),
+            (
+                ran(&[("a", pass), ("b", pass)], true, Ended::Exited(None)),
+                "unknown unfinished",
+            ),
+            (
+                ran(&[("a", pass), ("b", pass)], true, Ended::TimedOut),
+                "unknown timeout",
+            ),
+            (
+                ran(&[("a", pass), ("b", Outcome::Skipped)], true, exited),
+                "unknown not-run",
+            ),
+            (ran(&[("a", pass)], true, exited), "unknown not-run"),
+            (
+                ran(&[("a", pass), ("b", pass)], false, exited),
+                "unknown not-compiled",
+            ),
         ] {
-            assert!(
-                matches!(verdict(&unreliable, &expected), Verdict::Unknown(_)),
+            assert_eq!(
+                verdict(&unreliable, &expected).word(),
+                word,
                 "{unreliable:?}"
             );
         }
+        assert_eq!(Verdict::Noticed.word(), "noticed");
+        assert_eq!(Verdict::Survived.word(), "missed");
     }
 
     #[test]

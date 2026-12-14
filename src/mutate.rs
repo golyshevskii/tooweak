@@ -41,6 +41,8 @@ pub(crate) struct Mutation {
     pub(crate) replacement: String,
     /// The 1-based line of `start`.
     pub(crate) line: u32,
+    /// The 1-based column of `start`, in characters, as Python counts lines.
+    pub(crate) column: u32,
     /// The 1-based first and last lines of the node a test must execute.
     pub(crate) span: (u32, u32),
 }
@@ -64,6 +66,7 @@ impl Mutation {
 pub(crate) fn mutations(source: &str) -> Result<Vec<Mutation>, String> {
     let parsed = parse_module(source).map_err(|error| error.to_string())?;
     let mut finder = Finder {
+        source,
         tokens: parsed.tokens(),
         index: LineIndex::from_source_text(source),
         found: Vec::new(),
@@ -149,6 +152,7 @@ fn line_number(line: u32) -> ruff_source_file::OneIndexed {
 }
 
 struct Finder<'a> {
+    source: &'a str,
     tokens: &'a Tokens,
     index: LineIndex,
     found: Vec<Mutation>,
@@ -162,6 +166,13 @@ impl Finder<'_> {
             end: range.end().to_usize(),
             replacement: replacement.to_owned(),
             line: line_of(&self.index, range.start()),
+            column: u32::try_from(
+                self.index
+                    .line_column(range.start(), self.source)
+                    .column
+                    .get(),
+            )
+            .unwrap_or(u32::MAX),
             span: (
                 line_of(&self.index, node.start()),
                 line_of(&self.index, node.end()),
@@ -541,5 +552,41 @@ mod tests {
             })
             .collect();
         insta::assert_snapshot!(rendered.join("\n"));
+    }
+
+    #[test]
+    fn line_column_and_rule_tell_every_mutation_of_a_file_apart() {
+        for source in [
+            include_str!("../tests/fixtures/rules.py"),
+            include_str!("../tests/fixtures/shop/src/shop/cart.py"),
+            include_str!("../tests/fixtures/shop/src/shop/config.py"),
+            include_str!("../tests/fixtures/shop/src/shop/tax.py"),
+            "x = (a or b) or c\ny = not not a\nz = 'é' < b\n",
+        ] {
+            let found = mutations(source).expect("parses");
+            let keys: std::collections::BTreeSet<_> = found
+                .iter()
+                .map(|mutation| (mutation.line, mutation.column, mutation.rule))
+                .collect();
+            assert_eq!(keys.len(), found.len(), "{source}");
+        }
+        let tax_source = "def tax(total):\n    return total * 20 / 100\n";
+        let tax = mutations(tax_source).expect("parses");
+        let columns: Vec<u32> = tax
+            .iter()
+            .filter(|mutation| mutation.rule == Rule::Arithmetic)
+            .map(|mutation| mutation.column)
+            .collect();
+        assert_eq!(columns, [18, 23]);
+        let carriage = "def f(a):\r    return a + 1\r";
+        let found: Vec<u32> = mutations(carriage)
+            .expect("parses")
+            .iter()
+            .map(|mutation| mutation.column)
+            .collect();
+        assert_eq!(found, [12, 14], "a lone carriage return ends a line");
+        let wide = "z = 'é' < b\n";
+        let boundary = mutations(wide).expect("parses").remove(0);
+        assert_eq!(boundary.column, 9, "columns count characters, not bytes");
     }
 }

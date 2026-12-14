@@ -1,0 +1,5 @@
+# A command with a variable and an `@args` file that deselects a test: the code only that test
+# runs is not executed.
+src/fees.py:2 TWK001 missed
+src/fees.py:3 TWK005 unexecuted
+src/fees.py:4 TWK005 noticed

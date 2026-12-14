@@ -63,6 +63,10 @@ The verdicts are the same in every column.
 - The floor is one pytest session per mutation. On `fast` that is 0.14 s, and on `slow-start`
   0.7 s, of which the fixture is 0.5 s: only reusing a session between mutations would remove it.
 
+With `--verdicts DIR`, the script also saves the verdicts file and stdout of every run in `DIR`
+and fails when two repeats of a load disagree; see [verdicts.md](verdicts.md) for comparing two
+builds with them.
+
 The summary line reports the runs behind these numbers: the number and summed time of the runs
 with the mapped tests and of the confirmation runs. With `--jobs`, the summed times exceed the
 total.

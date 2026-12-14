@@ -1,0 +1,11 @@
+[project]
+name = "loadgroup"
+version = "0"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.tooweak]
+pytest = ["python", "-m", "pytest", "-n", "2", "--dist", "loadgroup"]

@@ -10,14 +10,17 @@ Every load has `MODULES` modules of `FUNCTIONS` small functions, five mutations 
 - `shared`: five slow weak tests per function run before its strong test.
 - `hot`: as `fast`, plus a helper that 40 slow tests run without checking it.
 
-Usage: `python scripts/bench.py --tooweak target/release/tooweak [--jobs N]... [--load NAME]...`
-The script builds a virtual environment with uv once, with the pytest and pytest-xdist versions
+Usage: `python scripts/bench.py --tooweak target/release/tooweak [--jobs N]... [--load NAME]...
+[--verdicts DIR]`. With `--verdicts`, every run saves its verdicts file and stdout in `DIR` as
+`<load>-jobs<N>-<repeat>.verdicts` and `.stdout`, and the script fails when the repeats of one load
+wrote different verdicts. The script builds a virtual environment with uv once, with the pytest and pytest-xdist versions
 the end-to-end tests pin.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import statistics
 import subprocess
@@ -35,6 +38,8 @@ SUMMARY = re.compile(
     r"(?P<mapped_time>[\d.]+)s, (?P<confirmations>\d+) confirmation runs (?P<confirmation_time>[\d.]+)s, "
     r"total (?P<total>[\d.]+)s"
 )
+
+KEYED = re.compile(r"(.+ TWK\d{3}) (.+)")
 
 FUNCTION = """
 def f{n}(a, b):
@@ -150,18 +155,47 @@ def project(root: Path, load: str, python: Path) -> None:
         (tests / f"test_m{module}.py").write_text(imports + bodies)
 
 
-def measure(tooweak: Path, load: str, jobs: int, python: Path) -> dict[str, float]:
-    """Run `tooweak check` on a fresh project of `load` and return the numbers of its summary line."""
+def measure(tooweak: Path, load: str, jobs: int, python: Path, verdicts: Path | None = None) -> dict[str, float]:
+    """
+    Run `tooweak check` on a fresh project of `load` and return the numbers of its summary line.
+
+    With `verdicts`, the path of the verdicts file to write; the stdout is saved next to it.
+    """
+    environment = dict(os.environ)
+    if verdicts is not None:
+        environment["TOOWEAK_VERDICTS"] = str(verdicts)
+        verdicts.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         project(root, load, python)
         args = [str(tooweak), "check"] + (["--jobs", str(jobs)] if jobs > 1 else [])
-        done = subprocess.run(args, check=False, cwd=root, capture_output=True, text=True)
+        done = subprocess.run(args, check=False, cwd=root, capture_output=True, text=True, env=environment)
+    if verdicts is not None:
+        verdicts.with_suffix(".stdout").write_text(done.stdout)
+        if not verdicts.is_file():
+            sys.exit(f"{load}: {tooweak} wrote no verdicts file (exit {done.returncode}):\n{done.stderr}")
     last = done.stdout.strip().splitlines()[-1] if done.stdout.strip() else ""
     match = SUMMARY.search(last)
     if match is None:
         sys.exit(f"{load}: no summary line (exit {done.returncode}):\n{done.stdout}\n{done.stderr}")
     return {key: float(value) for key, value in match.groupdict().items()}
+
+
+def keyed(line: str) -> tuple[str, str]:
+    """Split a verdicts line into its key, `path:line:column RULE`, and its verdict."""
+    match = KEYED.fullmatch(line)
+    return (match[1], match[2]) if match else (line, "unreadable")
+
+
+def mismatch(load: str, runs: list[str]) -> str | None:
+    """Return where the verdicts files of the repeats of `load` first differ, or None."""
+    verdicts = [dict(keyed(line) for line in run.splitlines()) for run in runs]
+    for number, other in enumerate(verdicts[1:], 2):
+        for key in sorted(verdicts[0].keys() | other.keys()):
+            first, then = verdicts[0].get(key, "absent"), other.get(key, "absent")
+            if first != then:
+                return f"{load}: repeat {number} differs at {key}: {first} in repeat 1, {then} in repeat {number}"
+    return None
 
 
 def positive(text: str) -> int:
@@ -179,7 +213,10 @@ def main() -> None:
     parser.add_argument("--load", choices=LOADS, action="append")
     parser.add_argument("--repeat", type=positive, default=3)
     parser.add_argument("--cache", type=Path, default=Path(tempfile.gettempdir()) / "tooweak-bench-venv")
+    parser.add_argument("--verdicts", type=Path)
     options = parser.parse_args()
+    if options.verdicts is not None:
+        options.verdicts.mkdir(parents=True, exist_ok=True)
     python = venv(options.cache.resolve())
     print(
         "| load | jobs | checked | noticed | missed | baseline s | mapped runs | mapped s | confirmations "
@@ -188,7 +225,17 @@ def main() -> None:
     print("|---|---|---|---|---|---|---|---|---|---|---|---|")
     for load in options.load or LOADS:
         for jobs in options.jobs or [1]:
-            runs = [measure(options.tooweak.resolve(), load, jobs, python) for _ in range(options.repeat)]
+            files = [
+                None
+                if options.verdicts is None
+                else options.verdicts.resolve() / f"{load}-jobs{jobs}-{repeat}.verdicts"
+                for repeat in range(1, options.repeat + 1)
+            ]
+            runs = [measure(options.tooweak.resolve(), load, jobs, python, file) for file in files]
+            if options.verdicts is not None:
+                differs = mismatch(f"{load} --jobs {jobs}", [file.read_text() for file in files if file is not None])
+                if differs is not None:
+                    sys.exit(differs)
             median = {key: statistics.median(run[key] for run in runs) for key in runs[0]}
             print(
                 f"| {load} | {jobs} | {median['checked']:.0f} | {median['noticed']:.0f} | {median['missed']:.0f} "
