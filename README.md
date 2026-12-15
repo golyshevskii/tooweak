@@ -1,8 +1,6 @@
 <p align="center">
-  <img src="assets/tooweak.gif" width="68" height="68" alt="">
+  <img src="assets/TWK.gif" width="132" height="48" alt="">
 </p>
-
-<h1 align="center">tooweak</h1>
 
 <p align="center">
   <strong>Green is not proof.</strong>
