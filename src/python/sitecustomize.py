@@ -3,13 +3,16 @@ Serves tooweak's mutated copy of one file to every interpreter that inherits the
 
 `TOOWEAK_TARGET` names the real file, `TOOWEAK_PATCH` the mutated text, and `TOOWEAK_MARKS` the
 directory where each process that compiled the mutated text leaves a file named by its PID. The
-target's bytecode cache is neither read nor written. A `sitecustomize` later on `sys.path` still
+target's bytecode cache is neither read nor written. Where pytest rewrites the target's asserts, as
+for a plugin, it rewrites the mutated text, in memory. A `sitecustomize` later on `sys.path` still
 runs after this one and takes its place in `sys.modules`.
 """
 
+import ast
 import importlib.machinery
 import importlib.util
 import os
+import pathlib
 import sys
 
 
@@ -29,20 +32,75 @@ def _install(target: str, patch: str, marks: str) -> None:
             raise OSError("tooweak: the mutated file has no bytecode cache")
         return path_stats(self, path)
 
+    def mutant() -> bytes:
+        with open(patch, "rb") as file:
+            return file.read()
+
+    def mark() -> None:
+        open(os.path.join(marks, str(os.getpid())), "a").close()
+
     def patched_get_data(self, path):
         if is_target(path):
-            with open(patch, "rb") as file:
-                return file.read()
+            return mutant()
         return get_data(self, path)
 
     def patched_source_to_code(self, data, path, *args, **kwargs):
         if is_target(path):
-            open(os.path.join(marks, str(os.getpid())), "a").close()
+            mark()
         return source_to_code(self, data, path, *args, **kwargs)
 
     loader.path_stats = patched_path_stats
     loader.get_data = patched_get_data
     loader.source_to_code = patched_source_to_code
+    _rewrite_the_mutant(is_target, mutant, mark)
+
+
+def _rewrite_the_mutant(is_target, mutant, mark) -> None:
+    """Have pytest rewrite the mutant, not the file on disk, wherever it rewrites the target's asserts."""
+
+    def patch(rewrite) -> None:
+        hook = rewrite.AssertionRewritingHook
+        exec_module = hook.exec_module
+
+        def exec_mutant(self, module) -> None:
+            origin = module.__spec__.origin
+            if origin is None or not is_target(origin):
+                exec_module(self, module)
+                return
+            source = mutant()
+            tree = ast.parse(source, filename=origin)
+            rewrite.rewrite_asserts(tree, source, origin, self.config)
+            code = compile(tree, origin, "exec", dont_inherit=True)
+            mark()
+            self._rewritten_names[module.__name__] = pathlib.Path(origin)
+            exec(code, module.__dict__)  # noqa: S102
+
+        hook.exec_module = exec_mutant
+
+    name = "_pytest.assertion.rewrite"
+    if name in sys.modules:
+        patch(sys.modules[name])
+        return
+
+    class Watch:
+        @staticmethod
+        def find_spec(fullname, path=None, target=None):
+            if fullname != name:
+                return None
+            sys.meta_path.remove(Watch)
+            spec = importlib.machinery.PathFinder.find_spec(fullname, path)
+            if spec is None or spec.loader is None:
+                return spec
+            exec_module = spec.loader.exec_module
+
+            def exec_and_patch(module) -> None:
+                exec_module(module)
+                patch(module)
+
+            spec.loader.exec_module = exec_and_patch
+            return spec
+
+    sys.meta_path.insert(0, Watch)
 
 
 def _chain() -> None:

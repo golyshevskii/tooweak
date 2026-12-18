@@ -23,7 +23,13 @@ def project(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def python(project: Path, code: str, target: str | None = "target.py", path: list[Path] | None = None) -> str:
+def python(
+    project: Path,
+    code: str,
+    target: str | None = "target.py",
+    path: list[Path] | None = None,
+    flags: tuple[str, ...] = (),
+) -> str:
     environment = {key: value for key, value in os.environ.items() if not key.startswith("TOOWEAK_")}
     environment["PYTHONPATH"] = os.pathsep.join(str(entry) for entry in [SRC, *(path or [])])
     if target is not None:
@@ -33,7 +39,7 @@ def python(project: Path, code: str, target: str | None = "target.py", path: lis
     for variable in OWN:
         environment.pop(variable, None)
     done = subprocess.run(
-        [sys.executable, "-c", code],
+        [sys.executable, *flags, "-c", code],
         cwd=project / "project",
         env=environment,
         capture_output=True,
@@ -95,3 +101,45 @@ def test_the_next_sitecustomize_runs_and_stays_importable(project: Path) -> None
     (site / "sitecustomize.py").write_text("SETTING = 'project'\n")
     code = "import sitecustomize, target; print(sitecustomize.SETTING, target.VALUE)"
     assert python(project, code, path=[site]) == "project 2"
+
+
+def test_a_module_pytest_loads_as_a_plugin_imports_the_patch(project: Path) -> None:
+    (project / "project" / "conftest.py").write_text('pytest_plugins = ["target"]\n')
+    (project / "project" / "test_value.py").write_text(
+        "import importlib.resources, target\n\ndef test_value():\n"
+        "    print(target.VALUE, importlib.resources.files(target).is_dir())\n"
+    )
+    code = "import pytest, sys; sys.exit(pytest.main(['-q', '-s', '-p', 'no:cacheprovider', 'test_value.py']))"
+    assert python(project, code).splitlines()[0] == "2 True"
+    assert marks(project)
+
+
+@pytest.mark.parametrize("flags", [(), ("-O",)])
+def test_pytest_rewrites_the_assertions_of_a_mutated_plugin(project: Path, flags: tuple[str, ...]) -> None:
+    (project / "project" / "target.py").write_text("def check(x):\n    assert x > 0\n")
+    (project / "patch.txt").write_text("def check(x):\n    assert x > 1\n")
+    (project / "project" / "conftest.py").write_text('pytest_plugins = ["target"]\n')
+    (project / "project" / "test_check.py").write_text(
+        "import pytest, target\n\ndef test_check():\n"
+        "    with pytest.raises(AssertionError, match='assert 1 > 1'):\n        target.check(1)\n"
+    )
+    code = "import pytest, sys; sys.exit(pytest.main(['-q', '-p', 'no:cacheprovider', 'test_check.py']))"
+    assert "1 passed" in python(project, code, flags=flags)
+    assert marks(project)
+
+
+def test_a_plugin_is_mutated_when_pytest_was_imported_before_this_module(project: Path) -> None:
+    (project / "project" / "conftest.py").write_text('pytest_plugins = ["target"]\n')
+    (project / "project" / "test_value.py").write_text("import target\n\ndef test_value():\n    print(target.VALUE)\n")
+    variables = {
+        "TOOWEAK_TARGET": os.path.realpath(project / "project" / "target.py"),
+        "TOOWEAK_PATCH": str(project / "patch.txt"),
+        "TOOWEAK_MARKS": str(project / "marks"),
+    }
+    code = (
+        f"import os, runpy, sys, pytest; os.environ.update({variables!r}); "
+        f"runpy.run_path({str(SRC / 'sitecustomize.py')!r}); "
+        "sys.exit(pytest.main(['-q', '-s', '-p', 'no:cacheprovider', 'test_value.py']))"
+    )
+    assert python(project, code, target=None).splitlines()[0] == "2"
+    assert marks(project)
