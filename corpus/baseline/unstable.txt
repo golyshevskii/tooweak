@@ -1,0 +1,7 @@
+jd/tenacity tenacity/__init__.py:231:13 TWK007 noticed unknown timeout
+jd/tenacity tenacity/retry.py:268:16 TWK003 noticed unknown timeout
+python-attrs/attrs src/attr/_make.py:3203:16 TWK005 unknown timeout noticed
+tox-dev/platformdirs src/platformdirs/api.py:117:9 TWK007 unknown not-compiled noticed
+tox-dev/platformdirs src/platformdirs/api.py:132:9 TWK007 unknown not-compiled noticed
+tox-dev/platformdirs src/platformdirs/api.py:700:8 TWK003 unknown not-compiled noticed
+tox-dev/platformdirs src/platformdirs/api.py:96:9 TWK007 unknown not-compiled noticed

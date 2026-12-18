@@ -37,6 +37,10 @@ worse: compare the verdicts of `main` and the branch as [docs/verdicts.md](docs/
 describes, on the synthetic loads of `scripts/bench.py`, and paste the report into the
 description. A blocking transition needs a fix; each one that needs a human needs a sentence.
 
+Such a pull request also runs the `reference` set of the [public corpus](corpus/README.md), and
+the `random` set too when it changes the rules, the scope or how the tests run, and pastes
+`corpus/report.py`'s report. A confirmed block needs a fix or a line in `corpus/explanations.txt`.
+
 ## Verdict cases
 
 `tests/fixtures/<case>/` with an `expected` file is a verdict case: a small synthetic pytest

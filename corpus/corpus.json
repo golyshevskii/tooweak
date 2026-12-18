@@ -1,0 +1,152 @@
+[
+ {
+  "repository": "tox-dev/pyproject-api",
+  "role": "reference",
+  "kind": "mixed",
+  "pull": 357,
+  "base": "e36fa59436d6f88a1d61249282063b11766267d7",
+  "head": "1f866b11d34e6628641e73491fc84f3c67667ab7",
+  "passed": 151,
+  "passed_ids": "63366e08ba41e989"
+ },
+ {
+  "repository": "pytest-dev/iniconfig",
+  "role": "reference",
+  "kind": "mixed",
+  "pull": 76,
+  "base": "40d8c03a1553953350d787e45f1cb768e2c14e6a",
+  "head": "d2dcb7289291e7e7019c183659814d42f7264b2d",
+  "passed": 54,
+  "passed_ids": "974b05cf162b752a"
+ },
+ {
+  "repository": "hynek/structlog",
+  "role": "reference",
+  "kind": "tests",
+  "pull": 841,
+  "base": "e54d0a4b636dad629a556f4181263030201e8d6e",
+  "head": "e26945d85793fd2f1bfcec9fbee29dd0a49f42ea",
+  "passed": 884,
+  "passed_ids": "59c0d3f274b3f509"
+ },
+ {
+  "repository": "pytest-dev/pluggy",
+  "role": "reference",
+  "kind": "tests",
+  "pull": 718,
+  "base": "09baae8733141971e3109a667b6c12dcce9afa29",
+  "head": "de345834d3894510a15180cc1c7b9cf81796cdb3",
+  "passed": 144,
+  "passed_ids": "0c6032303899475d"
+ },
+ {
+  "repository": "Kludex/python-multipart",
+  "role": "reference",
+  "kind": "mixed",
+  "pull": 335,
+  "base": "95f637634b9b2fed2e299c6470cfa46ac78ec346",
+  "head": "12a2f8fb5f1ccc8740ff4c400629e9b807d883d7",
+  "passed": 165,
+  "passed_ids": "7518d2c03da0e7e1"
+ },
+ {
+  "repository": "pallets/click",
+  "role": "random",
+  "kind": "tests",
+  "pull": 3715,
+  "base": "5e906a8afb67242dffdd91404dbf31f469054b15",
+  "head": "398f9154317f6c54bf98fe3359672ad5cb851585",
+  "passed": 1940,
+  "passed_ids": "3e59fc7182d16a94"
+ },
+ {
+  "repository": "Kludex/starlette",
+  "role": "random",
+  "kind": "mixed",
+  "pull": 3736,
+  "base": "a8ea0f86e4c9fd144a573f9e8802d3bb41f6075d",
+  "head": "0f08970e5cce0aec4fc1cea7447c262d741795eb",
+  "passed": 1419,
+  "passed_ids": "abdd3907529855d0"
+ },
+ {
+  "repository": "alpacahq/alpaca-mcp-server",
+  "role": "random",
+  "kind": "tests",
+  "pull": 136,
+  "base": "2a973a046607c42742bf141184b71f1990fa1809",
+  "head": "cdb0e46d8f45e9fc15bf3c5d48359a1dfe9c2649",
+  "passed": 52,
+  "passed_ids": "586bfd685deb068b"
+ },
+ {
+  "repository": "lepture/mistune",
+  "role": "random",
+  "kind": "mixed",
+  "pull": 460,
+  "base": "ecd435a39f13bda731fa8bd40db0fa210fe3b724",
+  "head": "59c35e2b743b9996284126f8019f2811a2315c5c",
+  "passed": 1117,
+  "passed_ids": "0a9bca658208ac7f"
+ },
+ {
+  "repository": "jd/tenacity",
+  "role": "random",
+  "kind": "mixed",
+  "pull": 645,
+  "base": "949dcfa6c0a4f0109dbbd019ff58208a580d185b",
+  "head": "26f719dc73d3c5612b9c1b8d18a7883837790ad8",
+  "passed": 183,
+  "passed_ids": "052b71c668daef95"
+ },
+ {
+  "repository": "python-attrs/attrs",
+  "role": "random",
+  "kind": "mixed",
+  "pull": 1646,
+  "base": "f830e60f9c6485aa7037a52f03fdd28428dfbfc4",
+  "head": "319c53cc178afe980362c1bd59d8109019e344bd",
+  "passed": 1413,
+  "passed_ids": "652f926701932a07"
+ },
+ {
+  "repository": "pypa/wheel",
+  "role": "random",
+  "kind": "mixed",
+  "pull": 701,
+  "base": "b25c3c2ef5c789116b0545889aea68f5f65185a7",
+  "head": "de8efc88365a2d6229030fe7e51155b213dbb485",
+  "passed": 75,
+  "passed_ids": "d5a2983be0b26215"
+ },
+ {
+  "repository": "python-humanize/humanize",
+  "role": "random",
+  "kind": "tests",
+  "pull": 382,
+  "base": "57fbacc7c3b08d81456d41f8009b3f707ec6aab7",
+  "head": "14965a74953eb5119859975e7c452a04b481cdae",
+  "passed": 724,
+  "passed_ids": "93ac13d7368cdedd"
+ },
+ {
+  "repository": "tox-dev/platformdirs",
+  "role": "random",
+  "kind": "mixed",
+  "pull": 686,
+  "base": "6a7d28404ab40039aad420e31cbd7bd5dd7f8c2d",
+  "head": "da92c166bfb044568d3216ae6412aa443a8237c2",
+  "passed": 2654,
+  "passed_ids": "0439e3157006c267"
+ },
+ {
+  "repository": "agronholm/typeguard",
+  "role": "random",
+  "kind": "mixed",
+  "pull": 594,
+  "base": "43015626c95443a57cb1c1f37b192eab3cbf4286",
+  "head": "7fb83e604f9eb5464ab6e6c4cdddd97a14e659e1",
+  "passed": 567,
+  "passed_ids": "f03fff4ac94ad4ee"
+ }
+]

@@ -10,8 +10,8 @@ UV ?= uv
 CARGO ?= cargo
 
 # The Python the executable embeds. `tests/fixtures` is test data, not code.
-LINT_PATHS ?= src/python tests/python scripts
-TY_PATHS ?= src/python tests/python scripts
+LINT_PATHS ?= src/python tests/python scripts corpus
+TY_PATHS ?= src/python tests/python scripts corpus
 
 .PHONY: help check lint.fix lint.check type test rust.fmt rust.fmt.check rust.lint rust.test rust.doc
 

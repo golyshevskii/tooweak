@@ -1,0 +1,331 @@
+"""
+Reports a run of `corpus/run.py` against the baseline, and the baseline's own metrics.
+
+Usage:
+
+- `python corpus/report.py RUN` prints a Markdown report of the run against `corpus/baseline/1`
+  and against the record files of the last accepted build, `corpus/accepted` when it exists. A
+  record missing from the run or either baseline run is an error, exit code 2.
+  Exit code 1 when a confirmed transition blocks: a record no longer contentful, noticed to missed,
+  an answer lost, an executed mutation no longer executed, a mutation gone. A transition counts only
+  when the repeat of the record shows it too; a mutation whose verdict differed between the two
+  baseline runs is shown apart. A line of `corpus/explanations.txt`, `<repository> <path glob>
+  <rule glob> <reason>`, lifts the blocks it matches and counts the useful findings they lose.
+- `python corpus/report.py baseline` writes `corpus/baseline/metrics.md` and `unstable.txt` from the
+  two baseline runs `1` and `2`.
+
+A label of `corpus/labels.txt`, `<repository> <path:line:column> <rule> <fingerprint> <useful|noise|equivalent>`,
+belongs to a finding only while its fingerprint, the hash of its line before and after the change, is the same.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import json
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.append(str(HERE.parent / "scripts"))
+
+from compare import label, read, section
+from records import results, slug
+
+SECTIONS = ("Blocks", "Explained", "Improvements", "Unconfirmed", "Unstable in the baseline", "Needs a human")
+KINDS = ("noticed", "missed", "unknown", "unexecuted")
+
+
+@dataclass
+class Side:
+    """What one run left for one record."""
+
+    outcome: str | None = None
+    seconds: float | None = None
+    verdicts: dict[str, str] | None = None
+    findings: dict[str, str] = field(default_factory=dict)
+
+    def counts(self) -> list[int]:
+        kinds = [verdict.split()[0] for verdict in (self.verdicts or {}).values()]
+        return [kinds.count(kind) for kind in KINDS]
+
+
+def side(directory: Path | None, repository: str) -> Side | None:
+    """Return what `directory` holds for `repository`, or None when it holds nothing."""
+    if directory is None or not (results(directory) / f"{slug(repository)}.json").is_file():
+        return None
+    base = results(directory) / slug(repository)
+    item = json.loads(base.with_suffix(".json").read_text(encoding="utf-8"))
+    if item["verdicts"] and not base.with_suffix(".verdicts").is_file():
+        raise FileNotFoundError(f"{repository}: no verdicts in {results(directory)}")
+    verdicts = None
+    if base.with_suffix(".verdicts").is_file():
+        verdicts = {label(key): verdict for key, verdict in read(base.with_suffix(".verdicts")).items()}
+    findings = {}
+    if base.with_suffix(".findings").is_file():
+        for line in base.with_suffix(".findings").read_text(encoding="utf-8").splitlines():
+            place, rule, fingerprint = line.split()
+            findings[f"{place} {rule}"] = fingerprint
+    return Side(item["outcome"], item["seconds"], verdicts, findings)
+
+
+def lines(path: Path) -> list[list[str]]:
+    if not path.is_file():
+        return []
+    return [line.split() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def useful(repository: str, key: str, fingerprint: str | None, labels: list[list[str]]) -> str | None:
+    """Return the label of a finding, or None when no label has its fingerprint."""
+    for item in labels:
+        if item[0] == repository and f"{item[1]} {item[2]}" == key and item[3] == fingerprint:
+            return item[4]
+    return None
+
+
+def unstable(baseline: Path, repository: str) -> dict[str, tuple[str, str]]:
+    """Return the mutations whose verdicts differ between the two baseline runs, with both verdicts."""
+    first, second = side(baseline / "1", repository), side(baseline / "2", repository)
+    if first is None or second is None or first.verdicts is None or second.verdicts is None:
+        return {}
+    keys = sorted(first.verdicts.keys() | second.verdicts.keys())
+    return {
+        key: (first.verdicts.get(key, "gone"), second.verdicts.get(key, "gone"))
+        for key in keys
+        if first.verdicts.get(key) != second.verdicts.get(key)
+    }
+
+
+def kind(before: str | None, after: str | None) -> str | None:
+    if before == after:
+        return None
+    if after is None:
+        return "Blocks"
+    if before is None:
+        return "Needs a human"
+    return (section(before, after) or "Needs a human").replace("Improvement", "Improvements")
+
+
+def against(
+    old_dir: Path,
+    run: Path,
+    used: Path,
+    repositories: list[str],
+    shaky: dict[str, set[str]],
+    labels: list[list[str]],
+    explanations: list[list[str]],
+) -> dict[str, list[str]]:
+    """Return the lines of each section for the run against the record files in `old_dir`."""
+    found: dict[str, list[str]] = {name: [] for name in SECTIONS}
+    explained: dict[tuple[str, ...], list[int]] = {}
+    for repository in repositories:
+        old, new, repeat = side(old_dir, repository), side(used, repository), side(run / "repeat", repository)
+        if new is None:
+            continue
+        if old is None:
+            found["Needs a human"].append(f"- {repository}: not in the accepted build\n")
+            continue
+        changes: list[tuple[str, str | None, str | None, str | None, str | None]] = []
+        if (old.outcome if old else None) != new.outcome:
+            before = old.outcome if old else "absent"
+            name = (
+                "Blocks"
+                if before == "contentful"
+                else "Improvements"
+                if new.outcome == "contentful"
+                else "Needs a human"
+            )
+            changes.append((name, None, before, new.outcome, repeat.outcome if repeat else None))
+        if old.verdicts is not None and new.outcome != "stopped":
+            new_verdicts = new.verdicts or {}
+            for key in sorted(old.verdicts.keys() | new_verdicts.keys()):
+                before, after = old.verdicts.get(key), new_verdicts.get(key)
+                name = kind(before, after)
+                if name is not None:
+                    stopped = repeat is None or repeat.outcome == "stopped"
+                    again = "-" if stopped else (repeat.verdicts or {}).get(key)
+                    changes.append((name, key, before, after, again))
+        for name, key, before, after, again in changes:
+            where = f"{repository} {key}" if key else repository
+            text = f"- {where}: {before or 'absent'} -> {after or 'gone'}"
+            if key in shaky.get(repository, set()):
+                found["Unstable in the baseline"].append(text + "\n")
+            elif repeat is None or again == "-":
+                found["Unconfirmed"].append(text + ", not repeated\n")
+            elif again != after:
+                found["Unconfirmed"].append(text + f", the repeat gave {again or 'gone'}\n")
+            elif name == "Blocks" and (match := explanation(repository, key, explanations)) is not None:
+                lost = (
+                    useful(repository, key, old.findings.get(key) if old else None, labels) == "useful"
+                    if key and before == "missed"
+                    else False
+                )
+                counts = explained.setdefault(tuple(match), [0, 0])
+                counts[0] += 1
+                counts[1] += lost
+            else:
+                found[name].append(text + "\n")
+    for match, (count, lost) in explained.items():
+        found["Explained"].append(
+            f"- {match[0]} {match[1]} {match[2]}: {count} mutations, {lost} useful findings lost: {' '.join(match[3:])}\n"
+        )
+    return found
+
+
+def explanation(repository: str, key: str | None, explanations: list[list[str]]) -> list[str] | None:
+    """Return the first explanation that covers a blocked mutation, or a whole record when `key` is None."""
+    path, rule = (key.split()[0].rsplit(":", 2)[0], key.split()[1]) if key else ("*", "*")
+    for item in explanations:
+        if fnmatch.fnmatch(repository, item[0]) and fnmatch.fnmatch(path, item[1]) and fnmatch.fnmatch(rule, item[2]):
+            return item
+    return None
+
+
+def share(part: int, whole: int) -> str:
+    return f"{part}/{whole}"
+
+
+def pair(old: object, new: object) -> str:
+    return str(new) if old == new else f"{old} -> {new}"
+
+
+def compare_report(
+    run: Path,
+    baseline: Path,
+    accepted: Path | None = None,
+    labels: Path = HERE / "labels.txt",
+    explanations: Path = HERE / "explanations.txt",
+) -> tuple[str, bool]:
+    """Return the Markdown report of a run and whether a confirmed transition blocks."""
+    if not (baseline / "1").is_dir():
+        raise FileNotFoundError(f"no baseline at {baseline / '1'}: take it as corpus/README.md says")
+    summary = json.loads((run / "run.json").read_text(encoding="utf-8"))
+    used = run / summary["used"]
+    repositories = summary["records"]
+    for repository in repositories:
+        for directory in (used, baseline / "1", baseline / "2"):
+            if side(directory, repository) is None:
+                raise FileNotFoundError(f"{repository}: no result in {directory}")
+    if accepted is not None and not accepted.is_dir():
+        raise FileNotFoundError(f"no accepted build at {accepted}")
+    known, reasons = lines(labels), lines(explanations)
+    for item in reasons:
+        if len(item) < 4:
+            raise ValueError(f"{explanations}: no reason in {' '.join(item)!r}")
+    shaky = {repository: set(unstable(baseline, repository)) for repository in repositories}
+    attempts = ", ".join(f"{item['seconds']} s" for item in summary["attempts"])
+    text = f"# tooweak on the corpus: {summary['set']} set, {summary['version']}, {summary['binary'][:12]}\n\n"
+    text += f"Time: {attempts}{'' if summary['limit'] is None else f', limit {summary["limit"]:.0f} s'}.\n\n"
+    text += (
+        "| record | outcome | checked | noticed / missed / unknown / unexecuted | no answer | findings | seconds |\n"
+    )
+    text += "|---|---|---|---|---|---|---|\n"
+    both, others = [0.0, 0.0, 0], [0.0, 0]
+    labeled = {"base": [0, 0], "run": [0, 0]}
+    unlabeled = 0
+    for repository in repositories:
+        old, new = side(baseline / "1", repository) or Side(), side(used, repository) or Side()
+        old_counts, new_counts = old.counts(), new.counts()
+        checked = [sum(counts[:3]) for counts in (old_counts, new_counts)]
+        text += (
+            f"| {repository} | {pair(old.outcome, new.outcome)} | {pair(*checked)} | "
+            f"{pair(' / '.join(map(str, old_counts)), ' / '.join(map(str, new_counts)))} | "
+            f"{pair(share(old_counts[2], checked[0]), share(new_counts[2], checked[1]))} | "
+            f"{pair(old_counts[1], new_counts[1])} | {pair(old.seconds, new.seconds)} |\n"
+        )
+        if old.outcome == new.outcome == "contentful" and old.seconds is not None and new.seconds is not None:
+            both[0] += old.seconds
+            both[1] += new.seconds
+            both[2] += 1
+        elif new.seconds is not None:
+            others[0] += new.seconds
+            others[1] += 1
+        for name, item in (("base", old), ("run", new)):
+            for key, fingerprint in item.findings.items():
+                found = useful(repository, key, fingerprint, known)
+                if found is not None:
+                    labeled[name][0] += found == "useful"
+                    labeled[name][1] += 1
+                elif name == "run":
+                    unlabeled += 1
+    text += (
+        f"\nTime on the {both[2]} records contentful on both sides: {both[0]:.1f} s -> {both[1]:.1f} s; "
+        f"{others[1]} other records took {others[0]:.1f} s.\n"
+        f"Useful findings: {share(*labeled['base'])} labeled in the baseline, {share(*labeled['run'])} labeled "
+        f"in this run, {unlabeled} unlabeled.\n"
+    )
+    blocks = False
+    for title, old_dir in (("the baseline", baseline / "1"), ("the accepted build", accepted)):
+        if old_dir is None:
+            continue
+        found = against(old_dir, run, used, repositories, shaky, known, reasons)
+        blocks = blocks or bool(found["Blocks"])
+        text += f"\n## Against {title}\n"
+        for name in SECTIONS:
+            text += f"\n### {name} ({len(found[name])})\n" + ("\n" + "".join(found[name]) if found[name] else "")
+    return text, blocks
+
+
+def baseline_report(baseline: Path, labels: Path = HERE / "labels.txt") -> str:
+    """Write `unstable.txt` of the two baseline runs and return their metrics in Markdown."""
+    for number in ("1", "2"):
+        if not (baseline / number).is_dir():
+            raise FileNotFoundError(f"{baseline / number}: no baseline run")
+    known = lines(labels)
+    repositories = sorted(
+        (json.loads(path.read_text(encoding="utf-8"))["repository"] for path in results(baseline / "1").glob("*.json")),
+        key=str.lower,
+    )
+    text = (
+        "| record | outcome | checked | noticed / missed / unknown / unexecuted | no answer | findings | seconds "
+        "| same verdicts | useful |\n|---|---|---|---|---|---|---|---|---|\n"
+    )
+    unstable_lines = []
+    total = [0] * 9
+    for repository in repositories:
+        first, second = side(baseline / "1", repository) or Side(), side(baseline / "2", repository)
+        if second is None:
+            raise FileNotFoundError(f"{repository}: no result in {baseline / '2'}")
+        counts = first.counts()
+        checked = sum(counts[:3])
+        keys = (first.verdicts or {}).keys() | (second.verdicts or {}).keys()
+        shaky = unstable(baseline, repository)
+        unstable_lines += [f"{repository} {key} {old} {new}\n" for key, (old, new) in shaky.items()]
+        marks = [useful(repository, key, fingerprint, known) for key, fingerprint in first.findings.items()]
+        good, marked = marks.count("useful"), sum(mark is not None for mark in marks)
+        text += (
+            f"| {repository} | {first.outcome}, {second.outcome} | {checked} | {' / '.join(map(str, counts))} | "
+            f"{share(counts[2], checked)} | {counts[1]} | {first.seconds}, {second.seconds} | "
+            f"{share(len(keys) - len(shaky), len(keys))} | {share(good, marked)} |\n"
+        )
+        for index, value in enumerate([*counts, checked, len(keys) - len(shaky), len(keys), good, marked]):
+            total[index] += value
+    text += (
+        f"| all | | {total[4]} | {' / '.join(map(str, total[:4]))} | {share(total[2], total[4])} | {total[1]} | | "
+        f"{share(total[5], total[6])} | {share(total[7], total[8])} |\n"
+    )
+    (baseline / "unstable.txt").write_text("".join(unstable_lines), encoding="utf-8")
+    return text
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Report a corpus run against the baseline, or the baseline itself.")
+    parser.add_argument("run", help="a directory of corpus/run.py, or `baseline`")
+    options = parser.parse_args()
+    accepted = HERE / "accepted" if (HERE / "accepted").is_dir() else None
+    try:
+        if options.run == "baseline":
+            text, blocks = baseline_report(HERE / "baseline"), False
+            (HERE / "baseline" / "metrics.md").write_text(text, encoding="utf-8")
+        else:
+            text, blocks = compare_report(Path(options.run), HERE / "baseline", accepted)
+    except (FileNotFoundError, KeyError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        sys.exit(2)
+    sys.stdout.write(text)
+    sys.exit(1 if blocks else 0)
+
+
+if __name__ == "__main__":
+    main()
