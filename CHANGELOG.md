@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5](https://github.com/golyshevskii/tooweak/compare/v0.1.4...v0.1.5) - 2026-12-18
+
+### Other
+
+- *(corpus)* add a pinned public corpus to compare builds
+- *(readme)* shrink the TWK logo gif
+- *(readme)* replace the logo with the TWK wordmark
+
 ## [0.1.4](https://github.com/golyshevskii/tooweak/compare/v0.1.3...v0.1.4) - 2026-12-14
 
 ### Other
