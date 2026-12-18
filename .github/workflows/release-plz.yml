@@ -37,6 +37,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # Updating an open Release PR runs `git fetch origin main` in release-plz's own copy of the
+      # checkout, which carries no credentials. A private repo then refuses it, and release-plz falls
+      # back to a new Release PR forked from the old one's stale base. Global config reaches the copy.
+      - name: Let release-plz's copy of the checkout fetch
+        env:
+          TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}
+        run: git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
+
       # No toolchain step: rustup reads rust-toolchain.toml.
       - name: Run release-plz
         uses: release-plz/action@2eb1d8bcb770b4c48ccfaad919734b38b51958c9 # v0.5.131
