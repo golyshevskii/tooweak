@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.6](https://github.com/golyshevskii/tooweak/compare/v0.1.5...v0.1.6) - 2026-12-18
+
+### Fixed
+
+- *(check)* check mutations in modules pytest loads as plugins
+
+### Other
+
+- *(corpus)* label a sample of 100 baseline findings
+- *(release)* let release-plz fetch main when it updates a Release PR
+
 ## [0.1.5](https://github.com/golyshevskii/tooweak/compare/v0.1.4...v0.1.5) - 2026-12-18
 
 ### Other
