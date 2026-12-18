@@ -81,3 +81,12 @@ The diff shows only the seconds when the baseline came out as committed.
 
 When a build is accepted, move the directory of its run to `accepted/`: runs then repeat the
 records that differ from it too, and reports compare with it.
+
+## Labels
+
+`labels.txt` labels 100 of the 196 baseline findings: projects in turn, each project's findings in
+the order of the hash of their place and rule. A finding is `useful` when a reviewer who saw it would
+add or fix a test, `equivalent` when nothing observable changes, `noise` when behaviour changes but is
+not worth a test. Two models labelled each finding on its own; a disagreement was settled by the
+facts of the code and decided by the owner. A label moves to a new build only while the finding's
+fingerprint, the hash of its line before and after the change, stays the same.
