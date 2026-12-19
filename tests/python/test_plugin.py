@@ -137,6 +137,28 @@ def test_collection_errors_are_recorded(pytester: pytest.Pytester, probe: Callab
     assert probed.outcomes == {"test_ok.py::test_ok": "passed"}
 
 
+def test_a_conftest_that_fails_to_import_is_recorded_as_a_collection_error(
+    pytester: pytest.Pytester, probe: Callable[..., Probed]
+) -> None:
+    pytester.makeconftest("import no_such_module\n")
+    pytester.makepyfile(test_ok="def test_ok():\n    pass\n")
+    probed = probe()
+    assert probed.result.ret == 4
+    assert [record["errors"] for record in probed.records] == [["conftest.py"]]
+    assert probed.outcomes == {}
+
+
+def test_a_record_that_cannot_be_written_keeps_the_conftest_import_error(
+    pytester: pytest.Pytester, probe: Callable[..., Probed], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probe()
+    monkeypatch.setenv("TOOWEAK_OUT", str(pytester.path / "missing"))
+    pytester.makeconftest("import no_such_module\n")
+    result = pytester.runpytest_subprocess()
+    assert result.ret == 4
+    result.stderr.fnmatch_lines(["ImportError while loading conftest*"])
+
+
 def test_selection_keeps_only_the_listed_tests(pytester: pytest.Pytester, probe: Callable[..., Probed]) -> None:
     pytester.makepyfile(
         test_three="def test_a():\n    pass\n\n\ndef test_b():\n    pass\n\n\ndef test_c():\n    pass\n"

@@ -19,8 +19,13 @@ import json
 import os
 import sys
 import types
+from typing import TYPE_CHECKING
 
 import pytest
+from _pytest.config import ConftestImportFailure
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 _CLAIMED = "TOOWEAK_CLAIMED"
 
@@ -171,9 +176,38 @@ class Probe:
             },
             "tests": self.tests,
             "testpaths": self.testpaths,
+            "compiled": _compiled(),
         }
-        with open(os.path.join(self.out, f"{os.getpid()}.json"), "w", encoding="utf-8") as file:
-            json.dump(record, file)
+        _write(self.out, record)
+
+
+def _compiled() -> bool:
+    """Whether this process compiled the mutated file: `sitecustomize` marks it by process id."""
+    marks = os.environ.get("TOOWEAK_MARKS")
+    return marks is not None and os.path.isfile(os.path.join(marks, str(os.getpid())))
+
+
+def _write(out: str, record: Mapping[str, object]) -> None:
+    with open(os.path.join(out, f"{os.getpid()}.json"), "w", encoding="utf-8") as file:
+        json.dump(record, file)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_load_initial_conftests(early_config: pytest.Config) -> object:
+    """Record a `conftest.py` that fails to import as a collection error: pytest exits before its session."""
+    try:
+        return (yield)
+    except ConftestImportFailure as failure:
+        out = os.environ.get("TOOWEAK_OUT")
+        if out is not None and not os.environ.get(_CLAIMED):
+            error = os.path.relpath(failure.path, early_config.rootpath)
+            record = {"outcomes": {}, "durations": {}, "errors": [error], "lines": {}, "tests": {}, "testpaths": []}
+            record["compiled"] = _compiled()
+            try:
+                _write(out, record)
+            except OSError as problem:
+                failure.add_note(f"tooweak could not write its record: {problem}")
+        raise
 
 
 def pytest_configure(config: pytest.Config) -> None:

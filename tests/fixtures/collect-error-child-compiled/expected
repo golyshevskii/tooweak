@@ -1,0 +1,4 @@
+# Only a child process compiles the mutated module, while pytest itself fails to collect, in the
+# first run after the baseline only, a module that never imports it: the process with the error
+# did not compile the mutation, so there is no reliable answer.
+src/app.py:2 TWK005 unknown collect

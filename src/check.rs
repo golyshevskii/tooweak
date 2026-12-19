@@ -13,7 +13,7 @@ use std::io::{IsTerminal, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,9 @@ use crate::run::{Ended, Mode, Outcome, Ran, Runner, Stop, TestInfo, Workspace};
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Verdict {
     Noticed,
+    /// No test failed, but the mutation broke the collection: the failing process compiled it and
+    /// a control run without it collected.
+    NoticedByCollection,
     Survived,
     /// No reliable answer, and the message that explains it.
     Unknown(Reason, String),
@@ -47,6 +50,7 @@ impl Verdict {
     fn word(&self) -> &'static str {
         match self {
             Verdict::Noticed => "noticed",
+            Verdict::NoticedByCollection => "noticed collect",
             Verdict::Survived => "missed",
             Verdict::Unknown(Reason::Timeout, _) => "unknown timeout",
             Verdict::Unknown(Reason::Collect, _) => "unknown collect",
@@ -159,6 +163,7 @@ fn run(
         next: AtomicUsize::new(0),
         stop: AtomicBool::new(false),
         killers: Mutex::new(BTreeMap::new()),
+        controls: Mutex::new(BTreeMap::new()),
         durations: &baseline.durations,
         passed: &passed,
         collected: &baseline.outcomes,
@@ -176,6 +181,7 @@ fn run(
     )?;
     let Tally {
         noticed,
+        by_collection,
         missed,
         unknown,
         spent,
@@ -184,10 +190,15 @@ fn run(
     let unexecuted_count = unexecuted.len();
     writeln!(
         out,
-        "checked {} mutations: {noticed} noticed by the tests, {missed} not noticed, {unknown} \
+        "checked {} mutations: {noticed} noticed by the tests{}, {missed} not noticed, {unknown} \
          without a reliable answer; {unexecuted_count} not executed by any test; baseline {:.1}s, \
          {} mapped runs {:.1}s, {} confirmation runs {:.1}s, total {:.1}s",
         places.len(),
+        if by_collection > 0 {
+            format!(" ({by_collection} of them by a collection error)")
+        } else {
+            String::new()
+        },
         baseline.elapsed.as_secs_f64(),
         spent.mapped,
         spent.mapped_time.as_secs_f64(),
@@ -277,6 +288,9 @@ fn exit_code(noticed: usize, missed: usize, unknown: usize) -> Result<u8, String
     Ok(u8::from(missed > 0))
 }
 
+/// Whether a file's control run collected and ran tests, set once by the first thread to need it.
+type Control = OnceLock<Result<bool, String>>;
+
 /// What the threads that judge mutations share.
 struct Shared<'a> {
     places: &'a [Place],
@@ -286,6 +300,9 @@ struct Shared<'a> {
     stop: AtomicBool,
     /// The tests that noticed an earlier mutation, by file, latest first.
     killers: Mutex<BTreeMap<&'a Path, Vec<String>>>,
+    /// Whether the control run of a file, without its mutation, collected and ran tests; one per
+    /// file, which the other threads wait for.
+    controls: Mutex<BTreeMap<&'a Path, Arc<Control>>>,
     durations: &'a BTreeMap<String, f64>,
     passed: &'a BTreeSet<String>,
     /// Every test the baseline ran, with its outcome.
@@ -338,6 +355,8 @@ fn work(
 #[derive(Default)]
 struct Tally {
     noticed: usize,
+    /// Of `noticed`, those noticed only by a collection error.
+    by_collection: usize,
     missed: usize,
     unknown: usize,
     spent: Spent,
@@ -406,6 +425,10 @@ fn judge_all(
                 ));
                 match judged.verdict {
                     Verdict::Noticed => tally.noticed += 1,
+                    Verdict::NoticedByCollection => {
+                        tally.noticed += 1;
+                        tally.by_collection += 1;
+                    }
                     Verdict::Survived => {
                         tally.missed += 1;
                         let text = place.mutation.apply(&place.source);
@@ -439,10 +462,13 @@ struct Judged {
 /// with this mutation, in pytest's order; it expects the baseline's passing tests among them to
 /// pass, and counts as compiled because the mapped run compiled the mutated file. Without other
 /// tests there is nothing to confirm.
-fn judge(
+///
+/// A collection error under a mutation the failing process compiled counts as noticed once a
+/// control run of the same selection with the file's own text collects; one control per file.
+fn judge<'a>(
     runner: &Runner<'_>,
-    shared: &Shared<'_>,
-    place: &Place,
+    shared: &Shared<'a>,
+    place: &'a Place,
     text: &str,
     ordered: &[String],
 ) -> Result<Judged, String> {
@@ -466,6 +492,36 @@ fn judge(
             ..Spent::default()
         },
     };
+    if matches!(judged.verdict, Verdict::Unknown(Reason::Collect, _)) && mapped.errors_compiled {
+        let cell = Arc::clone(
+            shared
+                .controls
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(&place.path)
+                .or_default(),
+        );
+        let mut ran_control = None;
+        let collects = cell
+            .get_or_init(|| {
+                let control = runner
+                    .run(
+                        &mutant(&place.path, &place.source, ordered, true),
+                        Some(shared.timeout),
+                    )
+                    .map_err(stopped)?;
+                ran_control = Some(control.elapsed);
+                Ok(control.errors.is_empty() && !control.outcomes.is_empty())
+            })
+            .clone()?;
+        if let Some(elapsed) = ran_control {
+            judged.spent.confirmations += 1;
+            judged.spent.confirmation_time += elapsed;
+        }
+        if collects {
+            judged.verdict = Verdict::NoticedByCollection;
+        }
+    }
     if judged.verdict != Verdict::Survived {
         return Ok(judged);
     }

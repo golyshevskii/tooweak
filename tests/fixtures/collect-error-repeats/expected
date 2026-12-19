@@ -1,0 +1,4 @@
+# A test module that fails to collect whenever tooweak substitutes a file, whatever its text, in a
+# project that lets pytest run the other tests: the control run, which substitutes the unchanged
+# text, runs tests but fails to collect the same module, so there is no reliable answer.
+src/app.py:2 TWK005 unknown collect

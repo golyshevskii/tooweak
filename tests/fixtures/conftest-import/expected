@@ -1,0 +1,3 @@
+# A conftest.py that calls the factory when pytest loads it: the mutation stops pytest before its
+# session, a control run without the mutation loads it, so the collection noticed it.
+src/app.py:2 TWK005 noticed collect

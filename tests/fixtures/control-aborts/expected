@@ -1,0 +1,4 @@
+# The mapped run fails to collect a module the mutation does not touch, and the control run stops
+# before collecting anything: a control that collected no test proves nothing, so there is no
+# reliable answer.
+src/app.py:2 TWK005 unknown collect

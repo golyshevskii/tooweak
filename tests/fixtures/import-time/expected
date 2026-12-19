@@ -1,3 +1,3 @@
-# A factory called while a test module is imported: the mutation breaks the collection, so no
-# test runs and there is no reliable answer (the current contract).
-src/app.py:2 TWK005 unknown collect
+# A factory called while a test module is imported: the mutation breaks the collection, the module
+# was compiled and a control run without the mutation collects, so the collection noticed it.
+src/app.py:2 TWK005 noticed collect

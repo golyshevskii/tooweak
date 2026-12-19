@@ -1,0 +1,4 @@
+# A test module that fails to collect only in the first run after the baseline, and the mutated
+# module is imported only inside a test: nothing compiled the mutation, so there is no reliable
+# answer even though a control run would collect.
+src/app.py:2 TWK005 unknown collect

@@ -27,10 +27,11 @@ that agree write the same bytes, with any `--jobs`.
 | Verdict | Meaning |
 |---|---|
 | `noticed` | A test failed with the mutation |
+| `noticed collect` | No test failed: pytest could not collect a test file or load a `conftest.py`, the failing process compiled the mutation, and a control run without it collected and ran tests |
 | `missed` | Every test passed: a finding |
 | `unexecuted` | No passing test executed the mutation, so it was not run |
 | `unknown timeout` | The run took longer than its limit |
-| `unknown collect` | pytest could not collect a test file |
+| `unknown collect` | pytest could not collect a test file or load a `conftest.py`, and the mutation was not compiled or the control run failed the same way |
 | `unknown unfinished` | pytest did not finish its session |
 | `unknown not-run` | An expected test did not pass or did not run |
 | `unknown not-compiled` | No test process compiled the mutated file |

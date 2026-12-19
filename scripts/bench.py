@@ -33,7 +33,8 @@ FUNCTIONS = 4
 PACKAGES = ["pytest==9.2.0", "pytest-xdist==3.9.0"]
 LOADS = ["fast", "slow-start", "survivors", "xdist", "shared", "hot"]
 SUMMARY = re.compile(
-    r"checked (?P<checked>\d+) mutations: (?P<noticed>\d+) noticed by the tests, (?P<missed>\d+) not noticed, "
+    r"checked (?P<checked>\d+) mutations: (?P<noticed>\d+) noticed by the tests"
+    r"(?: \(\d+ of them by a collection error\))?, (?P<missed>\d+) not noticed, "
     r"(?P<unknown>\d+) without a reliable answer; .*baseline (?P<baseline>[\d.]+)s, (?P<mapped>\d+) mapped runs "
     r"(?P<mapped_time>[\d.]+)s, (?P<confirmations>\d+) confirmation runs (?P<confirmation_time>[\d.]+)s, "
     r"total (?P<total>[\d.]+)s"

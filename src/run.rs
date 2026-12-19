@@ -118,6 +118,9 @@ struct Record {
     lines: BTreeMap<String, BTreeMap<PathBuf, Vec<u32>>>,
     tests: BTreeMap<String, TestInfo>,
     testpaths: Vec<PathBuf>,
+    /// Whether this process compiled the mutated text.
+    #[serde(default)]
+    compiled: bool,
 }
 
 /// Every record of one run, merged.
@@ -136,6 +139,8 @@ pub(crate) struct Ran {
     pub(crate) testpaths: BTreeSet<PathBuf>,
     /// Whether some process compiled the mutated text.
     pub(crate) compiled: bool,
+    /// Whether a process that failed to collect compiled the mutated text itself.
+    pub(crate) errors_compiled: bool,
     pub(crate) elapsed: Duration,
     /// The last lines of the command's combined output.
     pub(crate) output: String,
@@ -329,6 +334,7 @@ fn collect(out: &Path) -> io::Result<Ran> {
         ran.recorded = true;
         ran.outcomes.extend(record.outcomes);
         ran.durations.extend(record.durations);
+        ran.errors_compiled |= record.compiled && !record.errors.is_empty();
         ran.errors.extend(record.errors);
         for (test, files) in record.lines {
             let merged = ran.lines.entry(test).or_default();

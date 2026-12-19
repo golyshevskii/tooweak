@@ -1,0 +1,9 @@
+[project]
+name = "collect-error-repeats"
+version = "0"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "--continue-on-collection-errors"

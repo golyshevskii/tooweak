@@ -62,8 +62,11 @@ Each change is run against the tests that executed its lines: first those that n
 earlier change in the same file, then the fastest in the first run. The first failing test
 stops the run, whatever `--maxfail` the command sets, and the change is noticed. If they all
 pass, every other test of the first run runs with the same change, in pytest's order; only a change
-that survives it too, and that some test process compiled, is printed. A timeout (10 s plus twice
-the first run), a crash outside tests, or tests that did not run give no reliable answer.
+that survives it too, and that some test process compiled, is printed. A change that stops pytest
+from collecting a test file or loading a `conftest.py` is noticed when the failing process
+compiled it and a control run of the same tests without the change collects and runs them, one
+control per file. A timeout (10 s plus twice the first run), a crash outside tests, a collection error the
+control repeats, or tests that did not run give no reliable answer.
 
 | Code | Meaning |
 |---|---|
@@ -76,9 +79,9 @@ Ctrl-C, `SIGTERM` or `SIGHUP` kills the running tests with everything they start
 
 A finding shows the line before and after the change and up to three of the tests that
 executed it, with the number of the others. The last line of stdout counts checked changes by
-verdict and changes no test executed, with the time of the first run, the number and summed
-time of the runs with the mapped tests and of the confirmation runs, and the time of the whole
-check.
+verdict, the noticed ones only by a collection error in parentheses when there are any, and
+changes no test executed, with the time of the first run, the number and summed time of the runs
+with the mapped tests and of the confirmation and control runs, and the time of the whole check.
 
 ## Parallel checks
 
@@ -91,6 +94,8 @@ a change look noticed; keep the default for them. The time limit stays per run.
 
 ## Limits
 
+- Under `pytest-xdist`, a collection error under a change gives no reliable answer: the workers
+  compile the change, but the controller reports the error.
 - A process started with `-I`, `-E` or `-S`, or with an environment of its own, runs the
   original code.
 - Only the pytest processes are mapped: code run at import time, or only by a child Python

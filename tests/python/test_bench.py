@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from bench import measure, mismatch
+from bench import SUMMARY, measure, mismatch
 
 
 def test_repeats_with_the_same_verdicts_match() -> None:
@@ -48,3 +48,16 @@ def test_a_build_that_writes_no_verdicts_file_fails_instead_of_reusing_an_old_on
     with pytest.raises(SystemExit, match="fast: .*tooweak wrote no verdicts file"):
         measure(fake, "fast", 1, Path(sys.executable), stale)
     assert not stale.exists()
+
+
+@pytest.mark.parametrize(
+    "noticed", ["2 noticed by the tests", "2 noticed by the tests (1 of them by a collection error)"]
+)
+def test_the_summary_is_read_with_or_without_mutations_noticed_by_a_collection_error(noticed: str) -> None:
+    line = (
+        f"checked 2 mutations: {noticed}, 0 not noticed, 0 without a reliable answer; 0 not executed by any "
+        "test; baseline 0.2s, 2 mapped runs 0.3s, 1 confirmation runs 0.1s, total 0.6s"
+    )
+    match = SUMMARY.search(line)
+    assert match is not None
+    assert (match["noticed"], match["total"]) == ("2", "0.6")

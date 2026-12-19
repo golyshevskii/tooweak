@@ -1103,6 +1103,36 @@ fn a_project_module_named_like_a_workspace_file_is_not_shadowed() {
 }
 
 #[test]
+fn mutations_that_break_the_collection_of_one_file_share_one_control_run() {
+    let project = project();
+    let dir = project.path();
+    write(
+        dir,
+        "src/shop/names.py",
+        "def first(name):\n    return {\"name\": name}\n\n\n\
+         def second(name):\n    return {\"name\": name}\n",
+    );
+    write(
+        dir,
+        "tests/test_names.py",
+        "from shop.names import first, second\n\n\
+         NAMES = first(\"a\")[\"name\"] + second(\"b\")[\"name\"]\n\n\n\
+         def test_names():\n    assert first(\"a\")[\"name\"] + second(\"b\")[\"name\"] == NAMES\n",
+    );
+    let out = tooweak(dir, &["check", "--jobs", "2", "src/shop/names.py"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let line = summary(&out);
+    assert!(
+        line.starts_with(
+            "checked 2 mutations: 2 noticed by the tests (2 of them by a collection error), \
+             0 not noticed, 0 without a reliable answer;"
+        ),
+        "{line}"
+    );
+    assert!(line.contains(", 1 confirmation runs "), "{line}");
+}
+
+#[test]
 fn a_mutant_run_stops_at_the_first_failing_test() {
     let project = project();
     let dir = project.path();
@@ -1273,16 +1303,14 @@ fn the_verdicts_file_names_a_collection_error_without_pytest_text() {
         .expect("tooweak runs");
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     assert!(
-        text(&out.stderr).contains(
-            "src/lazy.py:2: TWK005 no reliable answer: pytest could not collect tests/test_lazy.py"
-        ),
+        !text(&out.stderr).contains("no reliable answer"),
         "{}",
         text(&out.stderr)
     );
     assert_eq!(
         fs::read_to_string(verdicts).expect("written"),
         "src/lazy.py:2:12 TWK004 missed\n\
-         src/lazy.py:2:12 TWK005 unknown collect\n\
+         src/lazy.py:2:12 TWK005 noticed collect\n\
          src/lazy.py:2:14 TWK003 noticed\n",
         "a relative path is relative to the current directory"
     );
