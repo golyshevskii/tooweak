@@ -265,3 +265,47 @@ def test_an_explanation_without_a_reason_is_an_error(tmp_path: Path) -> None:
     explanations.write_text("owner/a * *\n")
     with pytest.raises(ValueError, match="no reason"):
         compare_report(run, base, explanations=explanations)
+
+
+def test_the_measures_give_each_reason_without_an_answer_and_the_time_per_checked_mutation(tmp_path: Path) -> None:
+    verdicts = {
+        A: "unknown collect",
+        B: "unknown collect",
+        "src/a.py:9:1 TWK007": "unknown timeout",
+        "src/a.py:10:1 TWK007": "noticed collect",
+        "src/a.py:11:1 TWK007": "noticed",
+        "src/a.py:12:1 TWK007": "missed",
+        "src/a.py:13:1 TWK007": "unexecuted",
+    }
+    base, run = layout(tmp_path, {A: "noticed"}, verdicts)
+    record(run / "1", verdicts, seconds=12.0)
+    text, _ = compare_report(run, base)
+    assert (
+        "| record | no answer | collect / unfinished / not-run / timeout / not-compiled | noticed collect "
+        "| s per checked mutation |\n|---|---|---|---|---|\n"
+        "| owner/a | 3/6 | 2 / 0 / 0 / 1 / 0 | 1/2 | 2.00 |\n"
+        "| all | 3/6 | 2 / 0 / 0 / 1 / 0 | 1/2 | 12.0/6 = 2.00 |\n"
+        "\nRecords with more than 10% of their checked mutations without an answer: 1/1.\n" in text
+    )
+
+
+def test_a_record_with_nothing_checked_has_no_time_per_mutation_and_stays_out_of_the_sum(tmp_path: Path) -> None:
+    base, run = layout(tmp_path, {A: "noticed"}, {A: "unknown unfinished", B: "noticed"})
+    for number in ("1", "2"):
+        record(base / number, {}, "empty", 5.0, name="owner-b")
+    record(run / "1", {}, "empty", 5.0, name="owner-b")
+    summary = json.loads((run / "run.json").read_text())
+    (run / "run.json").write_text(json.dumps({**summary, "records": ["owner/a", "owner/b"]}))
+    text, _ = compare_report(run, base)
+    assert "| owner/a | 1/2 | 0 / 1 / 0 / 0 / 0 | 0/1 | 5.00 |\n" in text
+    assert "| owner/b | 0/0 | 0 / 0 / 0 / 0 / 0 | 0/0 | - |\n" in text
+    assert "| all | 1/2 | 0 / 1 / 0 / 0 / 0 | 0/1 | 10.0/2 = 5.00 |\n" in text
+    assert "without an answer: 1/1.\n" in text
+
+
+def test_a_record_with_exactly_a_tenth_without_an_answer_is_not_over_ten_percent(tmp_path: Path) -> None:
+    verdicts = {f"src/a.py:{line}:1 TWK001": "noticed" for line in range(1, 10)} | {A: "unknown timeout"}
+    base, run = layout(tmp_path, {A: "noticed"}, verdicts)
+    text, _ = compare_report(run, base)
+    assert "| owner/a | 1/10 | 0 / 0 / 0 / 1 / 0 | 0/9 | 1.00 |\n" in text
+    assert "without an answer: 0/1.\n" in text

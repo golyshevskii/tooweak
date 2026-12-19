@@ -35,6 +35,7 @@ from records import results, slug
 
 SECTIONS = ("Blocks", "Explained", "Improvements", "Unconfirmed", "Unstable in the baseline", "Needs a human")
 KINDS = ("noticed", "missed", "unknown", "unexecuted")
+REASONS = ("collect", "unfinished", "not-run", "timeout", "not-compiled")
 
 
 @dataclass
@@ -49,6 +50,11 @@ class Side:
     def counts(self) -> list[int]:
         kinds = [verdict.split()[0] for verdict in (self.verdicts or {}).values()]
         return [kinds.count(kind) for kind in KINDS]
+
+    def measures(self) -> list[int]:
+        """Return the mutations without an answer by reason in `REASONS` order, then those noticed by a collect error."""
+        verdicts = list((self.verdicts or {}).values())
+        return [verdicts.count(f"unknown {reason}") for reason in REASONS] + [verdicts.count("noticed collect")]
 
 
 def side(directory: Path | None, repository: str) -> Side | None:
@@ -255,6 +261,7 @@ def compare_report(
         f"Useful findings: {share(*labeled['base'])} labeled in the baseline, {share(*labeled['run'])} labeled "
         f"in this run, {unlabeled} unlabeled.\n"
     )
+    text += measures(used, repositories)
     blocks = False
     for title, old_dir in (("the baseline", baseline / "1"), ("the accepted build", accepted)):
         if old_dir is None:
@@ -265,6 +272,41 @@ def compare_report(
         for name in SECTIONS:
             text += f"\n### {name} ({len(found[name])})\n" + ("\n" + "".join(found[name]) if found[name] else "")
     return text, blocks
+
+
+def measures(used: Path, repositories: list[str]) -> str:
+    """Return the table of the run's mutations without an answer by reason and its time per checked mutation."""
+    text = (
+        f"\n| record | no answer | {' / '.join(REASONS)} | noticed collect | s per checked mutation |\n"
+        "|---|---|---|---|---|\n"
+    )
+    total = [0] * (len(REASONS) + 4)
+    seconds, timed, over, answered = 0.0, 0, 0, 0
+    for repository in repositories:
+        item = side(used, repository) or Side()
+        counts, reasons = item.counts(), item.measures()
+        checked = sum(counts[:3])
+        each = "-"
+        if checked:
+            answered += 1
+            over += counts[2] * 10 > checked
+            if item.seconds is not None:
+                each = f"{item.seconds / checked:.2f}"
+                seconds += item.seconds
+                timed += checked
+        text += (
+            f"| {repository} | {share(counts[2], checked)} | {' / '.join(map(str, reasons[:-1]))} | "
+            f"{share(reasons[-1], counts[0])} | {each} |\n"
+        )
+        for index, value in enumerate([*reasons, counts[0], counts[2], checked]):
+            total[index] += value
+    *reasons, noticed_collect, noticed, unknown, checked = total
+    each = f"{seconds:.1f}/{timed} = {seconds / timed:.2f}" if timed else "-"
+    return (
+        text + f"| all | {share(unknown, checked)} | {' / '.join(map(str, reasons))} | "
+        f"{share(noticed_collect, noticed)} | {each} |\n"
+        f"\nRecords with more than 10% of their checked mutations without an answer: {share(over, answered)}.\n"
+    )
 
 
 def baseline_report(baseline: Path, labels: Path = HERE / "labels.txt") -> str:

@@ -53,6 +53,23 @@ gone. A line of `explanations.txt`, `<repository> <path glob> <rule glob> <reaso
 blocks it matches, and the report shows how many useful findings they lose. Keep the machine
 awake (`caffeinate -s`): a sleep stretches the time and can change a verdict.
 
+The report also measures the run alone: per record and in all, the mutations without a reliable
+answer by reason, those noticed only by a collect error (`noticed collect`) and the seconds per
+checked mutation. A record that checked nothing has no time per mutation and stays out of the sum.
+
+## Goals
+
+Approved on 18 December 2026 for the work after `0.1.6`; the starting point is the full set of
+`0.1.5` with the fix of #19. Each step is one hypothesis checked before any code, at most six steps,
+stopping after two refuted in a row.
+
+| Measure | Start | Goal |
+|---|---|---|
+| Without a reliable answer | 423/3209 | at most 280/3209, aiming at 130/3209; pluggy and timeouts are not counted on |
+| Useful among the labeled findings | 53/100 | at least 52/90 on the same 100 labels: at least 10 of the 17 noisy TWK005 and TWK007 gone, at most one useful lost, the shape confirmed on labels taken before the change |
+| Time | 2734.3 s summed over all fifteen records, empty ones included; 0.85 s per checked mutation (2729.2/3209 in the report, which leaves out records that checked nothing) | none before a profile; the sum over all fifteen grows by at most 5% a step (2871 s) |
+| Stability | not measured | no noticed ↔ missed between two full runs, no more mutations with differing verdicts than at the start |
+
 ## Safety
 
 Project code, from building its own package to running its tests, runs only in containers with no

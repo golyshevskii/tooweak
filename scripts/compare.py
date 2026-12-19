@@ -20,7 +20,7 @@ from bench import SUMMARY
 
 LINE = re.compile(
     r"(?P<path>.+):(?P<line>\d+):(?P<column>\d+) (?P<rule>TWK\d{3}) "
-    r"(?P<verdict>noticed|missed|unexecuted|unknown (?:timeout|collect|unfinished|not-run|not-compiled))"
+    r"(?P<verdict>noticed(?: collect)?|missed|unexecuted|unknown (?:timeout|collect|unfinished|not-run|not-compiled))"
 )
 SECTIONS = ["Blocks", "Improvement", "Needs a human"]
 
