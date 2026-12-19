@@ -47,7 +47,9 @@ $ uv run --no-project python corpus/report.py corpus/out/<run>
 
 `run.py` stops the runs still going at the limit and runs the set once more: only a second
 miss fails it. Each record whose outcome or verdicts differ from the baseline runs again, and a
-change counts only when the repeat shows it too. `report.py` exits `1` on a confirmed block:
+change counts only when the repeat shows it too. Before each run the tree loses the caches an
+earlier run left (`__pycache__`, `.pytest_cache`, `.hypothesis`, `.mypy_cache`): any other ignored
+file but a generated `version.py` or `_version.py` stops the run. `report.py` exits `1` on a confirmed block:
 a record no longer contentful, a finding lost, an answer lost, a mutation no longer executed or
 gone. A line of `explanations.txt`, `<repository> <path glob> <rule glob> <reason>`, lifts the
 blocks it matches, and the report shows how many useful findings they lose. Keep the machine

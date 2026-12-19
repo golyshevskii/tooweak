@@ -3,7 +3,7 @@ Runs a Linux build of `tooweak` on a set of corpus records and saves the outcome
 
 Usage: `python corpus/run.py BINARY {reference,random,full} [--out DIR] [--no-repeat]`, BINARY as
 `corpus/build.py` makes it. The commit of this checkout, which must be clean, chooses the random set.
-Each record runs in its own container without a network, on a tree reset to its head:
+Each record runs in its own container without a network, on a tree reset to its head and rid of caches:
 
     TOOWEAK_VERDICTS=... tooweak check --diff <base> --jobs 1
 
@@ -49,8 +49,12 @@ SCRIPT = """
 rm -rf /work/out && mkdir /work/out
 cd /work/tree
 test "$(cat /work/ready 2>/dev/null)" = "$3" || { echo "not prepared: run corpus/prepare.py" >&2; exit 97; }
+find . -path ./.git -prune -o -type d \\( -name __pycache__ -o -name .pytest_cache -o -name .hypothesis -o -name .mypy_cache \\) \
+  -prune -exec rm -rf {} + || { echo "cannot remove the caches of earlier runs" >&2; exit 98; }
 { git reset -q --hard "$2" && git clean -fdq && test "$(git rev-parse HEAD)" = "$2" \
   && changed=$(git status --porcelain) && test -z "$changed"; } || { echo "the tree differs from the head" >&2; exit 98; }
+left=$(git ls-files --others --ignored --exclude-standard | grep -Ev '(^|/)_?version\\.py$')
+test -z "$left" || { echo "ignored paths left in the tree:" $left >&2; exit 98; }
 export PATH=/work/venv/bin:$PATH VIRTUAL_ENV=/work/venv
 start=$(date +%s.%N)
 code=0

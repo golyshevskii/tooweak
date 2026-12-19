@@ -308,18 +308,77 @@ def test_a_container_docker_cannot_inspect_is_an_error_not_an_endless_wait(
     assert {call[2] for call in fake.calls if call[:2] == ("rm", "-f")} == {"owner-p0", "owner-p1"}
 
 
-def test_the_run_script_refuses_a_head_it_cannot_check_out(tmp_path: Path) -> None:
-    tree = tmp_path / "tree"
-    tree.mkdir()
-    git(tree, "init", "-q")
-    git(tree, "commit", "--allow-empty", "-qm", "one")
-    (tmp_path / "ready").write_text("mark")
-    script = "tooweak() { echo ran; }\n" + run.SCRIPT.replace("/work", str(tmp_path))
-    done = subprocess.run(
-        ["bash", "-uo", "pipefail", "-c", script, "run", "base", "a" * 40, "mark"],
+def run_script(work: Path, head: str) -> subprocess.CompletedProcess[str]:
+    (work / "ready").write_text("mark")
+    script = "tooweak() { echo ran; }\n" + run.SCRIPT.replace("/work", str(work))
+    return subprocess.run(
+        ["bash", "-uo", "pipefail", "-c", script, "run", "base", head, "mark"],
         capture_output=True,
         text=True,
         check=False,
     )
+
+
+def ignoring_tree(work: Path, *left: str) -> str:
+    """Make `work/tree` with a committed `.gitignore`, create the ignored `left` files and return the head."""
+    tree = work / "tree"
+    tree.mkdir()
+    git(tree, "init", "-q")
+    (tree / ".gitignore").write_text("__pycache__/\n.pytest_cache/\n.hypothesis/\n.mypy_cache/\n*version.py\nbuild/\n")
+    git(tree, "add", ".gitignore")
+    git(tree, "commit", "-qm", "one")
+    for name in left:
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text("left")
+    return git(tree, "rev-parse", "HEAD")
+
+
+def test_the_run_script_refuses_a_head_it_cannot_check_out(tmp_path: Path) -> None:
+    ignoring_tree(tmp_path)
+    assert run_script(tmp_path, "a" * 40).returncode == 98
+    assert not (tmp_path / "out" / "stdout").exists()
+
+
+def test_the_run_script_removes_the_caches_a_run_leaves_and_keeps_generated_version_files(tmp_path: Path) -> None:
+    caches = ["pkg/__pycache__/a.pyc", ".pytest_cache/v", ".hypothesis/db", "tests/mypy/.mypy_cache/x"]
+    versions = ["src/pkg/_version.py", "src/other/version.py"]
+    head = ignoring_tree(tmp_path, *caches, *versions)
+    done = run_script(tmp_path, head)
+    assert done.returncode == 0, done.stderr
+    assert (tmp_path / "out" / "stdout").read_text() == "ran\n"
+    assert [name for name in caches if (tmp_path / "tree" / name).exists()] == []
+    assert all((tmp_path / "tree" / name).exists() for name in versions)
+
+
+@pytest.mark.parametrize("other", ["build/lib/a.py", "src/pkg/subversion.py"])
+def test_the_run_script_refuses_any_other_ignored_path(tmp_path: Path, other: str) -> None:
+    head = ignoring_tree(tmp_path, other, "pkg/__pycache__/a.pyc")
+    done = run_script(tmp_path, head)
     assert done.returncode == 98
+    assert other in done.stderr
+    assert not (tmp_path / "out" / "stdout").exists()
+
+
+def test_the_run_script_keeps_tracked_files_in_a_cache_directory(tmp_path: Path) -> None:
+    ignoring_tree(tmp_path)
+    tree = tmp_path / "tree"
+    (tree / "tests" / ".hypothesis").mkdir(parents=True)
+    (tree / "tests" / ".hypothesis" / "kept").write_text("tracked")
+    git(tree, "add", "-f", "tests/.hypothesis/kept")
+    git(tree, "commit", "-qm", "two")
+    done = run_script(tmp_path, git(tree, "rev-parse", "HEAD"))
+    assert done.returncode == 0, done.stderr
+    assert (tree / "tests" / ".hypothesis" / "kept").read_text() == "tracked"
+
+
+def test_the_run_script_stops_when_a_cache_cannot_be_removed(tmp_path: Path) -> None:
+    head = ignoring_tree(tmp_path, ".pytest_cache/v/x")
+    locked = tmp_path / "tree" / ".pytest_cache"
+    locked.chmod(0)
+    try:
+        done = run_script(tmp_path, head)
+    finally:
+        locked.chmod(0o755)
+    assert done.returncode == 98
+    assert "cannot remove the caches of earlier runs" in done.stderr
     assert not (tmp_path / "out" / "stdout").exists()
