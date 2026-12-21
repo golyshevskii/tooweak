@@ -1,6 +1,6 @@
 [package]
 name = "tooweak"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 description = "Finds weak Python tests: mutates one expression and reports the changes your tests did not notice."
 license = "MIT"
