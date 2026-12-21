@@ -63,12 +63,13 @@ checked mutation. A record that checked nothing has no time per mutation and sta
 
 Approved on 18 December 2026 for the work after `0.1.6`; the starting point is the full set of
 `0.1.5` with the fix of #19. Each step is one hypothesis checked before any code, at most six steps,
-stopping after two refuted in a row.
+stopping after two refuted in a row. The goal for useful findings was restated on 19 December, before
+any change to the rules.
 
 | Measure | Start | Goal |
 |---|---|---|
 | Without a reliable answer | 423/3209 | at most 280/3209, aiming at 130/3209; pluggy and timeouts are not counted on |
-| Useful among the labeled findings | 53/100 | at least 52/90 on the same 100 labels: at least 10 of the 17 noisy TWK005 and TWK007 gone, at most one useful lost, the shape confirmed on labels taken before the change |
+| Useful among the labeled findings | 57/100 on the first sample, 31/56 on the second | on each sample at least half of the TWK005 and TWK007 findings that are not useful gone, 18 and 25 at the start, and at most one useful lost |
 | Time | 2734.3 s summed over all fifteen records, empty ones included; 0.85 s per checked mutation (2729.2/3209 in the report, which leaves out records that checked nothing) | none before a profile; the sum over all fifteen grows by at most 5% a step (2871 s) |
 | Stability | not measured | no noticed ↔ missed between two full runs, no more mutations with differing verdicts than at the start |
 
@@ -103,9 +104,13 @@ records that differ from it too, and reports compare with it.
 
 ## Labels
 
-`labels.txt` labels 100 of the 196 baseline findings: projects in turn, each project's findings in
-the order of the hash of their place and rule. A finding is `useful` when a reviewer who saw it would
-add or fix a test, `equivalent` when nothing observable changes, `noise` when behaviour changes but is
-not worth a test. Two models labelled each finding on its own; a disagreement was settled by the
-facts of the code and decided by the owner. A label moves to a new build only while the finding's
-fingerprint, the hash of its line before and after the change, stays the same.
+`labels.txt` holds two samples. The first is 100 of the 196 baseline findings: projects in turn by
+name, case ignored, each project's findings in the order of the SHA-256 of `<path:line:column>
+<rule>`. The second, taken before any change to the two rules, is all 56 other `TWK005` and
+`TWK007` findings of the build accepted on 18 December. A finding is `useful` when a reviewer who
+saw it would add or fix a test, `equivalent` when nothing observable changes, `noise` when
+behaviour changes but is not worth a test. Two models labelled each finding on its own; a
+disagreement was settled by the facts of the code and decided by the owner. The 17 `TWK005` and
+`TWK007` findings first labelled `noise` were labelled again by the criteria the second sample
+settled: four became `useful`. A label moves to a new build only while the finding's fingerprint,
+the hash of its line before and after the change, stays the same.
