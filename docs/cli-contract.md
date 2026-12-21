@@ -44,7 +44,7 @@ Any other key is an error.
 | `TWK002` | `==` ↔ `!=`, `is` ↔ `is not`, `in` ↔ `not in` |
 | `TWK003` | `and` ↔ `or`, `not x` → `x` |
 | `TWK004` | `a or b` → `b` |
-| `TWK005` | `return <value>` → `return None` |
+| `TWK005` | `return <value>` → `return None`, except `return False`, `return 0` and `return {}` |
 | `TWK006` | `+` ↔ `-`, `*` ↔ `/` |
 | `TWK007` | a call statement → `pass`, except logging calls |
 

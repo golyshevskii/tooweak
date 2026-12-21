@@ -218,7 +218,6 @@ fn reports_only_the_mutation_no_test_notices() {
          src/shop/cart.py:5:18 TWK006 noticed\n\
          src/shop/cart.py:5:33 TWK001 noticed\n\
          src/shop/cart.py:9:24 TWK001 noticed\n\
-         src/shop/cart.py:10:16 TWK005 noticed\n\
          src/shop/cart.py:11:12 TWK005 noticed\n\
          src/shop/config.py:5:12 TWK004 missed\n\
          src/shop/config.py:5:12 TWK005 noticed\n\
@@ -243,12 +242,12 @@ fn reports_only_the_mutation_no_test_notices() {
     );
     assert!(
         summary(&out).starts_with(
-            "checked 12 mutations: 11 noticed by the tests, 1 not noticed, 0 without a reliable answer; 0 not executed by any test; baseline "
+            "checked 11 mutations: 10 noticed by the tests, 1 not noticed, 0 without a reliable answer; 0 not executed by any test; baseline "
         ),
         "{stdout}"
     );
     assert!(
-        summary(&out).contains(", 12 mapped runs ")
+        summary(&out).contains(", 11 mapped runs ")
             && summary(&out).contains(", 4 confirmation runs "),
         "{stdout}"
     );
@@ -261,7 +260,7 @@ fn reports_only_the_mutation_no_test_notices() {
             .or_default() += 1;
     }
     let full = tests_per_run.values().filter(|count| **count == 7).count();
-    assert_eq!(tests_per_run.len(), 17, "{runs}");
+    assert_eq!(tests_per_run.len(), 16, "{runs}");
     assert_eq!(
         full, 1,
         "only the baseline runs all seven tests: a confirmation skips the tests its mapped run \
@@ -286,7 +285,7 @@ fn xdist_and_a_test_path_in_the_command_give_the_same_result() {
     let out = tooweak(dir, &["check"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     assert_eq!(findings(&out), ["src/shop/config.py:5: TWK004"]);
-    assert!(summary(&out).starts_with("checked 12 mutations: 11 noticed"));
+    assert!(summary(&out).starts_with("checked 11 mutations: 10 noticed"));
 }
 
 #[test]
@@ -334,7 +333,7 @@ fn paths_limit_the_mutations_to_those_files() {
     let project = project();
     let out = tooweak(project.path(), &["check", "src/shop/cart.py"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(checked(&out), "checked 6 mutations");
+    assert_eq!(checked(&out), "checked 5 mutations");
 }
 
 #[test]
@@ -874,7 +873,7 @@ fn diff_counts_an_untracked_test_file_as_new_tests() {
     );
     let out = tooweak(dir, &["check", "--diff", "main"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(checked(&out), "checked 5 mutations");
+    assert_eq!(checked(&out), "checked 4 mutations");
 }
 
 #[test]
@@ -904,7 +903,7 @@ fn diff_outside_test_bodies_changes_every_test_of_the_file() {
     );
     let out = tooweak(dir, &["check", "--diff", "main"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(checked(&out), "checked 6 mutations");
+    assert_eq!(checked(&out), "checked 5 mutations");
 }
 
 #[test]

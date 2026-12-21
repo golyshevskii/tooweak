@@ -12,4 +12,4 @@ def test_fee_for_small_orders() -> None:
 
 
 def test_fee_for_large_orders() -> None:
-    assert fee(5000) == 0
+    assert fee(5000) == 10

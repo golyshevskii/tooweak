@@ -285,6 +285,16 @@ fn is_logging(call: &ast::ExprCall) -> bool {
         )
 }
 
+/// `False`, `0` or `{}`: a caller that only tests its truth cannot tell it from `None`.
+fn is_false_zero_or_empty_dict(value: &Expr) -> bool {
+    match value {
+        Expr::BooleanLiteral(literal) => !literal.value,
+        Expr::NumberLiteral(literal) => literal.value == ast::Number::Int(ast::Int::ZERO),
+        Expr::Dict(dict) => dict.is_empty(),
+        _ => false,
+    }
+}
+
 impl<'a> Visitor<'a> for Finder<'_> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         match stmt {
@@ -292,7 +302,7 @@ impl<'a> Visitor<'a> for Finder<'_> {
                 value: Some(value),
                 range,
                 ..
-            }) => {
+            }) if !is_false_zero_or_empty_dict(value) => {
                 self.push(Rule::Return, value.range(), "None", *range);
             }
             Stmt::Expr(ast::StmtExpr { value, range, .. }) => {
@@ -426,6 +436,29 @@ mod tests {
             ["TWK005 def f():\n    return None"]
         );
         assert!(mutants("def f():\n    return\n").is_empty());
+    }
+
+    #[test]
+    fn a_returned_false_zero_or_empty_dict_stays() {
+        for value in ["False", "(False)", "0", "0x0", "{}"] {
+            assert!(
+                mutants(&format!("def f():\n    return {value}\n")).is_empty(),
+                "{value}"
+            );
+        }
+        for value in [
+            "True", "1", "0.0", "\"\"", "()", "[]", "{1: 2}", "{*()}", "dict()",
+        ] {
+            assert_eq!(
+                mutants(&format!("def f():\n    return {value}\n")),
+                ["TWK005 def f():\n    return None"],
+                "{value}"
+            );
+        }
+        assert!(
+            mutants("def f():\n    return a or False\n")
+                .contains(&"TWK005 def f():\n    return None".to_string())
+        );
     }
 
     #[test]

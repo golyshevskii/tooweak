@@ -56,3 +56,13 @@ def multiline(value: int, limit: int) -> bool:
         >=
         limit
     )
+
+
+def falsy(a: bool, b: bool) -> object:
+    if a:
+        return False
+    if b:
+        return 0
+    if a is b:
+        return {}
+    return ""
