@@ -7,10 +7,10 @@ Usage:
   and against the record files of the last accepted build, `corpus/accepted` when it exists. A
   record missing from the run or either baseline run is an error, exit code 2.
   Exit code 1 when a confirmed transition blocks: a record no longer contentful, noticed to missed,
-  an answer lost, an executed mutation no longer executed, a mutation gone. A transition counts only
-  when the repeat of the record shows it too; a mutation whose verdict differed between the two
-  baseline runs is shown apart. A line of `corpus/explanations.txt`, `<repository> <path glob>
-  <rule glob> <reason>`, lifts the blocks it matches and counts the useful findings they lose.
+  an answer lost, a mutation no longer executed or gone. A transition counts only when the repeat
+  shows it too; a mutation whose verdict differed between the baseline runs is shown apart.
+  `corpus/explanations.txt`, described in `corpus/README.md`, lifts blocks.
+- `python corpus/report.py RUN RUN RUN RUN...` prints the stability of four or more runs of one build.
 - `python corpus/report.py baseline` writes `corpus/baseline/metrics.md` and `unstable.txt` from the
   two baseline runs `1` and `2`.
 
@@ -46,6 +46,7 @@ class Side:
     seconds: float | None = None
     verdicts: dict[str, str] | None = None
     findings: dict[str, str] = field(default_factory=dict)
+    binary: str | None = None
 
     def counts(self) -> list[int]:
         kinds = [verdict.split()[0] for verdict in (self.verdicts or {}).values()]
@@ -73,7 +74,9 @@ def side(directory: Path | None, repository: str) -> Side | None:
         for line in base.with_suffix(".findings").read_text(encoding="utf-8").splitlines():
             place, rule, fingerprint = line.split()
             findings[f"{place} {rule}"] = fingerprint
-    return Side(item["outcome"], item["seconds"], verdicts, findings)
+    if verdicts is not None and set(findings) != {key for key, verdict in verdicts.items() if verdict == "missed"}:
+        raise ValueError(f"{repository}: the findings are not the missed verdicts in {results(directory)}")
+    return Side(item["outcome"], item["seconds"], verdicts, findings, item["binary"])
 
 
 def lines(path: Path) -> list[list[str]]:
@@ -230,6 +233,7 @@ def compare_report(
     both, others = [0.0, 0.0, 0], [0.0, 0]
     labeled = {"base": [0, 0], "run": [0, 0]}
     unlabeled = 0
+    rules: dict[str, list[int]] = {}
     for repository in repositories:
         old, new = side(baseline / "1", repository) or Side(), side(used, repository) or Side()
         old_counts, new_counts = old.counts(), new.counts()
@@ -250,6 +254,11 @@ def compare_report(
         for name, item in (("base", old), ("run", new)):
             for key, fingerprint in item.findings.items():
                 found = useful(repository, key, fingerprint, known)
+                if name == "run":
+                    counts = rules.setdefault(key.split()[1], [0, 0, 0])
+                    counts[0] += found == "useful"
+                    counts[1] += found is not None
+                    counts[2] += 1
                 if found is not None:
                     labeled[name][0] += found == "useful"
                     labeled[name][1] += 1
@@ -261,6 +270,7 @@ def compare_report(
         f"Useful findings: {share(*labeled['base'])} labeled in the baseline, {share(*labeled['run'])} labeled "
         f"in this run, {unlabeled} unlabeled.\n"
     )
+    text += weighted(rules)
     text += measures(used, repositories)
     blocks = False
     for title, old_dir in (("the baseline", baseline / "1"), ("the accepted build", accepted)):
@@ -351,17 +361,86 @@ def baseline_report(baseline: Path, labels: Path = HERE / "labels.txt") -> str:
     return text
 
 
+def weighted(rules: dict[str, list[int]]) -> str:
+    """
+    Return the useful share of a run's findings, each rule weighed by all its findings.
+
+    `rules` holds the useful, the labeled and all findings of each rule. The labels are not an even sample: some
+    rules are labeled in full, so the plain share of the labeled findings leans towards them.
+    """
+    known = {rule: counts for rule, counts in sorted(rules.items()) if counts[1]}
+    findings = sum(counts[2] for counts in known.values())
+    value = "- (no label)"
+    if known:
+        useful_share = sum(good / marked * every for good, marked, every in known.values()) / findings
+        parts = ", ".join(f"{rule} {share(good, marked)} of {every}" for rule, (good, marked, every) in known.items())
+        value = f"{useful_share:.1%} ({parts})"
+    every = sum(counts[2] for counts in rules.values())
+    unlabeled = every - sum(counts[1] for counts in rules.values())
+    return (
+        f"Useful findings weighted by rule: {value}; {unlabeled} findings unlabeled, "
+        f"{every - findings} of them of rules without a label, left out.\n"
+    )
+
+
+def stability_report(runs: list[Path]) -> str:
+    """Return the mutations whose verdicts differ in any of at least four runs of one build, and each run's time."""
+    if len(runs) < 4:
+        raise ValueError("stability needs at least four runs: two in a row often agree by chance")
+    summaries = [json.loads((run / "run.json").read_text(encoding="utf-8")) for run in runs]
+    if len({(summary["binary"], *sorted(summary["records"])) for summary in summaries}) > 1:
+        raise ValueError("the runs are not of one build on the same records")
+    times: list[list[float]] = [[] for _ in runs]
+    mutations, flips, differing = 0, 0, []
+    for repository in summaries[0]["records"]:
+        verdicts = []
+        for index, (run, summary) in enumerate(zip(runs, summaries, strict=True)):
+            item = side(run / summary["used"], repository)
+            if item is None:
+                raise FileNotFoundError(f"{repository}: no result in {run}")
+            if item.outcome == "stopped":
+                raise ValueError(f"{repository}: stopped at the limit in {run}")
+            if item.verdicts is None:
+                raise ValueError(f"{repository}: no verdicts in {run}")
+            if item.binary != summary["binary"]:
+                raise ValueError(f"{repository}: another build in {run}")
+            times[index].append(item.seconds or 0.0)
+            verdicts.append(item.verdicts)
+        keys = sorted(set().union(*verdicts))
+        mutations += len(keys)
+        for key in keys:
+            each = [found.get(key, "gone") for found in verdicts]
+            if len(set(each)) > 1:
+                flips += {"noticed", "missed"} <= {verdict.split()[0] for verdict in each}
+                differing.append(f"- {repository} {key}: {', '.join(each)}\n")
+    if len({tuple(each) for each in times}) < len(runs):
+        raise ValueError("two runs took the same time on every record: one is given twice, or is a copy")
+    seconds = [sum(each) for each in times]
+    text = (
+        f"{len(runs)} runs of one build, {mutations} mutations: {len(differing)} with verdicts that differ, "
+        f"{flips} of them noticed <-> missed.\n"
+    )
+    if min(seconds) > 0:
+        text += (
+            f"Seconds summed over the records: {', '.join(f'{value:.1f}' for value in seconds)}; "
+            f"the slowest is {max(seconds) / min(seconds) - 1:.1%} over the fastest.\n"
+        )
+    return text + ("\n" + "".join(differing) if differing else "")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Report a corpus run against the baseline, or the baseline itself.")
-    parser.add_argument("run", help="a directory of corpus/run.py, or `baseline`")
+    parser.add_argument("run", nargs="+", help="a directory of corpus/run.py, four or more of them, or `baseline`")
     options = parser.parse_args()
     accepted = HERE / "accepted" if (HERE / "accepted").is_dir() else None
     try:
-        if options.run == "baseline":
+        if len(options.run) > 1:
+            text, blocks = stability_report([Path(run) for run in options.run]), False
+        elif options.run == ["baseline"]:
             text, blocks = baseline_report(HERE / "baseline"), False
             (HERE / "baseline" / "metrics.md").write_text(text, encoding="utf-8")
         else:
-            text, blocks = compare_report(Path(options.run), HERE / "baseline", accepted)
+            text, blocks = compare_report(Path(options.run[0]), HERE / "baseline", accepted)
     except (FileNotFoundError, KeyError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         sys.exit(2)

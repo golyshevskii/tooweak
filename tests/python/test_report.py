@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-from report import baseline_report, compare_report
+from report import baseline_report, compare_report, stability_report
 
 SUMMARY = "checked {} mutations: x; total 1.0s\n"
 
@@ -27,7 +28,7 @@ def record(
         "outcome": result,
         "exit": 1,
         "seconds": seconds,
-        "binary": "b",
+        "binary": "b" * 64,
         "verdicts": verdicts is not None,
     }
     (directory / f"{name}.json").write_text(json.dumps(item))
@@ -309,3 +310,136 @@ def test_a_record_with_exactly_a_tenth_without_an_answer_is_not_over_ten_percent
     text, _ = compare_report(run, base)
     assert "| owner/a | 1/10 | 0 / 0 / 0 / 1 / 0 | 0/9 | 1.00 |\n" in text
     assert "without an answer: 0/1.\n" in text
+
+
+def test_the_useful_share_weighs_each_rule_by_all_its_findings(tmp_path: Path) -> None:
+    few = {f"src/a.py:{line}:1 TWK005": "missed" for line in (1, 2)}
+    many = {f"src/a.py:{line}:1 TWK001": "missed" for line in range(10, 16)}
+    base, run = layout(tmp_path, {A: "noticed"}, {**few, **many, "src/a.py:30:1 TWK007": "missed"})
+    labels = tmp_path / "labels.txt"
+    marks = {"src/a.py:1:1 TWK005": "noise", "src/a.py:2:1 TWK005": "noise", "src/a.py:10:1 TWK001": "useful"}
+    marks["src/a.py:11:1 TWK001"] = "equivalent"
+    labels.write_text("".join(f"owner/a {key} {'f' * 12} {mark}\n" for key, mark in marks.items()))
+    text, _ = compare_report(run, base, labels=labels)
+    assert (
+        "Useful findings weighted by rule: 37.5% (TWK001 1/2 of 6, TWK005 0/2 of 2); 5 findings unlabeled, "
+        "1 of them of rules without a label, left out.\n"
+    ) in text
+
+
+def test_a_run_without_a_label_has_no_weighted_share(tmp_path: Path) -> None:
+    base, run = layout(tmp_path, {A: "missed"}, {A: "missed"})
+    text, _ = compare_report(run, base, labels=tmp_path / "none.txt")
+    assert "Useful findings weighted by rule: - (no label); 1 findings unlabeled, 1 of them" in text
+
+
+def runs(tmp_path: Path, *each: dict[str, str]) -> list[Path]:
+    found = [layout(tmp_path / str(number), {A: "noticed"}, verdicts)[1] for number, verdicts in enumerate(each)]
+    for number, (run, verdicts) in enumerate(zip(found, each, strict=True)):
+        record(run / "1", verdicts, seconds=10.0 + number)
+    return found
+
+
+def test_a_mutation_that_changed_in_one_of_four_runs_is_unstable(tmp_path: Path) -> None:
+    same, other = {A: "noticed", B: "noticed"}, {A: "noticed", B: "missed"}
+    text = stability_report(runs(tmp_path, same, same, other, same))
+    assert "4 runs of one build, 2 mutations: 1 with verdicts that differ, 1 of them noticed <-> missed.\n" in text
+    assert f"- owner/a {B}: noticed, noticed, missed, noticed\n" in text
+    assert A not in text
+
+
+def test_a_mutation_a_run_lacks_is_unstable_but_not_noticed_to_missed(tmp_path: Path) -> None:
+    same = {A: "noticed", B: "noticed collect"}
+    text = stability_report(runs(tmp_path, same, {A: "noticed"}, same, {A: "noticed", B: "unknown timeout"}))
+    assert "2 mutations: 1 with verdicts that differ, 0 of them noticed <-> missed.\n" in text
+    assert f"- owner/a {B}: noticed collect, gone, noticed collect, unknown timeout\n" in text
+
+
+def test_the_spread_of_the_time_is_shown_with_every_run(tmp_path: Path) -> None:
+    each = runs(tmp_path, *[{A: "noticed"}] * 4)
+    for run, seconds in zip(each, (10.0, 12.0, 11.0, 10.5), strict=True):
+        record(run / "1", {A: "noticed"}, seconds=seconds)
+    assert "Seconds summed over the records: 10.0, 12.0, 11.0, 10.5; the slowest is 20.0% over the fastest.\n" in (
+        stability_report(each)
+    )
+
+
+@pytest.mark.parametrize("count", [2, 3])
+def test_fewer_than_four_runs_say_nothing_about_stability(tmp_path: Path, count: int) -> None:
+    with pytest.raises(ValueError, match="at least four runs"):
+        stability_report(runs(tmp_path, *[{A: "noticed"}] * count))
+
+
+def test_runs_of_two_builds_or_of_different_records_are_refused(tmp_path: Path) -> None:
+    for field, value in (("binary", "c" * 64), ("records", ["owner/b"])):
+        each = runs(tmp_path / field, *[{A: "noticed"}] * 4)
+        summary = json.loads((each[3] / "run.json").read_text())
+        (each[3] / "run.json").write_text(json.dumps({**summary, field: value}))
+        with pytest.raises(ValueError, match="one build on the same records"):
+            stability_report(each)
+
+
+def test_the_same_run_given_twice_is_refused(tmp_path: Path) -> None:
+    each = runs(tmp_path, *[{A: "noticed"}] * 3)
+    with pytest.raises(ValueError, match="one is given twice, or is a copy"):
+        stability_report([*each, each[0]])
+
+
+def test_a_copy_of_a_run_is_refused(tmp_path: Path) -> None:
+    each = runs(tmp_path, *[{A: "noticed"}] * 3)
+    shutil.copytree(each[0], tmp_path / "accepted")
+    with pytest.raises(ValueError, match="one is given twice, or is a copy"):
+        stability_report([*each, tmp_path / "accepted"])
+
+
+def test_a_record_of_another_build_is_refused(tmp_path: Path) -> None:
+    each = runs(tmp_path, *[{A: "noticed"}] * 4)
+    path = each[2] / "1" / "owner-a.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "binary": "c" * 64}))
+    with pytest.raises(ValueError, match="owner/a: another build in"):
+        stability_report(each)
+
+
+def test_a_run_that_left_no_verdicts_is_refused(tmp_path: Path) -> None:
+    each = runs(tmp_path, *[{A: "noticed"}] * 4)
+    (each[1] / "1" / "owner-a.verdicts").unlink()
+    record(each[1] / "1", None, "no answer", 11.0)
+    with pytest.raises(ValueError, match="owner/a: no verdicts in"):
+        stability_report(each)
+
+
+@pytest.mark.parametrize("kept", [None, f"{A} {'f' * 12}\n"])
+def test_findings_that_do_not_match_the_missed_verdicts_are_an_error(tmp_path: Path, kept: str | None) -> None:
+    base, run = layout(tmp_path, {A: "missed"}, {A: "missed", B: "missed"})
+    path = run / "1" / "owner-a.findings"
+    path.unlink() if kept is None else path.write_text(kept)
+    with pytest.raises(ValueError, match="owner/a: the findings are not the missed verdicts"):
+        compare_report(run, base)
+
+
+def test_the_command_reports_the_stability_of_four_runs(tmp_path: Path) -> None:
+    each = runs(tmp_path, *[{A: "noticed"}] * 4)
+    script = Path(__file__).parents[2] / "corpus" / "report.py"
+    done = subprocess.run([sys.executable, script, *each], capture_output=True, text=True, check=False)
+    assert (done.returncode, done.stderr) == (0, "")
+    assert done.stdout.startswith("4 runs of one build")
+
+
+def test_a_run_that_took_no_time_leaves_no_spread(tmp_path: Path) -> None:
+    each = runs(tmp_path, *[{A: "noticed"}] * 4)
+    record(each[0] / "1", {A: "noticed"}, seconds=0.0)
+    assert stability_report(each).endswith("0 of them noticed <-> missed.\n")
+
+
+def test_a_run_that_lacks_a_record_is_an_error(tmp_path: Path) -> None:
+    each = runs(tmp_path, *[{A: "noticed"}] * 4)
+    (each[2] / "1" / "owner-a.json").unlink()
+    with pytest.raises(FileNotFoundError, match="owner/a: no result in"):
+        stability_report(each)
+
+
+def test_a_run_stopped_at_the_limit_is_refused(tmp_path: Path) -> None:
+    each = runs(tmp_path, *[{A: "noticed"}] * 4)
+    record(each[1] / "1", None, "stopped", None)
+    with pytest.raises(ValueError, match="owner/a: stopped at the limit in"):
+        stability_report(each)

@@ -70,11 +70,11 @@ control repeats, or tests that did not run give no reliable answer.
 
 | Code | Meaning |
 |---|---|
-| `0` | Every checked change was noticed, or nothing needed checking |
+| `0` | No change went unnoticed and at least one was noticed, or nothing needed checking; stderr names each change without a reliable answer |
 | `1` | At least one change was not noticed |
-| `2` | No reliable answer: the tests fail or are missing without any change, every checked change timed out or crashed, a setting is wrong, or the run was interrupted; the reason is on stderr |
+| `2` | No reliable answer: the tests fail or are missing without any change, no checked change got a reliable answer, a setting is wrong, or the run was interrupted; the reason is on stderr |
 
-Ctrl-C, `SIGTERM` or `SIGHUP` kills the running tests with everything they started and exits
+Ctrl-C, `SIGTERM` or `SIGHUP` kills the running tests with the processes in their process group and exits
 `2`; a second one exits `2` at once, without waiting for them.
 
 A finding shows the line before and after the change and up to three of the tests that
@@ -87,7 +87,7 @@ with the mapped tests and of the confirmation and control runs, and the time of 
 
 `--jobs <n>` checks `n` changes at once, each in its own test run (default: 1). The report
 keeps the order it has with one job. The tests that noticed earlier changes run first, and with
-several jobs which earlier changes have finished varies, so only a test that depends on the
+several jobs which earlier changes have finished varies, so a test that depends on the
 order of tests can give a different verdict. Each run is a separate pytest session, so tests
 that share a fixed port, file or external service between sessions can fail each other and make
 a change look noticed; keep the default for them. The time limit stays per run.
@@ -102,7 +102,9 @@ a change look noticed; keep the default for them. The time limit stays per run.
   process, counts as not executed and is never changed.
 - An explicit `PATH` is walked as given, even inside a hidden directory or a virtual environment.
 - A selected test that fails only outside the full run's order makes a change look noticed;
-  tests run in a different order than in the first run.
+  tests run in a different order than in the first run. On the [public corpus](../corpus/README.md)
+  that was 10 of the 2534 changes the tests noticed (0.4%), in two of its fifteen projects; five of
+  them hid a finding.
 - The confirmation leaves out the tests that already passed with the change: a test that would
   fail only after them in one session is not run after them.
 - "Executed" means a test ran a line of the expression, not the expression itself.

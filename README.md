@@ -5,7 +5,7 @@
 <p align="center">
   <strong>Green is not proof.</strong>
   <br>
-  Deterministic detection of weak tests in Python repositories.
+  Finds weak tests in Python repositories.
 </p>
 
 <p align="center">
@@ -14,11 +14,10 @@
   <img src="https://img.shields.io/badge/rust-powered-CCCCCC.svg?logo=rust&labelColor=12130f" alt="Powered by Rust">
 </p>
 
-Finds weak tests in Python code. `tooweak` changes one expression in your code, reruns the tests
-that execute it, and reports the changes your tests did not notice.
+`tooweak` changes one expression in your code, reruns the tests that execute it, and reports the changes your tests did not notice.
 
 > [!NOTE]
-> Early development: nothing is released yet.
+> Early development: not on PyPI yet.
 
 ## Usage
 
@@ -31,7 +30,7 @@ src/shop/config.py:5: TWK004 the tests passed with this change
 checked 3 mutations: 2 noticed by the tests, 1 not noticed, 0 without a reliable answer; 0 not executed by any test; baseline 0.2s, 3 mapped runs 0.5s, 1 confirmation runs 0.2s, total 0.8s
 ```
 
-Exit codes: `0` every checked change was noticed, `1` one was not, `2` no reliable answer.
+Exit codes: `0` no change went unnoticed, `1` at least one did, `2` no reliable answer at all.
 Settings, rules and limits: [docs/cli-contract.md](docs/cli-contract.md).
 `--jobs <n>` checks several changes at once; timings: [docs/performance.md](docs/performance.md).
 

@@ -44,8 +44,8 @@ the `random` set too when it changes the rules, the scope or how the tests run, 
 ## Verdict cases
 
 `tests/fixtures/<case>/` with an `expected` file is a verdict case: a small synthetic pytest
-project with its own test command in `[tool.tooweak]`. The `verdict_cases` test runs
-`tooweak check` on a copy of each and compares the verdicts with `expected`, written by hand
+project, with its own test command in `[tool.tooweak]` when the default does not fit. The
+`verdict_cases` test runs `tooweak check` on a copy of each and compares the verdicts with `expected`, written by hand
 before the first run:
 
 ```text
