@@ -1,4 +1,4 @@
-//! The seven mutation rules `TWK001`–`TWK007`, frozen before the first private run.
+//! The seven mutation rules `TWK001`–`TWK007`.
 //!
 //! A mutation replaces one byte range of a source file. Its span is the node whose lines decide
 //! whether a test executed it. A `# !TWK00N` comment at the end of the line or alone on the line
@@ -285,7 +285,8 @@ fn is_logging(call: &ast::ExprCall) -> bool {
         )
 }
 
-/// `False`, `0` or `{}`: a caller that only tests its truth cannot tell it from `None`.
+/// `False`, `0` or `{}`: a caller that only tests its truth cannot tell it from `None`. Other empty
+/// values stay in the rule: on the public corpus the tests noticed every changed `""` and `()`.
 fn is_false_zero_or_empty_dict(value: &Expr) -> bool {
     match value {
         Expr::BooleanLiteral(literal) => !literal.value,

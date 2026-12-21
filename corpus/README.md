@@ -64,14 +64,22 @@ checked mutation. A record that checked nothing has no time per mutation and sta
 Approved on 18 December 2026 for the work after `0.1.6`; the starting point is the full set of
 `0.1.5` with the fix of #19. Each step is one hypothesis checked before any code, at most six steps,
 stopping after two refuted in a row. The goal for useful findings was restated on 19 December, before
-any change to the rules.
+any change to the rules. The results are two full runs of the code of `0.3.0` on 21 December, when the
+owner closed the work.
 
-| Measure | Start | Goal |
-|---|---|---|
-| Without a reliable answer | 423/3209 | at most 280/3209, aiming at 130/3209; pluggy and timeouts are not counted on |
-| Useful among the labeled findings | 57/100 on the first sample, 31/56 on the second | on each sample at least half of the TWK005 and TWK007 findings that are not useful gone, 18 and 25 at the start, and at most one useful lost |
-| Time | 2734.3 s summed over all fifteen records, empty ones included; 0.85 s per checked mutation (2729.2/3209 in the report, which leaves out records that checked nothing) | none before a profile; the sum over all fifteen grows by at most 5% a step (2871 s) |
-| Stability | not measured | no noticed ↔ missed between two full runs, no more mutations with differing verdicts than at the start |
+| Measure | Start | Goal | Result |
+|---|---|---|---|
+| Without a reliable answer | 423/3209 | at most 280/3209, aiming at 130/3209; pluggy and timeouts are not counted on | met: 112/3185 and 113/3185 |
+| Useful among the labeled findings | 57/100 on the first sample, 31/56 on the second | on each sample at least half of the TWK005 and TWK007 findings that are not useful gone, 18 and 25 at the start, and at most one useful lost | met on the second sample only: the rule change removes 6 of 18 and one useful finding on the first, 17 of 25 and no useful one on the second |
+| Time | 2734.3 s summed over all fifteen records, empty ones included; 0.85 s per checked mutation (2729.2/3209 in the report, which leaves out records that checked nothing) | none before a profile; the sum over all fifteen grows by at most 5% a step (2871 s) | 2765 s and 2924 s with one build: the difference is noise, and the second run is over the limit |
+| Stability | 4 verdicts differ, none of them noticed ↔ missed; measured after the goals were set | no noticed ↔ missed between two full runs, no more mutations with differing verdicts than at the start | not met: 4 verdicts differ, as at the start, and 3 of them are noticed ↔ missed |
+
+The three are typeguard's `_transformer.py:182:9`, `793:22` `TWK003` and `925:9`. Of the tests that
+executed a change, those that noticed an earlier change of the file run first and the rest by their
+time in the first run, which varies; a typeguard test fails in some orders without any change. See
+the limits in [cli-contract.md](../docs/cli-contract.md#limits). Running these tests in pytest's
+order instead raised the summed time of the records by 13% and changed at most five verdicts of
+3210 from noticed to missed.
 
 ## Safety
 
