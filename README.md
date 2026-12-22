@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/golyshevskii/tooweak/main/assets/TWK.gif" width="132" height="48" alt="">
+  <img src="assets/TWK.gif" width="132" height="48" alt="">
 </p>
 
 <p align="center">
@@ -14,11 +14,19 @@
   <img src="https://img.shields.io/badge/rust-powered-CCCCCC.svg?logo=rust&labelColor=12130f" alt="Powered by Rust">
 </p>
 
-`tooweak` changes one expression in your code, reruns the tests that execute it, and reports the changes your tests did not notice.
+Would your tests fail if a function ignored its input and always returned the default? Coverage only
+tells you that the line ran. `tooweak` makes one small change at a time, reruns the tests that execute
+it, and shows each change they missed. This is called mutation testing.
 
-## Usage
+## Quick start
 
-Install it next to pytest, in the environment that runs your tests. Python 3.12 or newer, macOS or Linux.
+You need Python 3.12 or newer with pytest, on macOS or Linux, and tests that pass.
+
+> **The changed code really runs.** A reversed condition can delete files or send real requests. Keep
+> files, databases and services you cannot lose out of reach of your tests.
+
+Add `tooweak` next to pytest with [**uv**](https://docs.astral.sh/uv/), and check what your branch
+changed since `main`:
 
 ```console
 $ uv add --dev tooweak
@@ -27,23 +35,92 @@ src/shop/config.py:5: TWK004 the tests passed with this change
   - return settings.get("currency") or DEFAULT_CURRENCY
   + return DEFAULT_CURRENCY
   executed by: tests/test_config.py::test_default_currency
-checked 3 mutations: 2 noticed by the tests, 1 not noticed, 0 without a reliable answer; 0 not executed by any test; baseline 0.5s, 3 mapped runs (2 in fast mode) 0.1s, 2 confirmation runs 0.9s, total 1.6s
+checked 3 mutations: 2 noticed by the tests, 1 not noticed, 0 without a reliable answer; ...
 ```
 
-**The changed code really runs.** A guard that is negated or removed can delete files or send requests
-your tests never do: use a container or a copy when the code they run can reach something you cannot lose.
+The default is `"EUR"`, and the only test checks that default. It still passes when `currency()` ignores
+the currency the user chose. Add a test for another one:
 
-`uvx tooweak` runs outside your environment; tell it how to start your tests, with
-`pytest = ["uv", "run", "pytest"]` under `[tool.tooweak]` in `pyproject.toml`.
+```python
+def test_chosen_currency() -> None:
+    assert currency({"currency": "USD"}) == "USD"
+```
 
-Exit codes: `0` no change went unnoticed, `1` at least one did, `2` no reliable answer at all.
-Settings, rules and limits: [docs/cli-contract.md](https://github.com/golyshevskii/tooweak/blob/main/docs/cli-contract.md).
-`--jobs <n>` checks several changes at once; timings: [docs/performance.md](https://github.com/golyshevskii/tooweak/blob/main/docs/performance.md).
-
-## Development
+Now the tests notice all three changes:
 
 ```console
-$ make check
+$ uv run tooweak check --diff main
+checked 3 mutations: 3 noticed by the tests, 0 not noticed, 0 without a reliable answer; ...
 ```
 
-The Rust toolchain is pinned in `rust-toolchain.toml`; `make help` lists the individual gates.
+Leave out `--diff` to check the code your tests execute in the whole project, or pass a path:
+
+```console
+$ uv run tooweak check src/shop
+```
+
+Exit codes are the contract: `0` no change went unnoticed, `1` at least one did, `2` the check failed or
+no change got a reliable answer. With `0`, stderr names the changes that got none. See the
+[CLI contract](docs/cli-contract.md#verdicts-and-exit-codes).
+
+## Rules at a glance
+
+| Code | Change |
+| --- | --- |
+| `TWK001` | `<` ↔ `<=`, `>` ↔ `>=` |
+| `TWK002` | `==` ↔ `!=`, `is` ↔ `is not`, `in` ↔ `not in` |
+| `TWK003` | `and` ↔ `or`, `not x` → `x` |
+| `TWK004` | `a or b` → `b` |
+| `TWK005` | `return <value>` → `return None`, except `False`, `0` and `{}` |
+| `TWK006` | `+` ↔ `-`, `*` ↔ `/` |
+| `TWK007` | a call on its own line → `pass`, except logging |
+| `TWK008` | `True` ↔ `False` as an argument, except of logging |
+| `TWK009` | `if x` → `if not x` for a simple condition |
+
+Some changes are not worth a test. Switch a rule off for one line with a marker at its end, or alone on
+the line above:
+
+```python
+def trace(request_id: str | None) -> None:
+    print("request", request_id or "unknown")  # !TWK004
+```
+
+`tooweak` runs `python -m pytest`. When your tests need another command, as under `uvx tooweak check`,
+set it in `pyproject.toml`:
+
+```toml
+[tool.tooweak]
+pytest = ["uv", "run", "pytest"]
+exclude = ["src/generated"]
+```
+
+The details are in the [rules](docs/cli-contract.md#rules) and the [limits](docs/cli-contract.md#limits).
+
+## Validation
+
+Builds are compared, change by change, on a [public corpus](corpus/README.md): one pull request from each
+of fifteen pinned Python projects. On `0.3.0`, the tests there missed 229 changes, and
+[129 of them](corpus/baseline/metrics.md) were judged worth a new or better test. The rest changed nothing
+you could observe, or nothing that matters. Two models judged each change on its own, and the project
+owner settled the disagreements.
+
+## Why tooweak
+
+- **Concrete.** A finding is a line, the change your tests missed, and up to three tests that ran it.
+- **Made for pull requests.** `--diff` checks the lines you changed and the code your new and changed tests run.
+- **Confirmed.** A change is reported only when every test that passed before still passes with it.
+- **Local.** `tooweak` needs no model, network or account, and never edits your source files.
+
+## Documentation
+
+| Document | What is in it |
+| --- | --- |
+| [CLI contract](docs/cli-contract.md) | Scope, settings, rules, verdicts, exit codes, fast mode, limits |
+| [Performance](docs/performance.md) | Where the time goes, `--jobs`, measurements |
+| [Public corpus](corpus/README.md) | The pinned projects, how builds are compared, the results |
+| [Verdicts](docs/verdicts.md) | Comparing two builds of tooweak |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Pull requests, releases and gates; `make help` lists the tasks |
+
+## License
+
+[MIT](LICENSE)

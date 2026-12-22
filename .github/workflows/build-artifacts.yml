@@ -2,11 +2,14 @@ name: Build artifacts
 
 # Builds the sdist and one wheel per platform, installs each and runs `tooweak check` with it. Only a
 # `v*` tag publishes, through the `pypi` environment and PyPI's trusted publishing: no stored token.
-# A pull request builds when it changes what ships or how; the Release PR changes Cargo.toml, so it does.
+# A pull request builds when it changes what ships or how, as the Release PR does.
 on:
   workflow_dispatch:
   pull_request:
     paths:
+      - src/**
+      - tests/fixtures/shop/**
+      - LICENSE
       - Cargo.toml
       - Cargo.lock
       - pyproject.toml
@@ -15,6 +18,7 @@ on:
       - THIRD-PARTY-LICENSES.html
       - about.*
       - scripts/install-smoke.sh
+      - scripts/pypi-readme.sh
       - .github/workflows/build-artifacts.yml
   push:
     tags: ["v*"]
@@ -67,6 +71,9 @@ jobs:
           cargo about generate --frozen --fail --output-file "$RUNNER_TEMP/licenses.html" about.hbs
           diff -u THIRD-PARTY-LICENSES.html "$RUNNER_TEMP/licenses.html"
 
+      - name: Make the README's links absolute for the PyPI page
+        run: scripts/pypi-readme.sh
+
       - name: Build sdist
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
@@ -115,6 +122,9 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           enable-cache: false
+
+      - name: Make the README's links absolute for the PyPI page
+        run: scripts/pypi-readme.sh
 
       - name: Build wheel
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
@@ -171,3 +181,5 @@ jobs:
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1 2026-07-28
         with:
           packages-dir: dist
+          # A rerun after an upload that broke off sends the files PyPI does not have yet.
+          skip-existing: true
