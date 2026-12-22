@@ -1,18 +1,18 @@
 | record | outcome | checked | noticed / missed / unknown / unexecuted | no answer | findings | seconds | same verdicts | useful |
 |---|---|---|---|---|---|---|---|---|
-| agronholm/typeguard | contentful, contentful | 532 | 482 / 49 / 1 / 0 | 1/532 | 49 | 350.7, 376.51 | 529/532 | 36/49 |
-| alpacahq/alpaca-mcp-server | empty, empty | 0 | 0 / 0 / 0 / 0 | 0/0 | 0 | 5.56, 6.3 | 0/0 | 0/0 |
-| hynek/structlog | contentful, contentful | 56 | 54 / 2 / 0 / 0 | 0/56 | 2 | 30.77, 34.14 | 56/56 | 1/2 |
-| jd/tenacity | contentful, contentful | 296 | 258 / 19 / 19 / 1 | 19/296 | 19 | 447.75, 455.6 | 297/297 | 12/19 |
-| Kludex/python-multipart | contentful, contentful | 21 | 18 / 3 / 0 / 0 | 0/21 | 3 | 55.68, 59.12 | 21/21 | 2/3 |
-| Kludex/starlette | contentful, contentful | 170 | 162 / 5 / 3 / 0 | 3/170 | 5 | 354.4, 371.01 | 170/170 | 3/5 |
-| lepture/mistune | contentful, contentful | 896 | 801 / 88 / 7 / 0 | 7/896 | 88 | 505.24, 526.58 | 896/896 | 38/88 |
-| pallets/click | contentful, contentful | 82 | 76 / 6 / 0 / 0 | 0/82 | 6 | 222.77, 233.08 | 82/82 | 5/6 |
-| pypa/wheel | contentful, contentful | 85 | 76 / 9 / 0 / 0 | 0/85 | 9 | 33.42, 34.56 | 85/85 | 4/9 |
-| pytest-dev/iniconfig | contentful, contentful | 56 | 54 / 2 / 0 / 0 | 0/56 | 2 | 13.68, 14.34 | 56/56 | 1/2 |
-| pytest-dev/pluggy | contentful, contentful | 168 | 75 / 12 / 81 / 0 | 81/168 | 12 | 40.99, 45.41 | 168/168 | 11/12 |
-| python-attrs/attrs | contentful, contentful | 461 | 436 / 24 / 1 / 0 | 1/461 | 24 | 442.37, 497.34 | 460/461 | 10/24 |
-| python-humanize/humanize | contentful, contentful | 38 | 32 / 6 / 0 / 0 | 0/38 | 6 | 64.24, 64.55 | 38/38 | 5/6 |
-| tox-dev/platformdirs | contentful, contentful | 315 | 311 / 4 / 0 / 0 | 0/315 | 4 | 188.21, 196.1 | 315/315 | 1/4 |
-| tox-dev/pyproject-api | contentful, contentful | 9 | 9 / 0 / 0 / 0 | 0/9 | 0 | 9.67, 9.48 | 9/9 | 0/0 |
-| all | | 3185 | 2844 / 229 / 112 / 1 | 112/3185 | 229 | | 3182/3186 | 129/229 |
+| agronholm/typeguard | contentful, contentful | 63 | 60 / 3 / 0 / 0 | 0/63 | 3 | 27.49, 27.59 | 63/63 | 1/3 |
+| alpacahq/alpaca-mcp-server | empty, empty | 0 | 0 / 0 / 0 / 0 | 0/0 | 0 | 5.17, 4.92 | 0/0 | 0/0 |
+| hynek/structlog | contentful, contentful | 64 | 61 / 3 / 0 / 0 | 0/64 | 3 | 12.87, 12.9 | 64/64 | 1/3 |
+| jd/tenacity | contentful, contentful | 11 | 11 / 0 / 0 / 1 | 0/11 | 0 | 5.67, 5.63 | 12/12 | 0/0 |
+| Kludex/python-multipart | contentful, contentful | 24 | 19 / 5 / 0 / 0 | 0/24 | 5 | 20.72, 20.81 | 24/24 | 4/5 |
+| Kludex/starlette | contentful, contentful | 183 | 175 / 5 / 3 / 0 | 3/183 | 5 | 299.27, 312.04 | 182/183 | 3/5 |
+| lepture/mistune | contentful, contentful | 219 | 183 / 34 / 2 / 0 | 2/219 | 34 | 73.82, 73.45 | 219/219 | 10/34 |
+| pallets/click | contentful, contentful | 82 | 76 / 6 / 0 / 0 | 0/82 | 6 | 77.39, 77.33 | 82/82 | 5/6 |
+| pypa/wheel | contentful, contentful | 89 | 79 / 10 / 0 / 0 | 0/89 | 10 | 11.5, 11.68 | 89/89 | 4/10 |
+| pytest-dev/iniconfig | contentful, contentful | 39 | 37 / 2 / 0 / 0 | 0/39 | 2 | 2.08, 1.99 | 39/39 | 0/2 |
+| pytest-dev/pluggy | contentful, contentful | 147 | 55 / 8 / 84 / 0 | 84/147 | 8 | 31.64, 31.8 | 147/147 | 6/8 |
+| python-attrs/attrs | contentful, contentful | 26 | 24 / 2 / 0 / 0 | 0/26 | 2 | 33.38, 33.91 | 26/26 | 2/2 |
+| python-humanize/humanize | contentful, contentful | 41 | 35 / 6 / 0 / 0 | 0/41 | 6 | 45.86, 48.03 | 41/41 | 5/6 |
+| tox-dev/platformdirs | contentful, contentful | 364 | 347 / 17 / 0 / 0 | 0/364 | 17 | 211.21, 212.41 | 364/364 | 12/17 |
+| tox-dev/pyproject-api | contentful, contentful | 13 | 12 / 1 / 0 / 0 | 0/13 | 1 | 12.52, 12.33 | 13/13 | 1/1 |
+| all | | 1365 | 1174 / 102 / 89 / 1 | 89/1365 | 102 | | 1365/1366 | 54/102 |

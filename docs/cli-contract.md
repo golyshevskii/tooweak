@@ -98,8 +98,9 @@ the limit above. Hooks such as `pytest_sessionfinish` do not run in it.
   same order. Tests that share a port, a file or a service, or depend on their order, can then make
   a change look noticed.
 - A test that fails only in another order makes a change look noticed: 10 of 2534 on the
-  [public corpus](../corpus/README.md) (0.4%). In fast mode, so does one that keeps the old code
-  object of a function. Without fast mode, a failure only after the tests of the change is missed.
+  [public corpus](../corpus/README.md) (0.4%), measured for `0.3.0`. In fast mode, so does one that
+  keeps the old code object of a function. Without fast mode, a failure only after the tests of the
+  change is missed.
 - In code pytest itself runs on, such as `pluggy`, a change can hide the failures it causes.
 - Code that runs only at import time or in a child process counts as not executed: never changed.
 - A child process started with `-I`, `-E`, `-S` or its own environment runs the original code, and so
