@@ -1,0 +1,8 @@
+# Every copy of the old code must change: frozen functions, closures, modules loaded again or only
+# by a test, child interpreters, a file reached through a link. nested.py is not checked at 5.
+src/reloaded.py:5 TWK001 noticed
+src/lazy.py:5 TWK001 noticed
+src/child.py:5 TWK001 noticed
+src/closures.py:3 TWK001 noticed
+src/nested.py:5 TWK001 missed
+src/nested.py:5 TWK005 noticed

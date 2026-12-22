@@ -1,4 +1,4 @@
-//! The eight mutation rules `TWK001`–`TWK008`.
+//! The nine mutation rules `TWK001`–`TWK009`.
 //!
 //! A mutation replaces one byte range of a source file. Its span is the node whose lines decide
 //! whether a test executed it. A `# !TWK00N` comment at the end of the line or alone on the line
@@ -24,6 +24,7 @@ pub(crate) enum Rule {
     Arithmetic,
     Call,
     Flag,
+    Condition,
 }
 
 impl fmt::Display for Rule {
@@ -129,7 +130,7 @@ fn suppressed(source: &str, tokens: &Tokens, index: &LineIndex) -> HashMap<u32, 
 }
 
 impl Rule {
-    const ALL: [Rule; 8] = [
+    const ALL: [Rule; 9] = [
         Rule::Boundary,
         Rule::Equality,
         Rule::Logic,
@@ -138,6 +139,7 @@ impl Rule {
         Rule::Arithmetic,
         Rule::Call,
         Rule::Flag,
+        Rule::Condition,
     ];
 
     fn from_code(code: &str) -> Option<Rule> {
@@ -257,6 +259,22 @@ impl Finder<'_> {
         }
     }
 
+    fn condition(&mut self, test: &Expr) {
+        let plain = matches!(
+            test,
+            Expr::Name(_) | Expr::Attribute(_) | Expr::Call(_) | Expr::Subscript(_)
+        );
+        let for_type_checkers = match test {
+            Expr::Name(name) => name.id.as_str() == "TYPE_CHECKING",
+            Expr::Attribute(attribute) => attribute.attr.as_str() == "TYPE_CHECKING",
+            _ => false,
+        };
+        if plain && !for_type_checkers {
+            let negated = format!("not {}", &self.source[test.range()]);
+            self.push(Rule::Condition, test.range(), &negated, test.range());
+        }
+    }
+
     fn flags(&mut self, call: &ast::ExprCall) {
         for argument in call.arguments.iter_source_order() {
             if let Expr::BooleanLiteral(flag) = argument.value() {
@@ -326,6 +344,14 @@ impl<'a> Visitor<'a> for Finder<'_> {
                     self.push(Rule::Call, *range, "pass", *range);
                 }
             }
+            Stmt::If(node) => {
+                self.condition(&node.test);
+                for clause in &node.elif_else_clauses {
+                    if let Some(test) = &clause.test {
+                        self.condition(test);
+                    }
+                }
+            }
             _ => {}
         }
         walk_stmt(self, stmt);
@@ -371,6 +397,7 @@ mod tests {
         assert_eq!(Rule::Boundary.to_string(), "TWK001");
         assert_eq!(Rule::Call.to_string(), "TWK007");
         assert_eq!(Rule::Flag.to_string(), "TWK008");
+        assert_eq!(Rule::Condition.to_string(), "TWK009");
     }
 
     #[test]
@@ -627,6 +654,37 @@ mod tests {
     #[test]
     fn a_comment_switches_the_flag_rule_off() {
         assert!(mutants("x = f(True)  # !TWK008\n").is_empty());
+    }
+
+    #[test]
+    fn a_plain_condition_is_negated() {
+        let source = "if ok: ...\nelif a.b: ...\nelif f(1): ...\nelif d[0]: ...\nelif NO_TYPE_CHECKING: ...\n";
+        let negated = ["ok", "a.b", "f(1)", "d[0]", "NO_TYPE_CHECKING"].map(|condition| {
+            let text = source.replace(condition, &format!("not {condition}"));
+            format!("TWK009 {}", text.trim_end())
+        });
+        assert_eq!(mutants(source), negated);
+    }
+
+    #[test]
+    fn a_condition_another_rule_changes_and_one_for_type_checkers_stay() {
+        for source in [
+            "if a > b: ...\n",
+            "if a is None: ...\n",
+            "if a and b: ...\n",
+            "if not a: ...\n",
+            "if TYPE_CHECKING: ...\n",
+            "if typing.TYPE_CHECKING: ...\n",
+            "if (TYPE_CHECKING): ...\n",
+            "while a: ...\n",
+            "x = 1 if a else 2\n",
+        ] {
+            let negated: Vec<String> = mutants(source)
+                .into_iter()
+                .filter(|mutant| mutant.starts_with("TWK009"))
+                .collect();
+            assert!(negated.is_empty(), "{negated:?}");
+        }
     }
 
     #[test]

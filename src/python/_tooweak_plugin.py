@@ -9,6 +9,9 @@ each test executed, where each test function lies, and how long each test took. 
 Under xdist the controller records outcomes and the workers record lines, so nothing is counted
 twice; a crashed worker's test still gets its outcome. A pytest started inside a test is left
 alone.
+
+With `TOOWEAK_SERVE`, the process that collected the tests runs none of them itself: forks do, one
+per request of tooweak. When a fork would be unsafe, the process runs them all, as without it.
 """
 
 from __future__ import annotations
@@ -21,11 +24,16 @@ import sys
 import types
 from typing import TYPE_CHECKING
 
+import _tooweak_fork
 import pytest
 from _pytest.config import ConftestImportFailure
 
+if _tooweak_fork.server is not None:
+    _tooweak_fork.server.note_files()
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from pathlib import Path
 
 _CLAIMED = "TOOWEAK_CLAIMED"
 
@@ -70,6 +78,11 @@ class Probe:
         self.runs_tests = True
         self.finished = False
         self.tool: int | None = None
+        self.server = None if worker else _tooweak_fork.server
+        self.refused: str | None = None
+        self.swapped = False
+        self.shared: Path | None = None
+        self.forked = False
 
     def pytest_sessionstart(self, session: pytest.Session) -> None:
         self.runs_tests = not session.config.pluginmanager.has_plugin("dsession")
@@ -79,8 +92,52 @@ class Probe:
             for entry in session.config.getini("testpaths")
             for path in glob.glob(str(root / entry), recursive=True) or [str(root / entry)]
         ]
-        if self.files is not None and self.runs_tests:
+        if self.files is not None and self.runs_tests and self.server is None:
             self._monitor()
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtestloop(self, session: pytest.Session) -> bool | None:
+        """Serve forks; `None`, in a fork or when none is safe, has pytest run the tests here."""
+        server = self.server
+        if server is None or session.testsfailed or session.config.option.collectonly:
+            return None
+        self.refused = server.refusal(session)
+        server.stop_watching()
+        if self.refused is not None:
+            if self.runs_tests:
+                self._monitor()
+            return None
+        self.shared = _tooweak_fork.base_temporary(session)
+        for request in server.requests():
+            self._begin(session, request)
+            return None
+        return True
+
+    def _begin(self, session: pytest.Session, request: _tooweak_fork.Request) -> None:
+        """Prepare this fork to run the tests of `request`."""
+        self.forked = True
+        self.out = request["out"]
+        if request["map"]:
+            self._monitor()
+            return
+        self.files = None
+        self.tests = {}
+        if self.server is not None and request["target"] is not None:
+            try:
+                self.swapped = self.server.mutate(
+                    request["target"], request["patch"], request["marks"], request["span"]
+                )
+            except _tooweak_fork.Refused as reason:
+                self.refused = str(reason)
+                _write(self.out, self._record())
+                os._exit(0)
+            session.config.option.maxfail = 1
+        select = request["select"]
+        if select is not None:
+            order = {test: index for index, test in enumerate(select)}
+            session.items[:] = [item for item in session.items if item.nodeid in order]
+            if request["ordered"]:
+                session.items.sort(key=lambda item: order[item.nodeid])
 
     def _monitor(self) -> None:
         """
@@ -152,22 +209,26 @@ class Probe:
         elif report.skipped:
             self.outcomes[report.nodeid] = "skipped"
 
-    @pytest.hookimpl(hookwrapper=True)
-    def pytest_sessionfinish(self) -> object:
-        """Stop monitoring; count the session as finished only if no finishing hook raised."""
+    @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+    def pytest_sessionfinish(self, session: pytest.Session) -> object:
+        """Stop monitoring; count the session as finished only if no finishing hook raised. A fork ends here."""
         self.current = None
         if self.tool is not None:
             sys.monitoring.set_events(self.tool, 0)
             sys.monitoring.free_tool_id(self.tool)
             self.tool = None
+        if self.forked:
+            _tooweak_fork.leave(session, lambda: _write(self.out, self._record()), self.shared)
         outcome = yield
         self.finished = outcome.excinfo is None
 
     @pytest.hookimpl(trylast=True)
     def pytest_unconfigure(self) -> None:
-        if not self.finished:
-            return
-        record = {
+        if self.finished:
+            _write(self.out, self._record())
+
+    def _record(self) -> dict[str, object]:
+        return {
             "outcomes": self.outcomes,
             "durations": self.durations,
             "errors": self.errors,
@@ -176,9 +237,9 @@ class Probe:
             },
             "tests": self.tests,
             "testpaths": self.testpaths,
-            "compiled": _compiled(),
+            "compiled": self.swapped or _compiled(),
+            "refused": self.refused,
         }
-        _write(self.out, record)
 
 
 def _compiled() -> bool:
@@ -192,9 +253,15 @@ def _write(out: str, record: Mapping[str, object]) -> None:
         json.dump(record, file)
 
 
-@pytest.hookimpl(wrapper=True)
+@pytest.hookimpl(wrapper=True, trylast=True)
 def pytest_load_initial_conftests(early_config: pytest.Config) -> object:
-    """Record a `conftest.py` that fails to import as a collection error: pytest exits before its session."""
+    """
+    Record a `conftest.py` that fails to import as a collection error: pytest exits before its session.
+
+    `trylast` has pytest open the files it captures output in first.
+    """
+    if _tooweak_fork.server is not None:
+        _tooweak_fork.server.allow_files()
     try:
         return (yield)
     except ConftestImportFailure as failure:
@@ -219,6 +286,7 @@ def pytest_configure(config: pytest.Config) -> None:
         if os.environ.get(_CLAIMED):
             return
         os.environ[_CLAIMED] = "1"
+        os.environ.pop("TOOWEAK_SERVE", None)
     if os.environ.get("TOOWEAK_TARGET"):
         config.option.maxfail = 1
     config.pluginmanager.register(Probe(worker), "tooweak-probe")

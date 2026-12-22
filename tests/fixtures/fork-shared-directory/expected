@@ -1,0 +1,6 @@
+# A plugin removes its directory when pytest ends: a fork that ends the session removes it for the
+# next fork.
+src/limits.py:2 TWK001 missed
+src/limits.py:2 TWK005 noticed
+src/limits.py:6 TWK001 missed
+src/limits.py:6 TWK005 noticed

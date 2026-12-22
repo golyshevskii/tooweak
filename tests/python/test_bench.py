@@ -50,13 +50,14 @@ def test_a_build_that_writes_no_verdicts_file_fails_instead_of_reusing_an_old_on
     assert not stale.exists()
 
 
+@pytest.mark.parametrize("runs", ["2 mapped runs", "2 mapped runs (1 in fast mode)"])
 @pytest.mark.parametrize(
     "noticed", ["2 noticed by the tests", "2 noticed by the tests (1 of them by a collection error)"]
 )
-def test_the_summary_is_read_with_or_without_mutations_noticed_by_a_collection_error(noticed: str) -> None:
+def test_the_summary_is_read_with_or_without_its_parts_in_parentheses(noticed: str, runs: str) -> None:
     line = (
         f"checked 2 mutations: {noticed}, 0 not noticed, 0 without a reliable answer; 0 not executed by any "
-        "test; baseline 0.2s, 2 mapped runs 0.3s, 1 confirmation runs 0.1s, total 0.6s"
+        f"test; baseline 0.2s, {runs} 0.3s, 1 confirmation runs 0.1s, total 0.6s"
     )
     match = SUMMARY.search(line)
     assert match is not None

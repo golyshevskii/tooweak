@@ -1,7 +1,8 @@
 //! `[tool.tooweak]` in the `pyproject.toml` of the directory tooweak runs in.
 //!
-//! Two keys: `pytest`, the test command as a list of arguments, and `exclude`, paths that are
-//! never mutated. No file or no table means the defaults; any other key is an error that names it.
+//! `pytest` is the test command as a list of arguments, `exclude` lists paths that are never
+//! mutated, and `fast-mode = false` gives every mutation a new pytest process. No file or no table means
+//! the defaults; any other key is an error that names it.
 
 use std::path::{Path, PathBuf};
 
@@ -9,6 +10,7 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Config {
     pub(crate) pytest: Vec<String>,
     pub(crate) exclude: Vec<PathBuf>,
+    pub(crate) fast_mode: bool,
 }
 
 impl Default for Config {
@@ -16,6 +18,7 @@ impl Default for Config {
         Config {
             pytest: ["python", "-m", "pytest"].map(String::from).to_vec(),
             exclude: Vec::new(),
+            fast_mode: true,
         }
     }
 }
@@ -45,6 +48,10 @@ fn parse(text: &str) -> Result<Config, String> {
     let table = table.as_table().ok_or("`tool.tooweak` must be a table")?;
     let mut config = Config::default();
     for (key, value) in table {
+        if key == "fast-mode" {
+            config.fast_mode = value.as_bool().ok_or("`fast-mode` must be true or false")?;
+            continue;
+        }
         if key != "pytest" && key != "exclude" {
             return Err(format!("unknown key `{key}` in `[tool.tooweak]`"));
         }
@@ -88,7 +95,19 @@ mod tests {
             Ok(Config {
                 pytest: vec!["uv".into(), "run".into(), "pytest".into(), "tests".into()],
                 exclude: vec![PathBuf::from("src/gen")],
+                fast_mode: true,
             })
+        );
+    }
+
+    #[test]
+    fn fast_mode_is_on_unless_turned_off() {
+        assert!(Config::default().fast_mode);
+        let config = parse("[tool.tooweak]\nfast-mode = false\n");
+        assert!(config.is_ok_and(|config| !config.fast_mode));
+        assert_eq!(
+            parse("[tool.tooweak]\nfast-mode = \"yes\"\n"),
+            Err("`fast-mode` must be true or false".into())
         );
     }
 

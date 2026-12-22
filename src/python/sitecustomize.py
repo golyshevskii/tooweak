@@ -3,7 +3,8 @@ Serves tooweak's mutated copy of one file to every interpreter that inherits the
 
 `TOOWEAK_TARGET` names the real file, `TOOWEAK_PATCH` the mutated text, and `TOOWEAK_MARKS` the
 directory where each process that compiled the mutated text leaves a file named by its PID. The
-target's bytecode cache is neither read nor written. Where pytest rewrites the target's asserts, as
+target's bytecode cache is neither read nor written. With `TOOWEAK_SERVE` instead, a fork installs
+the copy later, on its own. Where pytest rewrites the target's asserts, as
 for a plugin, it rewrites the mutated text, in memory. A `sitecustomize` later on `sys.path` still
 runs after this one and takes its place in `sys.modules`.
 """
@@ -115,4 +116,8 @@ def _chain() -> None:
 
 if os.environ.get("TOOWEAK_TARGET"):
     _install(os.environ["TOOWEAK_TARGET"], os.environ["TOOWEAK_PATCH"], os.environ["TOOWEAK_MARKS"])
+elif os.environ.get("TOOWEAK_SERVE"):
+    import _tooweak_fork
+
+    _tooweak_fork.server = _tooweak_fork.Server(_install)
 _chain()

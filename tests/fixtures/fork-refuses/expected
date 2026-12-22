@@ -1,0 +1,11 @@
+# The old code of these places is a constant already, waits in a generator, was edited in memory or
+# is kept by a test: a fork cannot change it all. Only plain.py is answered by forks.
+src/imported.py:2 TWK006 noticed
+src/suspended.py:3 TWK006 missed
+src/suspended.py:8 TWK006 missed
+src/patched.py:2 TWK001 missed
+src/patched.py:2 TWK005 noticed
+src/kept.py:2 TWK001 noticed
+src/kept.py:2 TWK005 missed
+src/plain.py:2 TWK001 noticed
+src/plain.py:2 TWK005 noticed

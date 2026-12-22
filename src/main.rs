@@ -4,6 +4,7 @@ mod check;
 mod cli;
 mod config;
 mod diff;
+mod fork;
 mod mutate;
 mod run;
 

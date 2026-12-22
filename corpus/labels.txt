@@ -257,3 +257,14 @@ tox-dev/platformdirs src/platformdirs/unix.py:195:61 TWK008 d56897d91d0f noise
 tox-dev/platformdirs src/platformdirs/unix.py:299:68 TWK008 35391fc817a8 useful
 tox-dev/platformdirs src/platformdirs/unix.py:420:80 TWK008 f5c3753ca03b useful
 tox-dev/pyproject-api src/pyproject_api/_util.py:25:28 TWK008 48e3eef210b8 useful
+agronholm/typeguard src/typeguard/_transformer.py:263:14 TWK009 e78bcf49dd42 useful
+agronholm/typeguard src/typeguard/_transformer.py:557:12 TWK009 b197d2c85c9f useful
+agronholm/typeguard src/typeguard/_transformer.py:817:20 TWK009 a6daf68dfb5e useful
+agronholm/typeguard src/typeguard/_transformer.py:862:24 TWK009 bed07aefbfaa equivalent
+jd/tenacity tenacity/__init__.py:782:12 TWK009 e98c3c6ba3e2 useful
+jd/tenacity tenacity/_utils.py:99:12 TWK009 068e7d1def3c useful
+lepture/mistune src/mistune/inline_parser.py:315:14 TWK009 c0d5b11a9523 useful
+lepture/mistune src/mistune/renderers/_list.py:19:12 TWK009 50ad3c86069c useful
+agronholm/typeguard src/typeguard/_transformer.py:133:14 TWK008 322894d43344 equivalent
+agronholm/typeguard src/typeguard/_transformer.py:793:22 TWK003 1d21311cd1af useful
+agronholm/typeguard src/typeguard/_transformer.py:925:9 TWK007 b22c0ffd1a19 useful

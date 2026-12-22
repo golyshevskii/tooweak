@@ -31,6 +31,7 @@ Changes to `conftest.py` are not tracked. Without any Python change, no test run
 [tool.tooweak]
 pytest = ["uv", "run", "pytest", "tests", "-n", "4"]  # default: ["python", "-m", "pytest"]
 exclude = ["src/generated"]
+fast-mode = false  # default: true; false starts a new pytest process for every change
 ```
 
 The command may carry paths and options: `tooweak` selects tests by node id after collection.
@@ -48,6 +49,7 @@ Any other key is an error.
 | `TWK006` | `+` ↔ `-`, `*` ↔ `/` |
 | `TWK007` | a call statement → `pass`, except logging calls |
 | `TWK008` | `True` ↔ `False` as an argument, except of a logging call |
+| `TWK009` | `if x` → `if not x`, where `x` is a name, an attribute, a call or an item, except `TYPE_CHECKING` |
 
 A logging call is `debug`, `info`, `warning`, `error`, `exception`, `critical` or `log` on a name
 or attribute called `logging`, `log` or `logger` (any case, optional leading underscore), or on a
@@ -76,14 +78,36 @@ control repeats, or tests that did not run give no reliable answer.
 | `2` | No reliable answer: the tests fail or are missing without any change, no checked change got a reliable answer, a setting is wrong, or the run was interrupted; the reason is on stderr |
 
 Ctrl-C, `SIGTERM` or `SIGHUP` kills the running tests with the processes in their process group and exits
-`2`; a second one exits `2` at once, without waiting for them.
+`2`; a second one exits `2` at once, without waiting for them. Findings already on stdout stay valid;
+in [fast mode](#fast-mode) the first one is printed only after a fork has tried every change.
 
 A finding is one line of code: the rules, the line before, the line after each change the tests did
 not notice, and up to three of the tests that executed it, with the number of the others. The last
 line of stdout counts checked changes by verdict, the noticed ones only by a collection error in
 parentheses when there are any, and changes no test executed, with the time of the first run, the
-number and summed time of the runs with the mapped tests and of the confirmation and control runs,
-and the time of the whole check.
+number and summed time of the runs with the mapped tests, those fast mode alone answered in
+parentheses, and of the confirmation and control runs, and the time of the whole check.
+
+## Fast mode
+
+Unless `fast-mode = false`, one pytest process imports the project and collects the tests once. Each
+change then gets a fork, a copy of that process, which replaces the code of the changed function
+and runs the tests that executed it. Your verdicts must not depend on that, so forks never have the last word:
+
+- A change no test noticed in a fork is checked by a new process with every test, in pytest's
+  order. When that run gives no clear answer, the change is checked as without fast mode.
+- A new process repeats the first noticed change of each file, and at the end one more fork, with
+  nothing changed, runs the tests that noticed something. When either disagrees, no answer of the
+  forks counts and every change gets a new process.
+- A line that ran before the first test, code edited in memory and code that waits in a generator
+  always get a new process.
+- Fast mode is off for the whole check, and stderr says why, under `pytest-xdist`, when a thread
+  runs or a file or a socket is open after the collection, and when the tests pass only
+  without it or print nothing for five minutes in the first run. It is not used with `--jobs` above 1.
+
+A fork is killed after 5 s plus five times what its tests took in the first run, or at the limit of
+a new process when that is less. It tears its fixtures down but does not end the pytest session:
+hooks such as `pytest_sessionfinish` run once, in the process the forks came from.
 
 ## Parallel checks
 
@@ -109,4 +133,8 @@ a change look noticed; keep the default for them. The time limit stays per run.
   them hid a finding.
 - The confirmation leaves out the tests that already passed with the change: a test that would
   fail only after them in one session is not run after them.
+- In fast mode, a change noticed only because the tests run in a fork is caught by the
+  repeats described there, not by a repeat of every change: a test that keeps the code object of a
+  changed function apart from the function can make one look noticed.
+- In code pytest itself runs on, such as `pluggy`, a change can hide the failures it causes.
 - "Executed" means a test ran a line of the expression, not the expression itself.

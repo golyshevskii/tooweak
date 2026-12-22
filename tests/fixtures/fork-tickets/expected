@@ -1,0 +1,6 @@
+# Each run takes one of the three files made while collecting. The third mutation is noticed for a
+# reason, the fourth only because no file is left: the last run in a fork finds it out.
+src/limits.py:2 TWK005 noticed
+src/limits.py:2 TWK001 missed
+src/limits.py:6 TWK005 noticed
+src/limits.py:6 TWK001 missed

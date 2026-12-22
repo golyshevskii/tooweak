@@ -23,6 +23,7 @@ use serde::Deserialize;
 
 const SITECUSTOMIZE: &str = include_str!("python/sitecustomize.py");
 const PLUGIN: &str = include_str!("python/_tooweak_plugin.py");
+const FORK: &str = include_str!("python/_tooweak_fork.py");
 const PLUGIN_MODULE: &str = "_tooweak_plugin";
 
 /// The temporary directory of one tooweak invocation.
@@ -31,7 +32,7 @@ pub(crate) struct Workspace {
 }
 
 impl Workspace {
-    /// Creates the directory and writes both Python files into it.
+    /// Creates the directory and writes the Python files into it.
     ///
     /// # Errors
     ///
@@ -49,7 +50,21 @@ impl Workspace {
         };
         fs::write(workspace.dir.join("sitecustomize.py"), SITECUSTOMIZE)?;
         fs::write(workspace.dir.join(format!("{PLUGIN_MODULE}.py")), PLUGIN)?;
+        fs::write(workspace.dir.join("_tooweak_fork.py"), FORK)?;
         Ok(workspace)
+    }
+
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
+    /// The empty directories of the next run of `kind`, so that runs of two kinds may overlap.
+    pub(crate) fn dirs(&self, kind: &str) -> io::Result<Dirs> {
+        Ok(Dirs {
+            out: self.fresh(&format!("{kind}-out"))?,
+            marks: self.fresh(&format!("{kind}-marks"))?,
+            log: self.path(&format!("{kind}-output.log")),
+        })
     }
 
     fn fresh(&self, name: &str) -> io::Result<PathBuf> {
@@ -63,6 +78,25 @@ impl Workspace {
 impl Drop for Workspace {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Where one run leaves its records, its marks and its output.
+pub(crate) struct Dirs {
+    pub(crate) out: PathBuf,
+    pub(crate) marks: PathBuf,
+    pub(crate) log: PathBuf,
+}
+
+impl Dirs {
+    /// The run that left them.
+    pub(crate) fn ran(&self, ended: Ended, elapsed: Duration) -> io::Result<Ran> {
+        let mut ran = collect(&self.out)?;
+        ran.ended = Some(ended);
+        ran.elapsed = elapsed;
+        ran.compiled |= fs::read_dir(&self.marks)?.next().is_some();
+        ran.output = tail(&self.log, 30)?;
+        Ok(ran)
     }
 }
 
@@ -121,6 +155,8 @@ struct Record {
     /// Whether this process compiled the mutated text.
     #[serde(default)]
     compiled: bool,
+    #[serde(default)]
+    refused: Option<String>,
 }
 
 /// Every record of one run, merged.
@@ -144,6 +180,8 @@ pub(crate) struct Ran {
     pub(crate) elapsed: Duration,
     /// The last lines of the command's combined output.
     pub(crate) output: String,
+    /// Why no fork may check the mutation or, in the baseline, the project.
+    pub(crate) refused: Option<String>,
     /// Why the first record that did not parse was rejected.
     pub(crate) unreadable: Option<String>,
 }
@@ -167,10 +205,17 @@ impl Runner<'_> {
         if self.interrupted.load(Ordering::Relaxed) {
             return Err(Stop::Interrupted);
         }
+        let (mut command, dirs) = self.command(mode, "run")?;
+        let started = Instant::now();
+        let ended = self.wait(&mut command, timeout)?;
+        dirs.ran(ended, started.elapsed())
+            .map_err(|error| Stop::Failed(error.to_string()))
+    }
+
+    /// The command of one run in `mode`, with its environment, and the directories it uses.
+    pub(crate) fn command(&self, mode: &Mode<'_>, kind: &str) -> Result<(Command, Dirs), Stop> {
         let failed = |error: io::Error| Stop::Failed(error.to_string());
-        let out = self.workspace.fresh("out").map_err(failed)?;
-        let marks = self.workspace.fresh("marks").map_err(failed)?;
-        let log = self.workspace.dir.join("output.log");
+        let dirs = self.workspace.dirs(kind).map_err(failed)?;
         let mut command = Command::new(&self.command[0]);
         command
             .args(&self.command[1..])
@@ -192,7 +237,7 @@ impl Runner<'_> {
                 prepend(Path::new(PLUGIN_MODULE), "PYTEST_PLUGINS", ","),
             )
             .env("PYTEST_ADDOPTS", self.addopts())
-            .env("TOOWEAK_OUT", &out);
+            .env("TOOWEAK_OUT", &dirs.out);
         match mode {
             Mode::Map { files } => {
                 let list = self.workspace.dir.join("files");
@@ -214,7 +259,7 @@ impl Runner<'_> {
                 command
                     .env("TOOWEAK_TARGET", target)
                     .env("TOOWEAK_PATCH", patch)
-                    .env("TOOWEAK_MARKS", &marks);
+                    .env("TOOWEAK_MARKS", &dirs.marks);
                 if let Some(select) = select {
                     let list = self.workspace.dir.join("select");
                     fs::write(&list, lines(select.iter().map(String::as_str))).map_err(failed)?;
@@ -225,18 +270,11 @@ impl Runner<'_> {
                 }
             }
         }
-        let file = fs::File::create(&log).map_err(failed)?;
+        let file = fs::File::create(&dirs.log).map_err(failed)?;
         command
             .stdout(file.try_clone().map_err(failed)?)
             .stderr(file);
-        let started = Instant::now();
-        let ended = self.wait(&mut command, timeout)?;
-        let mut ran = collect(&out).map_err(failed)?;
-        ran.ended = Some(ended);
-        ran.elapsed = started.elapsed();
-        ran.compiled = fs::read_dir(&marks).map_err(failed)?.next().is_some();
-        ran.output = tail(&log, 30).map_err(failed)?;
-        Ok(ran)
+        Ok((command, dirs))
     }
 
     fn addopts(&self) -> OsString {
@@ -247,7 +285,11 @@ impl Runner<'_> {
         addopts
     }
 
-    fn wait(&self, command: &mut Command, timeout: Option<Duration>) -> Result<Ended, Stop> {
+    /// Starts `command`: the id of its process group and, once it ends, its exit code.
+    pub(crate) fn spawn(
+        &self,
+        command: &mut Command,
+    ) -> Result<(u32, mpsc::Receiver<Option<i32>>), Stop> {
         let mut child = command.spawn().map_err(|error| {
             Stop::Failed(format!("cannot run `{}`: {error}", self.command.join(" ")))
         })?;
@@ -256,6 +298,11 @@ impl Runner<'_> {
         thread::spawn(move || {
             let _ = sender.send(child.wait().ok().and_then(|status| status.code()));
         });
+        Ok((group, receiver))
+    }
+
+    fn wait(&self, command: &mut Command, timeout: Option<Duration>) -> Result<Ended, Stop> {
+        let (group, receiver) = self.spawn(command)?;
         let started = Instant::now();
         loop {
             match receiver.recv_timeout(Duration::from_millis(50)) {
@@ -283,7 +330,7 @@ impl Runner<'_> {
 
 /// `SIGKILL` to every process in the group led by `group`, through the shell's built-in `kill`:
 /// a slim image may have no `kill` executable, and `PATH` may not reach one.
-fn kill_group(group: u32) {
+pub(crate) fn kill_group(group: u32) {
     let _ = Command::new("/bin/sh")
         .args(["-c", "kill -KILL \"-$1\"", "sh", &group.to_string()])
         .stderr(Stdio::null())
@@ -333,6 +380,8 @@ fn collect(out: &Path) -> io::Result<Ran> {
         };
         ran.recorded = true;
         ran.outcomes.extend(record.outcomes);
+        ran.compiled |= record.compiled;
+        ran.refused = ran.refused.or(record.refused);
         ran.durations.extend(record.durations);
         ran.errors_compiled |= record.compiled && !record.errors.is_empty();
         ran.errors.extend(record.errors);
@@ -379,6 +428,29 @@ mod tests {
             text: "",
             select: None,
             ordered: false,
+        }
+    }
+
+    #[test]
+    fn a_mark_or_a_record_says_that_the_mutated_file_was_compiled() {
+        let record = r#"{"outcomes":{},"durations":{},"errors":[],"lines":{},"tests":{},"testpaths":[],"compiled":true}"#;
+        for (script, compiled) in [
+            ("touch \"$TOOWEAK_MARKS/1\"".to_owned(), true),
+            (format!("echo '{record}' > \"$TOOWEAK_OUT/1.json\""), true),
+            ("true".to_owned(), false),
+        ] {
+            let workspace = Workspace::new().expect("a workspace");
+            let dir = tempfile::tempdir().expect("a temp dir");
+            let command = sh(&script);
+            let runner = Runner {
+                command: &command,
+                dir: dir.path(),
+                workspace: &workspace,
+                interrupted: Arc::new(AtomicBool::new(false)),
+            };
+            let ran = runner.run(&mutant(), None).expect("the run ends");
+            assert_eq!(ran.unreadable, None, "{script}");
+            assert_eq!(ran.compiled, compiled, "{script}");
         }
     }
 

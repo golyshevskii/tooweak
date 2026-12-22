@@ -1,0 +1,6 @@
+# The file opened while collecting has one position: a fork that reads it leaves the next one the
+# second line, and every later mutation looks noticed.
+src/limits.py:2 TWK001 noticed
+src/limits.py:2 TWK005 noticed
+src/limits.py:6 TWK001 missed
+src/limits.py:6 TWK005 noticed

@@ -1,0 +1,3 @@
+# The first fork takes the only byte out of the socket opened by conftest.py: the next one hangs.
+src/limits.py:2 TWK001 missed
+src/limits.py:6 TWK001 missed

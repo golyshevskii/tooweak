@@ -1,0 +1,9 @@
+[project]
+name = "fork-thread"
+version = "0"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+filterwarnings = ["error"]

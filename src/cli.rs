@@ -20,8 +20,9 @@ Options:
   -V, --version     Print the version
 
 Settings: [tool.tooweak] in ./pyproject.toml
-  pytest   the test command as a list (default: [\"python\", \"-m\", \"pytest\"])
-  exclude  paths that are never changed
+  pytest     the test command as a list (default: [\"python\", \"-m\", \"pytest\"])
+  exclude    paths that are never changed
+  fast-mode  start pytest once and check each change in a copy of it (default: true)
 
 A line ending in `# !TWK00N`, or below a comment line holding it, is not changed by rule TWK00N.
 

@@ -45,5 +45,7 @@ expression: "rendered.join(\"\\n\")"
 47:TWK007 print( -> pass
 55:TWK005 value -> None
 56:TWK001 >= -> >
+62:TWK009 if a: -> if not a:
+64:TWK009 if b: -> if not b:
 66:TWK002 if a is b: -> if a is not b:
 68:TWK005 return "" -> return None

@@ -149,7 +149,7 @@ split-on-trailing-comma = false # If a comma is placed after the last member in 
 
 [tool.ty.environment]
 # The same search path as pytest's `pythonpath`: the tests import their shared fixture module and the scripts.
-extra-paths = ["tests/python", "scripts", "corpus"]
+extra-paths = ["tests/python", "scripts", "corpus", "src/python"]
 
 [tool.ty.src]
 # Fixtures are data, not code, as in ruff's extend-exclude above.
@@ -166,8 +166,8 @@ unused-ignore-comment = "warn"          # Warn on dead `ty: ignore` comments
 minversion = "9.0"
 testpaths = ["tests/python"]
 # The tests share `SRC` and the `probe` fixture's types through `conftest`, which importlib mode
-# does not put on `sys.path` by itself; `scripts` and `corpus` for the scripts they test.
-pythonpath = ["tests/python", "scripts", "corpus"]
+# does not put on `sys.path` by itself; the others for the modules they test.
+pythonpath = ["tests/python", "scripts", "corpus", "src/python"]
 addopts = [
     "-ra",              # Show short summary for all non-passing tests
     "--strict-config",  # Any warnings while parsing the pytest configuration raise errors

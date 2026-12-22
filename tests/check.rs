@@ -197,6 +197,7 @@ fn assert_dead(pid: &str) {
 #[test]
 fn reports_only_the_mutation_no_test_notices() {
     let project = project();
+    set_forks(project.path(), false);
     let dir = project.path();
     let log = dir.join("..").join(format!(
         "{}.log",
@@ -574,6 +575,11 @@ fn a_busy_monitoring_tool_id_is_skipped_and_none_free_is_an_error() {
     let out = tooweak(dir, &["check", "src/shop/config.py"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     assert_eq!(findings(&out), ["src/shop/config.py:5: TWK004"]);
+    assert_eq!(
+        text(&out.stderr),
+        "fast mode is off: the tests pass only without it\n",
+        "the process forks come from holds an id the project takes"
+    );
 
     write(
         dir,
@@ -1131,6 +1137,7 @@ fn mutations_that_break_the_collection_of_one_file_share_one_control_run() {
 #[test]
 fn a_mutant_run_stops_at_the_first_failing_test() {
     let project = project();
+    set_forks(project.path(), false);
     let dir = project.path();
     write(
         dir,
@@ -1176,9 +1183,7 @@ fn a_mutant_run_stops_at_the_first_failing_test() {
         write(
             dir,
             "pyproject.toml",
-            &format!(
-                "{config}\n[tool.tooweak]\npytest = [\"python\", \"-m\", \"pytest\", {pytest}]\n"
-            ),
+            &format!("{config}pytest = [\"python\", \"-m\", \"pytest\", {pytest}]\n"),
         );
         let out = command(dir, python313(), &["check", "src/shop/double.py"])
             .env("SHOP_RUNS", &runs)
@@ -1308,6 +1313,7 @@ fn a_survivor_that_every_test_executes_needs_no_confirmation_run() {
         "test_lazy.py",
         "from lazy import pick\n\n\ndef test_pick():\n    pick(1, 2)\n",
     )]);
+    set_forks(project.path(), false);
     let out = tooweak(project.path(), &["check", "src"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     assert_eq!(findings(&out), ["src/lazy.py:2: TWK004, TWK005, TWK003"]);
@@ -1324,6 +1330,7 @@ fn ordered(tests: &str) -> (Output, String) {
     let project = lazy_project(&[("test_order.py", tests)]);
     let dir = project.path();
     write(dir, "src/lazy.py", "def h(x):\n    return x + 1\n");
+    set_forks(dir, false);
     let runs = dir.join("runs.log");
     let out = command(dir, python313(), &["check", "src"])
         .env("SHOP_RUNS", &runs)
@@ -1566,6 +1573,7 @@ fn an_interrupted_check_still_prints_the_line_it_found_last() {
         "def wait(n):\n    while n < 1:\n        open(os.environ[\"WAITS\"], \"w\").close()\n        \
          time.sleep(0.01)\n",
     );
+    set_forks(project.path(), false);
     let waits = project.path().join("waits");
     let child = command(project.path(), python313(), &["check", "src/weak.py"])
         .env("WAITS", &waits)
@@ -1701,28 +1709,303 @@ fn run_case(dir: &Path) -> Vec<String> {
         .to_string_lossy()
         .into_owned();
     let expected = fs::read_to_string(dir.join("expected")).expect("the case has `expected`");
-    let copied = tempfile::tempdir().expect("a temp dir");
-    copy(dir, copied.path());
-    fs::remove_file(copied.path().join("expected")).expect("removed");
-    let verdicts = copied.path().join("..").join(format!(
-        "{}.verdicts",
-        copied.path().file_name().expect("a name").to_string_lossy()
-    ));
-    let out = command(copied.path(), python313(), &["check"])
-        .env("TOOWEAK_VERDICTS", &verdicts)
+    let mut all = Vec::new();
+    let mut fresh = String::new();
+    let want = fs::read_to_string(dir.join("forks")).unwrap_or_default();
+    let ways = if want.starts_with("skip") { 1 } else { 2 };
+    for forks in [false, true].into_iter().take(ways) {
+        let copied = tempfile::tempdir().expect("a temp dir");
+        copy(dir, copied.path());
+        fs::remove_file(copied.path().join("expected")).expect("removed");
+        let _ = fs::remove_file(copied.path().join("forks"));
+        let own = tempfile::tempdir().expect("a temp dir");
+        let verdicts = own.path().join("verdicts");
+        set_forks(copied.path(), forks);
+        let out = command(copied.path(), python313(), &["check"])
+            .env("TOOWEAK_VERDICTS", &verdicts)
+            .env("PYTEST_DEBUG_TEMPROOT", own.path())
+            .output()
+            .expect("tooweak runs");
+        let got = fs::read_to_string(&verdicts).unwrap_or_default();
+        let mut errors = case_errors(&name, &expected, &got);
+        if forks {
+            if got != fresh {
+                errors.push(format!("{name}: new processes gave\n{fresh}forks\n{got}"));
+            }
+            errors.extend(fork_error(&name, want.trim(), &out));
+        } else {
+            fresh = got;
+        }
+        if !errors.is_empty() {
+            errors.push(format!(
+                "{name}: the check printed\n{}{}",
+                text(&out.stdout),
+                text(&out.stderr)
+            ));
+        }
+        all.extend(errors);
+    }
+    all
+}
+
+/// Sets `fast-mode` in the `pyproject.toml` of `dir`.
+fn set_forks(dir: &Path, on: bool) {
+    let settings = fs::read_to_string(dir.join("pyproject.toml")).unwrap_or_default();
+    let table = "[tool.tooweak]\n";
+    let settings = if settings.contains(table) {
+        settings.replace(table, &format!("{table}fast-mode = {on}\n"))
+    } else {
+        format!("{settings}\n{table}fast-mode = {on}\n")
+    };
+    write(dir, "pyproject.toml", &settings);
+}
+
+/// How many mutations forks answered, by the last line of stdout.
+fn in_forks(out: &Output) -> usize {
+    summary(out)
+        .split_once(" in fast mode)")
+        .and_then(|(before, _)| before.rsplit('(').next()?.parse().ok())
+        .unwrap_or_default()
+}
+
+/// What the `forks` file of a case, a number of answers or the reason for none, finds wrong. A file
+/// that starts with `skip` says why the case is checked in new processes only.
+fn fork_error(case: &str, want: &str, out: &Output) -> Option<String> {
+    let (got, stderr) = (in_forks(out), text(&out.stderr));
+    let right = match want.parse::<usize>() {
+        Ok(count) => got == count,
+        Err(_) => want.is_empty() || (got == 0 && stderr.contains(want)),
+    };
+    (!right).then(|| format!("{case}: forks answered {got}, expected `{want}`"))
+}
+
+#[test]
+fn xdist_is_never_forked() {
+    let project = project();
+    write(
+        project.path(),
+        "pyproject.toml",
+        "[tool.pytest.ini_options]\npythonpath = [\"src\"]\ntestpaths = [\"tests\"]\n\n[tool.tooweak]\n\
+         pytest = [\"python\", \"-m\", \"pytest\", \"-n\", \"2\"]\n",
+    );
+    let out = tooweak(project.path(), &["check", "src/shop/config.py"]);
+    assert_eq!(findings(&out), ["src/shop/config.py:5: TWK004"]);
+    assert_eq!(in_forks(&out), 0, "{}", summary(&out));
+    assert!(
+        text(&out.stderr).contains("xdist runs the tests"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn several_jobs_start_new_processes_and_one_job_forks() {
+    let project = project();
+    for (jobs, forks) in [("1", true), ("2", false)] {
+        let out = tooweak(
+            project.path(),
+            &["check", "--jobs", jobs, "src/shop/config.py"],
+        );
+        assert_eq!(findings(&out), ["src/shop/config.py:5: TWK004"]);
+        assert_eq!(in_forks(&out) > 0, forks, "{jobs}: {}", summary(&out));
+    }
+}
+
+#[test]
+fn a_hanging_fork_is_killed_with_its_children_and_gives_no_answer() {
+    let (project, pid_dir) = hanging_project();
+    let out = command(project.path(), python313(), &["check", "src/shop/wait.py"])
+        .env("SHOP_PIDS", &pid_dir)
         .output()
         .expect("tooweak runs");
-    let got = fs::read_to_string(&verdicts).unwrap_or_default();
-    let _ = fs::remove_file(&verdicts);
-    let mut errors = case_errors(&name, &expected, &got);
-    if !errors.is_empty() {
-        errors.push(format!(
-            "{name}: the check printed\n{}{}",
-            text(&out.stdout),
-            text(&out.stderr)
-        ));
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
+    assert!(
+        text(&out.stderr).contains("src/shop/wait.py:5: TWK003 no reliable answer: timed out"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(in_forks(&out), 1, "{}", summary(&out));
+    for pid in pids(&pid_dir) {
+        assert_dead(&pid);
     }
-    errors
+    let _ = fs::remove_dir_all(pid_dir);
+}
+
+/// A plugin may have started a service that only the end of the session stops.
+#[test]
+fn the_process_forks_come_from_ends_its_session_even_with_nothing_to_check() {
+    let project = project();
+    write(
+        project.path(),
+        "src/shop/unused.py",
+        "def unused(a):\n    return a > 1\n",
+    );
+    write(
+        project.path(),
+        "conftest.py",
+        "import os\nimport pathlib\n\n\ndef pytest_unconfigure():\n    \
+         pathlib.Path(os.environ[\"SEEN\"], \"ended\").touch()\n",
+    );
+    let seen = tempfile::tempdir().expect("a temp dir");
+    let out = command(
+        project.path(),
+        python313(),
+        &["check", "src/shop/unused.py"],
+    )
+    .env("SEEN", seen.path())
+    .output()
+    .expect("tooweak runs");
+    assert!(
+        summary(&out).starts_with("checked 0 mutations"),
+        "{}",
+        summary(&out)
+    );
+    assert_eq!(pids(seen.path()), ["ended"], "{}", text(&out.stderr));
+}
+
+#[test]
+fn a_file_a_late_plugin_opened_turns_fast_mode_off() {
+    let project = project();
+    write(
+        project.path(),
+        "late/opener.py",
+        "FILE = open(__file__, encoding=\"utf-8\")\n",
+    );
+    let out = command(
+        project.path(),
+        python313(),
+        &["check", "src/shop/config.py"],
+    )
+    .env("PYTHONPATH", project.path().join("late"))
+    .env("PYTEST_PLUGINS", "opener")
+    .output()
+    .expect("tooweak runs");
+    assert_eq!(findings(&out), ["src/shop/config.py:5: TWK004"]);
+    assert_eq!(
+        text(&out.stderr),
+        "fast mode is off: a file or a socket is open\n"
+    );
+}
+
+#[test]
+fn a_crash_at_the_end_of_the_session_is_not_hidden_by_forks() {
+    let project = project();
+    write(
+        project.path(),
+        "conftest.py",
+        "def pytest_sessionfinish():\n    raise RuntimeError(\"broken plugin\")\n",
+    );
+    let out = tooweak(project.path(), &["check", "src/shop/config.py"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
+    assert!(
+        text(&out.stderr).contains("broken plugin"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+/// The test starts a process that outlives it: a new process leaves it behind too, a fork does not.
+#[test]
+fn forks_leave_no_process_and_few_directories() {
+    let project = lazy_project(&[(
+        "test_lazy.py",
+        "import os\nimport pathlib\nimport subprocess\nimport sys\n\nfrom lazy import pick\n\n\n\
+         def test_pick(tmp_path):\n    \
+         child = subprocess.Popen([sys.executable, \"-c\", \"import time; time.sleep(60)\"])\n    \
+         pathlib.Path(os.environ[\"SEEN\"], str(child.pid)).touch()\n    child.returncode = 0\n    \
+         assert pick(1, 2) == 1\n    assert pick(0, 2) == 2\n",
+    )]);
+    write(
+        project.path(),
+        "conftest.py",
+        "import os\nimport pathlib\n\n\ndef pytest_unconfigure():\n    \
+         pathlib.Path(os.environ[\"SEEN\"], f\"end-{os.getpid()}\").touch()\n",
+    );
+    let seen = tempfile::tempdir().expect("a temp dir");
+    let temporary = tempfile::tempdir_in("/tmp").expect("a temp dir");
+    let out = command(project.path(), python313(), &["check", "src"])
+        .env("SEEN", seen.path())
+        .env("TMPDIR", temporary.path())
+        .output()
+        .expect("tooweak runs");
+    let (ends, started): (Vec<String>, Vec<String>) = pids(seen.path())
+        .into_iter()
+        .partition(|name| name.starts_with("end-"));
+    assert_eq!(
+        (ends.len(), started.len()),
+        (2, 6),
+        "the forks' process and the check in a new one end a session; a baseline, three forks, \
+         that check and a control run the test"
+    );
+    let left: Vec<String> = started
+        .into_iter()
+        .filter(|pid| {
+            Command::new("kill")
+                .args(["-9", pid])
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        })
+        .collect();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(in_forks(&out), 3, "{}", summary(&out));
+    assert_eq!(
+        left.len(),
+        1,
+        "only the check in a new process leaves its child"
+    );
+    let kept = fs::read_dir(temporary.path())
+        .expect("readable")
+        .flatten()
+        .flat_map(|root| fs::read_dir(root.path()).into_iter().flatten().flatten())
+        .filter(|entry| entry.path().is_dir() && !entry.path().is_symlink())
+        .count();
+    assert_eq!(
+        kept, 1,
+        "only the check in a new process keeps its tmp_path"
+    );
+}
+
+/// The five PIDs are the server, and a fork and its child in the baseline and in the mutated run.
+#[test]
+fn an_interrupt_kills_the_fork_and_the_process_it_came_from() {
+    let (project, pid_dir) = hanging_project();
+    let own = "    for pid in (os.getpid(), os.getppid()):\n        \
+               open(os.path.join(pids, str(pid)), \"w\").close()\n    try:\n";
+    write(
+        project.path(),
+        "tests/test_wait.py",
+        &HANG_TEST.replace("    try:\n", own),
+    );
+    let child = command(project.path(), python313(), &["check", "src/shop/wait.py"])
+        .env("SHOP_PIDS", &pid_dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("tooweak starts");
+    let started = Instant::now();
+    while pids(&pid_dir).len() < 5 {
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the mutated fork never ran"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        !pids(&pid_dir).contains(&child.id().to_string()),
+        "tooweak itself started the tests, not the process that forks"
+    );
+    let sent = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(sent.success());
+    let out = child.wait_with_output().expect("tooweak ends");
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
+    for pid in pids(&pid_dir) {
+        assert_dead(&pid);
+    }
+    let _ = fs::remove_dir_all(pid_dir);
 }
 
 #[test]
