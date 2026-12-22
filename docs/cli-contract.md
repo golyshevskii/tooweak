@@ -4,38 +4,30 @@
 $ tooweak check [--diff <rev>] [--jobs <n>] [PATH...]
 ```
 
-`tooweak` runs your tests once, then changes one expression at a time and reruns the tests that
-executed it. A change after which every test still passes is printed. Your files are never
-written: the changed text reaches the test processes through a `sitecustomize` module in a
-temporary directory, and its bytecode is never cached.
-
-Requirements: pytest on Python 3.12 or newer; `git` for `--diff`; macOS or Linux.
+Runs your tests once, then changes one expression at a time and reruns the tests that executed it.
+A change after which every test still passes is printed. Your files are never written: a
+`sitecustomize` module in a temporary directory serves the changed text to the test processes.
+Needs pytest on Python 3.12 or newer, macOS or Linux, and `git` for `--diff`.
 
 ## Scope
 
-Without `PATH`, every Python file under the current directory that the tests execute. Test
-files, `conftest.py`, anything under `tests/`, `test/` or pytest's `testpaths`, hidden
-directories and virtual environments are never changed.
+Without `PATH`, every Python file under the current directory that the tests execute. Never changed:
+test files, `conftest.py`, anything under `tests/`, `test/` or pytest's `testpaths`, hidden
+directories and virtual environments.
 
-With `--diff <rev>`, only two kinds of places: lines changed since the merge base of `<rev>` and
-`HEAD`, and lines that changed or new tests execute. The working tree counts, including
-untracked files git does not ignore. A test counts as changed when a changed or deleted line
-falls inside its function; a change elsewhere in a test file changes every test in that file.
-Changes to `conftest.py` are not tracked. Without any Python change, no test runs.
+With `--diff <rev>`, only lines changed since the merge base of `<rev>` and `HEAD`, and lines that
+changed or new tests execute. The working tree counts, with untracked files git does not ignore. A
+change inside a test function changes that test, elsewhere in a test file every test in it. Changes
+to `conftest.py` are not tracked. Without any Python change, no test runs.
 
 ## Settings
 
-`[tool.tooweak]` in `pyproject.toml` of the current directory:
-
 ```toml
-[tool.tooweak]
+[tool.tooweak]  # in pyproject.toml of the current directory; any other key is an error
 pytest = ["uv", "run", "pytest", "tests", "-n", "4"]  # default: ["python", "-m", "pytest"]
 exclude = ["src/generated"]
 fast-mode = false  # default: true; false starts a new pytest process for every change
 ```
-
-The command may carry paths and options: `tooweak` selects tests by node id after collection.
-Any other key is an error.
 
 ## Rules
 
@@ -49,92 +41,59 @@ Any other key is an error.
 | `TWK006` | `+` ↔ `-`, `*` ↔ `/` |
 | `TWK007` | a call statement → `pass`, except logging calls |
 | `TWK008` | `True` ↔ `False` as an argument, except of a logging call |
-| `TWK009` | `if x` → `if not x`, where `x` is a name, an attribute, a call or an item, except `TYPE_CHECKING` |
+| `TWK009` | `if x` → `if not x` for a name, an attribute, a call or an item, except `TYPE_CHECKING` |
 
-A logging call is `debug`, `info`, `warning`, `error`, `exception`, `critical` or `log` on a name
-or attribute called `logging`, `log` or `logger` (any case, optional leading underscore), or on a
-`getLogger(...)` result: `logger.info(...)`, `self._log.error(...)`,
-`logging.getLogger(__name__).warning(...)`.
-
-`# !TWK004` at the end of a line, or alone on the line above it, switches `TWK004` off for that
-line.
+A logging call is `debug`, `info`, `warning`, `error`, `exception`, `critical` or `log` on
+`logging`, `log` or `logger` (any case, optional leading underscore) or on `getLogger(...)`.
+`# !TWK004` at the end of a line, or alone on the line above, switches `TWK004` off for that line.
 
 ## Verdicts and exit codes
 
-Each change is run against the tests that executed its lines: first those that noticed an
-earlier change in the same file, then the fastest in the first run. The first failing test
-stops the run, whatever `--maxfail` the command sets, and the change is noticed. If they all
-pass, every other test of the first run runs with the same change, in pytest's order; only a change
-that survives it too, and that some test process compiled, is printed. A change that stops pytest
-from collecting a test file or loading a `conftest.py` is noticed when the failing process
-compiled it and a control run of the same tests without the change collects and runs them, one
-control per file. A timeout (10 s plus twice the first run), a crash outside tests, a collection error the
-control repeats, or tests that did not run give no reliable answer.
+- **Noticed**: a test that executed the changed lines, or any other test of the first run, fails.
+  The first failure stops the run, whatever `--maxfail` says. A collection error counts when the
+  failing process compiled the change and the same tests are collected without it.
+- **Not noticed**: every test passes, and some test process compiled the change. It is printed.
+- **No reliable answer**: a timeout (10 s plus twice the first run), a crash outside tests, a
+  collection error without the change too, or tests that did not run.
 
 | Code | Meaning |
 |---|---|
-| `0` | No change went unnoticed and at least one was noticed, or nothing needed checking; stderr names each change without a reliable answer |
+| `0` | Every change with a reliable answer was noticed, or nothing needed checking; stderr names the others |
 | `1` | At least one change was not noticed |
-| `2` | No reliable answer: the tests fail or are missing without any change, no checked change got a reliable answer, a setting is wrong, or the run was interrupted; the reason is on stderr |
+| `2` | No change got a reliable answer, the tests fail or are missing without any change, a setting is wrong, or the run was interrupted; stderr says why |
 
-Ctrl-C, `SIGTERM` or `SIGHUP` kills the running tests with the processes in their process group and exits
-`2`; a second one exits `2` at once, without waiting for them. Findings already on stdout stay valid;
-in [fast mode](#fast-mode) the first one is printed only after a fork has tried every change.
-
-A finding is one line of code: the rules, the line before, the line after each change the tests did
-not notice, and up to three of the tests that executed it, with the number of the others. The last
-line of stdout counts checked changes by verdict, the noticed ones only by a collection error in
-parentheses when there are any, and changes no test executed, with the time of the first run, the
-number and summed time of the runs with the mapped tests, those fast mode alone answered in
-parentheses, and of the confirmation and control runs, and the time of the whole check.
+Ctrl-C, `SIGTERM` or `SIGHUP` kills the running tests and exits `2`; a second one does not wait for
+them. A finding is one line of code: its rules, the line before and after each change, and up to
+three tests that executed it. The last line of stdout has the counts and times of the whole check.
 
 ## Fast mode
 
-Unless `fast-mode = false`, one pytest process imports the project and collects the tests once. Each
-change then gets a fork, a copy of that process, which replaces the code of the changed function
-and runs the tests that executed it. Your verdicts must not depend on that, so forks never have the last word:
+One pytest process collects the tests once; each change gets a fork of it, which runs the tests that
+executed the changed lines. A new process verifies the forks:
 
-- A change no test noticed in a fork is checked by a new process with every test, in pytest's
-  order. When that run gives no clear answer, the change is checked as without fast mode.
-- A new process repeats the first noticed change of each file, and at the end one more fork, with
-  nothing changed, runs the tests that noticed something. When either disagrees, no answer of the
-  forks counts and every change gets a new process.
-- A line that ran before the first test, code edited in memory and code that waits in a generator
-  always get a new process.
-- Fast mode is off for the whole check, and stderr says why, under `pytest-xdist`, when a thread
-  runs or a file or a socket is open after the collection, and when the tests pass only
-  without it or print nothing for five minutes in the first run. It is not used with `--jobs` above 1.
+- It runs every test with each change no test noticed; without a clear answer, the change is checked
+  as with `fast-mode = false`. So the first finding is printed after a fork has tried every change.
+- It repeats the first noticed change of each file, and a last fork without a change runs the tests
+  that noticed something. If either disagrees, every change gets a new process.
+- It checks changes to lines that ran before the first test, code edited in memory and suspended
+  generators.
 
-A fork is killed after 5 s plus five times what its tests took in the first run, or at the limit of
-a new process when that is less. It tears its fixtures down but does not end the pytest session:
-hooks such as `pytest_sessionfinish` run once, in the process the forks came from.
-
-## Parallel checks
-
-`--jobs <n>` checks `n` changes at once, each in its own test run (default: 1). The report
-keeps the order it has with one job. The tests that noticed earlier changes run first, and with
-several jobs which earlier changes have finished varies, so a test that depends on the
-order of tests can give a different verdict. Each run is a separate pytest session, so tests
-that share a fixed port, file or external service between sessions can fail each other and make
-a change look noticed; keep the default for them. The time limit stays per run.
+Fast mode is off with `--jobs` above 1 and, with the reason on stderr, under `pytest-xdist`, with a
+thread running or a file or socket open after the collection, and when the first run fails or prints
+nothing for five minutes only in a fork. A fork has 5 s plus five times what its tests took, at most
+the limit above. Hooks such as `pytest_sessionfinish` do not run in it.
 
 ## Limits
 
-- Under `pytest-xdist`, a collection error under a change gives no reliable answer: the workers
-  compile the change, but the controller reports the error.
-- A process started with `-I`, `-E` or `-S`, or with an environment of its own, runs the
-  original code.
-- Only the pytest processes are mapped: code run at import time, or only by a child Python
-  process, counts as not executed and is never changed.
-- An explicit `PATH` is walked as given, even inside a hidden directory or a virtual environment.
-- A selected test that fails only outside the full run's order makes a change look noticed;
-  tests run in a different order than in the first run. On the [public corpus](../corpus/README.md)
-  that was 10 of the 2534 changes the tests noticed (0.4%), in two of its fifteen projects; five of
-  them hid a finding.
-- The confirmation leaves out the tests that already passed with the change: a test that would
-  fail only after them in one session is not run after them.
-- In fast mode, a change noticed only because the tests run in a fork is caught by the
-  repeats described there, not by a repeat of every change: a test that keeps the code object of a
-  changed function apart from the function can make one look noticed.
+- `--jobs <n>` checks `n` changes at once, each in its own pytest session, and reports them in the
+  same order. Tests that share a port, a file or a service, or depend on their order, can then make
+  a change look noticed.
+- A test that fails only in another order makes a change look noticed: 10 of 2534 on the
+  [public corpus](../corpus/README.md) (0.4%). In fast mode, so does one that keeps the old code
+  object of a function. Without fast mode, a failure only after the tests of the change is missed.
 - In code pytest itself runs on, such as `pluggy`, a change can hide the failures it causes.
+- Code that runs only at import time or in a child process counts as not executed: never changed.
+- A child process started with `-I`, `-E`, `-S` or its own environment runs the original code.
+- Under `pytest-xdist`, a collection error under a change gives no reliable answer.
+- An explicit `PATH` is walked as given, even inside a hidden directory or a virtual environment.
 - "Executed" means a test ran a line of the expression, not the expression itself.
