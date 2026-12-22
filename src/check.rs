@@ -180,13 +180,10 @@ fn run(
         timeout: timeout(baseline.elapsed),
         forked: Mutex::new(BTreeMap::new()),
     };
-    if let Some(mut server) = server {
-        if !places.is_empty()
-            && let Err(reason) = ask_forks(&shared, &mut server, &runner)?
-        {
-            no_forks(err, reason);
-        }
-        server.finish();
+    if let Some(server) = server
+        && let Err(reason) = forked(&shared, server, &runner, &files)?
+    {
+        no_forks(err, reason);
     }
     let spaces: Vec<&Workspace> = std::iter::once(&workspace).chain(&extra).collect();
     let tally = judge_all(
@@ -349,6 +346,33 @@ struct Shared<'a> {
     timeout: Duration,
     /// What forks answered, by the index of the place.
     forked: Mutex<BTreeMap<usize, Judged>>,
+}
+
+/// Asks forks about every place and ends their process. When that end crashed, a new process repeats
+/// the baseline, whose end counts, and no answer of a fork is kept; the inner error says why.
+///
+/// # Errors
+///
+/// The run that failed or was interrupted, or a baseline that is not green without forks.
+fn forked(
+    shared: &Shared<'_>,
+    mut server: Server<'_>,
+    runner: &Runner<'_>,
+    files: &[PathBuf],
+) -> Result<Result<(), &'static str>, String> {
+    let asked = if shared.places.is_empty() {
+        Ok(())
+    } else {
+        ask_forks(shared, &mut server, runner)?
+    };
+    if server.finish() {
+        return Ok(asked);
+    }
+    let again = runner.run(&Mode::Map { files }, None).map_err(stopped)?;
+    baseline_tests(&again)?;
+    let mut answers = shared.forked.lock().unwrap_or_else(PoisonError::into_inner);
+    answers.clear();
+    Ok(Err("the process that forks did not end its session well"))
 }
 
 /// Asks a fork about each place: an answer that a test noticed it or that it hangs is kept, one
@@ -787,10 +811,24 @@ fn choose(
     }
     let mut places = Vec::new();
     let mut unexecuted = Vec::new();
-    let code_files = files.iter().filter(|file| {
-        !baseline.tests.values().any(|test| &test.path == *file)
-            && !baseline.testpaths.iter().any(|root| file.starts_with(root))
-    });
+    let code_files: Vec<&PathBuf> = files
+        .iter()
+        .filter(|file| {
+            !baseline.tests.values().any(|test| &test.path == *file)
+                && !baseline.testpaths.iter().any(|root| file.starts_with(root))
+        })
+        .collect();
+    if !code_files
+        .iter()
+        .any(|file| coverage.contains_key(file.as_path()))
+    {
+        let _ = writeln!(
+            err,
+            "warning: the tests ran none of the Python files to check; files under pytest's \
+             `testpaths` are never changed, and a project the tests import from `site-packages` \
+             needs an editable install"
+        );
+    }
     for path in code_files {
         let executed = coverage.get(path.as_path()).map_or(&[][..], Vec::as_slice);
         if let (Some(changes), Some(tests_changed)) = (changes, &tests_changed) {
@@ -1024,7 +1062,14 @@ fn verdict(ran: &Ran, expected: &[String]) -> Verdict {
         .values()
         .any(|outcome| *outcome == Outcome::Failed)
     {
-        return Verdict::Noticed;
+        return if ran.compiled {
+            Verdict::Noticed
+        } else {
+            Verdict::Unknown(
+                Reason::NotCompiled,
+                "a test failed, but no test process compiled the mutated file".into(),
+            )
+        };
     }
     if !completed(ran) {
         let last = ran.output.lines().last().unwrap_or_default();
@@ -1160,7 +1205,8 @@ fn walk(path: &Path, found: &mut BTreeSet<PathBuf>, root: bool) {
     let skipped = name.starts_with('.')
         || name == "__pycache__"
         || name == "node_modules"
-        || path.join("pyvenv.cfg").exists();
+        || path.join("pyvenv.cfg").exists()
+        || path.join("conda-meta").exists();
     if !meta.is_dir() || (skipped && !root) {
         return;
     }
@@ -1276,6 +1322,12 @@ mod tests {
             ),
             Verdict::Noticed
         );
+        let elsewhere = ran(&[("a", Outcome::Failed)], false, exited);
+        assert_eq!(
+            verdict(&elsewhere, &expected).word(),
+            "unknown not-compiled",
+            "a failure without the mutation is not its doing"
+        );
         let collection = Ran {
             errors: vec!["tests/test_x.py".into()],
             ..ran(&[("a", pass), ("b", pass)], true, exited)
@@ -1349,6 +1401,8 @@ mod tests {
             "src/.hidden/d.py",
             "node_modules/e.py",
             "venv/lib/f.py",
+            "conda/lib/i.py",
+            "conda/conda-meta/history",
             "tests/test_h.py",
         ] {
             let path = dir.join(file);

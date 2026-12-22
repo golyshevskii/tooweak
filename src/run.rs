@@ -285,7 +285,8 @@ impl Runner<'_> {
         addopts
     }
 
-    /// Starts `command`: the id of its process group and, once it ends, its exit code.
+    /// Starts `command`: the id of its process group and, once it ends, its exit code. What the tests
+    /// left running in the group is killed then, or every mutation would leave another copy.
     pub(crate) fn spawn(
         &self,
         command: &mut Command,
@@ -296,7 +297,9 @@ impl Runner<'_> {
         let group = child.id();
         let (sender, receiver) = mpsc::channel();
         thread::spawn(move || {
-            let _ = sender.send(child.wait().ok().and_then(|status| status.code()));
+            let code = child.wait().ok().and_then(|status| status.code());
+            kill_group(group);
+            let _ = sender.send(code);
         });
         Ok((group, receiver))
     }

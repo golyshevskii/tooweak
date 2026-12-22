@@ -5,20 +5,27 @@ $ tooweak check [--diff <rev>] [--jobs <n>] [PATH...]
 ```
 
 Runs your tests once, then changes one expression at a time and reruns the tests that executed it.
-A change after which every test still passes is printed. Your files are never written: a
+A change after which every test still passes is printed. tooweak never edits your files: a
 `sitecustomize` module in a temporary directory serves the changed text to the test processes.
+**That text really runs**, side effects included: with a negated guard, `if dry_run: return` before
+`shutil.rmtree(path)` deletes what your tests never would. Use a container or a copy when the code
+your tests execute can reach files, databases or services you cannot lose.
 Needs pytest on Python 3.12 or newer, macOS or Linux, and `git` for `--diff`.
 
 ## Scope
 
 Without `PATH`, every Python file under the current directory that the tests execute. Never changed:
 test files, `conftest.py`, anything under `tests/`, `test/` or pytest's `testpaths`, hidden
-directories and virtual environments.
+directories and virtual environments, conda's too. When the tests execute none of the other files, as
+with a project installed into `site-packages` without `-e`, stderr says so and the exit code is `0`.
+A file that is not UTF-8 or does not parse is skipped with a warning on stderr.
 
 With `--diff <rev>`, only lines changed since the merge base of `<rev>` and `HEAD`, and lines that
 changed or new tests execute. The working tree counts, with untracked files git does not ignore. A
-change inside a test function changes that test, elsewhere in a test file every test in it. Changes
-to `conftest.py` are not tracked. Without any Python change, no test runs.
+change inside a test function changes that test, elsewhere in a test file, the blank lines around a
+new test included, every test in it. Changes to `conftest.py` are not tracked. Without any Python
+change, no test runs. A shallow clone lacks the merge base: in GitHub Actions, set `fetch-depth: 0`
+for `actions/checkout`.
 
 ## Settings
 
@@ -51,7 +58,8 @@ A logging call is `debug`, `info`, `warning`, `error`, `exception`, `critical` o
 
 - **Noticed**: a test that executed the changed lines, or any other test of the first run, fails.
   The first failure stops the run, whatever `--maxfail` says. A collection error counts when the
-  failing process compiled the change and the same tests are collected without it.
+  failing process compiled the change and the same tests are collected without it. No failure counts
+  when no test process compiled the change.
 - **Not noticed**: every test passes, and some test process compiled the change. It is printed.
 - **No reliable answer**: a timeout (10 s plus twice the first run), a crash outside tests, a
   collection error without the change too, or tests that did not run.
@@ -63,7 +71,8 @@ A logging call is `debug`, `info`, `warning`, `error`, `exception`, `critical` o
 | `2` | No change got a reliable answer, the tests fail or are missing without any change, a setting is wrong, or the run was interrupted; stderr says why |
 
 Ctrl-C, `SIGTERM` or `SIGHUP` kills the running tests and exits `2`; a second one does not wait for
-them. A finding is one line of code: its rules, the line before and after each change, and up to
+them. Processes the tests leave running in pytest's process group are killed when it ends. A finding is
+one line of code: its rules, the line before and after each change, and up to
 three tests that executed it. The last line of stdout has the counts and times of the whole check.
 
 ## Fast mode
@@ -93,7 +102,9 @@ the limit above. Hooks such as `pytest_sessionfinish` do not run in it.
   object of a function. Without fast mode, a failure only after the tests of the change is missed.
 - In code pytest itself runs on, such as `pluggy`, a change can hide the failures it causes.
 - Code that runs only at import time or in a child process counts as not executed: never changed.
-- A child process started with `-I`, `-E`, `-S` or its own environment runs the original code.
+- A child process started with `-I`, `-E`, `-S` or its own environment runs the original code, and so
+  does a file run by its path, as in `python app.py` or `runpy.run_path`: a change only such a run
+  notices is reported as not noticed.
 - Under `pytest-xdist`, a collection error under a change gives no reliable answer.
 - An explicit `PATH` is walked as given, even inside a hidden directory or a virtual environment.
 - "Executed" means a test ran a line of the expression, not the expression itself.

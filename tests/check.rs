@@ -913,6 +913,21 @@ fn diff_outside_test_bodies_changes_every_test_of_the_file() {
 }
 
 #[test]
+fn diff_without_a_merge_base_names_the_shallow_clone() {
+    let repo = repository();
+    let dir = repo.path();
+    git(dir, &["checkout", "--quiet", "--orphan", "other"]);
+    git(dir, &["commit", "--quiet", "-m", "unrelated"]);
+    let out = tooweak(dir, &["check", "--diff", "main"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        text(&out.stderr).contains("git fetch --unshallow"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
 fn diff_outside_a_repository_is_an_error() {
     let project = project();
     let out = tooweak(project.path(), &["check", "--diff", "main"]);
@@ -1026,6 +1041,49 @@ fn the_project_sitecustomize_stays_importable() {
         .output()
         .expect("tooweak runs");
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+}
+
+const NOTHING_RAN: &str = "warning: the tests ran none of the Python files to check";
+
+#[test]
+fn a_check_whose_tests_run_none_of_the_files_says_so() {
+    let project = project();
+    let dir = project.path();
+    let config = fs::read_to_string(dir.join("pyproject.toml")).expect("readable");
+    let everything = config.replace(
+        "testpaths = [\"tests\"]",
+        "testpaths = [\"src\", \"tests\"]",
+    );
+    write(dir, "pyproject.toml", &everything);
+    let out = tooweak(dir, &["check"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains(NOTHING_RAN),
+        "testpaths: {}",
+        text(&out.stderr)
+    );
+
+    write(
+        dir,
+        "pyproject.toml",
+        &config.replace("pythonpath = [\"src\"]", "pythonpath = [\"lib\"]"),
+    );
+    fs::create_dir(dir.join("lib")).expect("created");
+    copy(&dir.join("src/shop"), &dir.join("lib/shop"));
+    let out = tooweak(dir, &["check", "src"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains(NOTHING_RAN),
+        "a copy: {}",
+        text(&out.stderr)
+    );
+
+    let out = tooweak(dir, &["check", "lib"]);
+    assert!(
+        !text(&out.stderr).contains(NOTHING_RAN),
+        "{}",
+        text(&out.stderr)
+    );
 }
 
 #[test]
@@ -1688,6 +1746,7 @@ fn verdict_cases() {
         .filter(|path| path.join("expected").is_file())
         .collect();
     cases.sort();
+    assert!(!cases.is_empty(), "no verdict case under {FIXTURES}");
     let errors: Vec<String> = thread::scope(|scope| {
         let running: Vec<_> = cases
             .iter()
@@ -1904,7 +1963,48 @@ fn a_crash_at_the_end_of_the_session_is_not_hidden_by_forks() {
     );
 }
 
-/// The test starts a process that outlives it: a new process leaves it behind too, a fork does not.
+/// The hook breaks only a green session, so no run with a noticed mutation shows it.
+#[test]
+fn a_crash_at_the_end_of_a_green_session_only_is_not_hidden_by_forks() {
+    let project = project();
+    write(
+        project.path(),
+        "conftest.py",
+        "def pytest_sessionfinish(session):\n    if not session.testsfailed:\n        raise RuntimeError(\"broken plugin\")\n",
+    );
+    let out = tooweak(project.path(), &["check", "src/shop/tax.py"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
+    assert!(
+        text(&out.stderr).contains("broken plugin"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn a_mutation_python_cannot_compile_is_no_answer() {
+    let project = project();
+    let dir = project.path();
+    write(
+        dir,
+        "src/shop/scope.py",
+        "def last():\n    def add():\n        nonlocal x\n        x += 1\n\n    return (x := 1)\n",
+    );
+    write(
+        dir,
+        "tests/test_scope.py",
+        "from shop.scope import last\n\n\ndef test_last() -> None:\n    assert last() == 1\n",
+    );
+    let out = tooweak(dir, &["check", "src/shop/scope.py"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
+    assert!(
+        text(&out.stderr).contains("TWK005 no reliable answer"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+/// The test starts a process that outlives it: no run leaves it behind.
 #[test]
 fn forks_leave_no_process_and_few_directories() {
     let project = lazy_project(&[(
@@ -1949,11 +2049,7 @@ fn forks_leave_no_process_and_few_directories() {
         .collect();
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(in_forks(&out), 3, "{}", summary(&out));
-    assert_eq!(
-        left.len(),
-        1,
-        "only the check in a new process leaves its child"
-    );
+    assert_eq!(left.len(), 0, "a new process leaves no child either");
     let kept = fs::read_dir(temporary.path())
         .expect("readable")
         .flatten()

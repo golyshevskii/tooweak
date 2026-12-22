@@ -46,9 +46,10 @@ def _install(target: str, patch: str, marks: str) -> None:
         return get_data(self, path)
 
     def patched_source_to_code(self, data, path, *args, **kwargs):
+        code = source_to_code(self, data, path, *args, **kwargs)
         if is_target(path):
             mark()
-        return source_to_code(self, data, path, *args, **kwargs)
+        return code
 
     loader.path_stats = patched_path_stats
     loader.get_data = patched_get_data

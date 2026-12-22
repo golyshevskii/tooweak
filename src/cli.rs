@@ -65,13 +65,11 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
             "check" if !command => command = true,
             _ if !command => return Err(format!("unknown command `{}`", arg.display())),
             "--diff" => check.diff = Some(diff(check.diff.is_some(), args.next().as_deref())?),
-            _ if text.starts_with("--diff=") => {
-                let value = text.trim_start_matches("--diff=");
+            _ if let Some(value) = text.strip_prefix("--diff=") => {
                 check.diff = Some(diff(check.diff.is_some(), Some(OsStr::new(value)))?);
             }
             "--jobs" => check.jobs = Some(jobs(check.jobs.is_some(), args.next().as_deref())?),
-            _ if text.starts_with("--jobs=") => {
-                let value = text.trim_start_matches("--jobs=");
+            _ if let Some(value) = text.strip_prefix("--jobs=") => {
                 check.jobs = Some(jobs(check.jobs.is_some(), Some(OsStr::new(value)))?);
             }
             _ if text.starts_with('-') => {
@@ -173,6 +171,8 @@ mod tests {
             (&["check", "--jobs"], "`--jobs`"),
             (&["check", "--jobs", "0"], "`--jobs`"),
             (&["check", "--jobs=x"], "`--jobs`"),
+            (&["check", "--jobs=--jobs=1"], "`--jobs`"),
+            (&["check", "--diff=--diff=main"], "`--diff`"),
             (&["check", "--jobs", "-1"], "`--jobs`"),
             (&["check", "--jobs", "2", "--jobs", "3"], "`--jobs`"),
             (&["run"], "`run`"),

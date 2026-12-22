@@ -9,7 +9,7 @@ and how much each costs.
 3. **Likeliest killer first**: the tests that noticed an earlier change of the file, then the fastest.
 4. **[Fast mode](cli-contract.md#fast-mode)**, unless `fast-mode = false`: a noticed change costs a
    fork and its tests, not a pytest session.
-5. **`--jobs <n>`** checks `n` changes at once, without fast mode. Off by default: tests that share a
+5. **`--jobs <n>`** checks `n` changes at once, without fast mode when `n` is above 1. Off by default: tests that share a
    port, a file or a service can fail each other.
 
 ## Measurements

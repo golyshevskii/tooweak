@@ -242,10 +242,16 @@ impl Server<'_> {
         }
     }
 
-    /// Lets the server end its session, and with it whatever its plugins made.
-    pub(crate) fn finish(mut self) {
+    /// Lets the server end its session, and with it whatever its plugins made; `false` when that
+    /// end crashed: the plugin writes its record only after a whole session. One that hangs is killed.
+    pub(crate) fn finish(mut self) -> bool {
         let _ = self.stream.get_ref().shutdown(std::net::Shutdown::Both);
-        self.ended = self.exited.recv_timeout(PATIENCE).is_ok();
+        let Ok(code) = self.exited.recv_timeout(PATIENCE) else {
+            return true;
+        };
+        self.ended = true;
+        let ran = self.dirs.ran(Ended::Exited(code), Duration::ZERO);
+        code.is_some() && ran.is_ok_and(|ran| ran.recorded)
     }
 }
 

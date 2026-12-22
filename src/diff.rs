@@ -38,7 +38,9 @@ impl FileChanges {
 /// A message when `dir` is not in a git repository, `rev` is unknown, or git fails.
 pub(crate) fn changes(dir: &Path, rev: &str) -> Result<BTreeMap<PathBuf, FileChanges>, String> {
     let top = PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?.trim_end());
-    let base = git(dir, &["merge-base", rev, "HEAD"])?;
+    let base = git(dir, &["merge-base", rev, "HEAD"]).map_err(|error| {
+        format!("{error}\na shallow clone needs its history first: `git fetch --unshallow`")
+    })?;
     let diff = git(
         &top,
         &[

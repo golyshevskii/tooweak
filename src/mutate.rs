@@ -89,15 +89,15 @@ pub(crate) fn mutations(source: &str) -> Result<Vec<Mutation>, String> {
     Ok(found)
 }
 
-/// Keeps the replacement from fusing with a neighbouring name: `return[1]` must not become
-/// `returnNone`.
+/// Keeps the replacement from fusing with its neighbours: `return[1]` must not become `returnNone`,
+/// nor `f"{a or {}}"` the escaped braces of `f"{{}}"`.
 fn separated(source: &str, mut mutation: Mutation) -> Mutation {
     let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
     let before = source[..mutation.start].chars().next_back();
     let after = source[mutation.end..].chars().next();
     let first = mutation.replacement.chars().next().or(after);
     let last = mutation.replacement.chars().next_back().or(before);
-    if word(before) && word(first) {
+    if (word(before) && word(first)) || (before, first) == (Some('{'), Some('{')) {
         mutation.replacement.insert(0, ' ');
     }
     if word(after) && word(last) {
@@ -117,6 +117,7 @@ fn suppressed(source: &str, tokens: &Tokens, index: &LineIndex) -> HashMap<u32, 
         let line = line_of(index, token.start());
         let line_start = index.line_start(line_number(line), source);
         let alone = source[line_start.to_usize()..token.start().to_usize()]
+            .trim_start_matches('\u{feff}')
             .trim()
             .is_empty();
         let target = if alone { line + 1 } else { line };
@@ -571,6 +572,12 @@ mod tests {
     }
 
     #[test]
+    fn a_brace_in_an_f_string_never_becomes_an_escaped_one() {
+        assert!(mutants("x = f\"{a or {k: 1}}\"\n").contains(&"TWK004 x = f\"{ {k: 1}}\"".into()));
+        assert!(mutants("x = f\"{not {k}!r}\"\n").contains(&"TWK003 x = f\"{ {k}!r}\"".into()));
+    }
+
+    #[test]
     fn a_multi_line_expression_spans_all_its_lines() {
         let found = mutations("x = (a\n     >=\n     b)\n").expect("parses");
         assert_eq!(found[0].line, 2);
@@ -586,6 +593,7 @@ mod tests {
             .map(|mutation| format!("{}:{}", mutation.line, mutation.rule))
             .collect();
         assert_eq!(found, ["1:TWK004", "1:TWK003", "3:TWK001", "4:TWK001"]);
+        assert!(mutants("\u{feff}# !TWK005\ndef f(): return 1\n").is_empty());
     }
 
     #[test]
