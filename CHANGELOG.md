@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0](https://github.com/golyshevskii/tooweak/compare/v0.5.0...v0.6.0) - 2026-12-22
+
+### Fixed
+
+- *(check)* [**breaking**] a new test no longer makes the other tests of its file changed
+- *(check)* close the gaps a first run on a new project shows
+
+### Other
+
+- *(release)* fetch without a token, the repository is public
+- *(readme)* show the logo again and walk through a first check
+- publish wheels and an sdist to PyPI from the release tag
+
 ## [0.5.0](https://github.com/golyshevskii/tooweak/compare/v0.4.0...v0.5.0) - 2026-12-22
 
 ### Added
