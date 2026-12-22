@@ -10,12 +10,15 @@ description = "Finds weak Python tests: mutates one expression and reports the c
 readme = "README.md"
 keywords = ["code-quality", "mutation-testing", "pytest", "python", "testing"]
 license = "MIT"
-license-files = ["LICENSE"]
+# The wheel holds the compiled crates, whose licences ask for their text: `build-artifacts.yml` checks it.
+license-files = ["LICENSE", "THIRD-PARTY-LICENSES.html"]
 # No `Python :: 3.x` rows: the wheel is `py3-none-<platform>` with no Python code in it.
 classifiers = [
-    "Development Status :: 1 - Planning",
+    "Development Status :: 3 - Alpha",
     "Environment :: Console",
     "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Rust",
     "Topic :: Software Development :: Quality Assurance",
     "Topic :: Software Development :: Testing",
@@ -26,6 +29,8 @@ requires-python = ">=3.12"
 
 [project.urls]
 Repository = "https://github.com/golyshevskii/tooweak"
+Changelog = "https://github.com/golyshevskii/tooweak/blob/main/CHANGELOG.md"
+Documentation = "https://github.com/golyshevskii/tooweak/blob/main/docs/cli-contract.md"
 Issues = "https://github.com/golyshevskii/tooweak/issues"
 
 [dependency-groups]

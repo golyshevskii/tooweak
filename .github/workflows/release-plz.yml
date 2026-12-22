@@ -43,7 +43,7 @@ jobs:
       - name: Let release-plz's copy of the checkout fetch
         env:
           TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}
-        run: git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
+        run: git config --global url."https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}".insteadOf "https://github.com/${GITHUB_REPOSITORY}"
 
       # No toolchain step: rustup reads rust-toolchain.toml.
       - name: Run release-plz

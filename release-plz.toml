@@ -2,7 +2,7 @@
 # once merged, tags `vX.Y.Z` and creates the GitHub release. Policy: CONTRIBUTING.md.
 
 [workspace]
-# Nothing is published: not to crates.io here, and the wheel build for PyPI does not exist yet.
+# Never published to crates.io; the `v*` tag has `build-artifacts.yml` publish to PyPI.
 # NOT via `publish = false` in Cargo.toml: that form makes release-plz skip the package entirely.
 publish = false
 

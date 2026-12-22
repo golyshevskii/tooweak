@@ -1,5 +1,8 @@
 //! The `tooweak` executable.
 
+#[cfg(not(unix))]
+compile_error!("tooweak runs on macOS and Linux only");
+
 mod check;
 mod cli;
 mod config;

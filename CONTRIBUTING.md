@@ -28,7 +28,11 @@ release-plz derives the next version from the commits that land on `main`:
 
 release-plz writes `[package] version` in `Cargo.toml` and `CHANGELOG.md`; `pyproject.toml` takes
 the version from `Cargo.toml`. Merging the Release PR creates the tag `vX.Y.Z` and the GitHub
-release. Nothing is published to crates.io or PyPI yet.
+release. The tag starts `build-artifacts.yml`: it builds the sdist and the wheels, installs and runs
+each, and publishes them to PyPI once the `pypi` environment is approved. Nothing goes to crates.io.
+
+After a change to `Cargo.lock`, regenerate the licences the wheel carries, with cargo-about 0.9.1:
+`cargo about generate --fail --output-file THIRD-PARTY-LICENSES.html about.hbs`.
 
 ## A change to what `check` decides
 
