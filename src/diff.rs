@@ -11,7 +11,8 @@ use std::process::Command;
 /// The changes of one file, in the new version's 1-based lines.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct FileChanges {
-    /// Inclusive ranges of added or modified lines.
+    /// Inclusive ranges of added or modified lines. Where text came and nothing went, the blank lines
+    /// around it are left out: a new test does not change its neighbours.
     pub(crate) lines: Vec<(u32, u32)>,
     /// Lines after which lines were deleted; `0` means before the first line.
     pub(crate) deleted_after: Vec<u32>,
@@ -39,7 +40,12 @@ impl FileChanges {
 pub(crate) fn changes(dir: &Path, rev: &str) -> Result<BTreeMap<PathBuf, FileChanges>, String> {
     let top = PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?.trim_end());
     let base = git(dir, &["merge-base", rev, "HEAD"]).map_err(|error| {
-        format!("{error}\na shallow clone needs its history first: `git fetch --unshallow`")
+        match git(dir, &["rev-parse", "--is-shallow-repository"]) {
+            Ok(shallow) if shallow.trim() == "true" => format!(
+                "{error}\nthis clone is shallow, fetch its history first: `git fetch --unshallow`"
+            ),
+            _ => error,
+        }
     })?;
     let diff = git(
         &top,
@@ -109,10 +115,13 @@ fn parse(diff: &str) -> Vec<(String, FileChanges)> {
     let mut files: Vec<(String, FileChanges)> = Vec::new();
     let mut current = false;
     let mut header = false;
+    let mut inserted = None;
+    let mut blank = false;
     for line in diff.lines() {
         if line.starts_with("diff --git ") {
             header = true;
             current = false;
+            inserted = None;
         } else if line.starts_with("@@ ") {
             header = false;
         }
@@ -123,13 +132,17 @@ fn parse(diff: &str) -> Vec<(String, FileChanges)> {
                 files.push((name.to_owned(), FileChanges::default()));
             }
         } else if let (true, Some(hunk)) = (current, line.strip_prefix("@@ ")) {
-            let Some((start, count)) = hunk
-                .split(' ')
-                .find_map(|part| part.strip_prefix('+'))
-                .and_then(new_side)
-            else {
+            let side = |sign: char| {
+                hunk.split(' ')
+                    .find_map(|part| part.strip_prefix(sign))
+                    .and_then(range)
+            };
+            let Some((start, count)) = side('+') else {
                 continue;
             };
+            let removed = side('-').is_none_or(|(_, count)| count > 0);
+            inserted = (!removed).then_some(start);
+            blank = true;
             if let Some((_, file)) = files.last_mut() {
                 if count == 0 {
                     file.deleted_after.push(start);
@@ -137,13 +150,22 @@ fn parse(diff: &str) -> Vec<(String, FileChanges)> {
                     file.lines.push((start, start + count - 1));
                 }
             }
+        } else if let (Some(number), Some(text)) = (inserted, line.strip_prefix('+')) {
+            inserted = Some(number + 1);
+            if let (false, Some((_, file))) = (text.trim().is_empty(), files.last_mut()) {
+                if blank {
+                    file.lines.pop();
+                    blank = false;
+                }
+                file.lines.push((number, number));
+            }
         }
     }
     files
 }
 
-/// `start[,count]` of a hunk header's new side; the count defaults to one.
-fn new_side(text: &str) -> Option<(u32, u32)> {
+/// `start[,count]` of one side of a hunk header; the count defaults to one.
+fn range(text: &str) -> Option<(u32, u32)> {
     let (start, count) = text.split_once(',').unwrap_or((text, "1"));
     Some((start.parse().ok()?, count.parse().ok()?))
 }
@@ -178,6 +200,21 @@ diff --git a/with space/m.py b/with space/m.py
 @@ -3 +3 @@
 -x = 1
 +x = 2
+diff --git a/tests/test_new.py b/tests/test_new.py
+--- a/tests/test_new.py
++++ b/tests/test_new.py
+@@ -9,0 +10,5 @@ def test_old():
++
++  \t
++def test_new():
++
++    assert x
+@@ -20,0 +26 @@ def test_old():
++
+@@ -30 +36,2 @@ def test_old():
+-FREE = 1
++
++x = 1
 diff --git a/old.py b/old.py
 deleted file mode 100644
 --- a/old.py
@@ -194,7 +231,7 @@ deleted file mode 100644
                 (
                     "src/cart.py".to_owned(),
                     FileChanges {
-                        lines: vec![(9, 9), (21, 23)],
+                        lines: vec![(9, 9), (21, 21), (22, 22), (23, 23)],
                         deleted_after: vec![],
                     }
                 ),
@@ -209,6 +246,13 @@ deleted file mode 100644
                     "with space/m.py".to_owned(),
                     FileChanges {
                         lines: vec![(3, 3)],
+                        deleted_after: vec![],
+                    }
+                ),
+                (
+                    "tests/test_new.py".to_owned(),
+                    FileChanges {
+                        lines: vec![(12, 12), (14, 14), (26, 26), (36, 37)],
                         deleted_after: vec![],
                     }
                 ),

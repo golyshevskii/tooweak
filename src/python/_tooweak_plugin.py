@@ -50,8 +50,11 @@ def _span(item: pytest.Item) -> list[int] | None:
     function = getattr(item, "function", None)
     if function is None:
         return None
+    function = inspect.unwrap(function)
     try:
-        lines, start = inspect.getsourcelines(inspect.unwrap(function))
+        if os.path.realpath(inspect.getfile(function)) != os.path.realpath(item.path):
+            return None
+        lines, start = inspect.getsourcelines(function)
     except (OSError, TypeError):
         return None
     return [start, start + len(lines) - 1]

@@ -112,7 +112,7 @@ pub(crate) fn check(
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> u8 {
-    match run(args, interrupted, out, err) {
+    match run(args, true, interrupted, out, err) {
         Ok(code) => code,
         Err(message) => {
             let _ = writeln!(err, "error: {message}");
@@ -121,8 +121,11 @@ pub(crate) fn check(
     }
 }
 
+/// The whole check. When the process that forks does not end well, it starts again without `forks`:
+/// nothing that process said counts, what the tests execute included.
 fn run(
     args: &cli::Check,
+    forks: bool,
     interrupted: &Arc<AtomicBool>,
     out: &mut impl Write,
     err: &mut impl Write,
@@ -156,7 +159,7 @@ fn run(
         workspace: &workspace,
         interrupted: Arc::clone(interrupted),
     };
-    let forks = config.fast_mode && args.jobs.is_none_or(|jobs| jobs.get() == 1);
+    let forks = forks && config.fast_mode && args.jobs.is_none_or(|jobs| jobs.get() == 1);
     let (baseline, server) = first_run(&runner, &files, forks, err)?;
     let passed = baseline_tests(&baseline)?;
     let (places, unexecuted) = choose(&dir, &files, &baseline, &passed, changes.as_ref(), err)?;
@@ -181,9 +184,10 @@ fn run(
         forked: Mutex::new(BTreeMap::new()),
     };
     if let Some(server) = server
-        && let Err(reason) = forked(&shared, server, &runner, &files)?
+        && !forked(&shared, server, &runner, err)?
     {
-        no_forks(err, reason);
+        drop(verdicts);
+        return run(args, false, interrupted, out, err);
     }
     let spaces: Vec<&Workspace> = std::iter::once(&workspace).chain(&extra).collect();
     let tally = judge_all(
@@ -348,31 +352,30 @@ struct Shared<'a> {
     forked: Mutex<BTreeMap<usize, Judged>>,
 }
 
-/// Asks forks about every place and ends their process. When that end crashed, a new process repeats
-/// the baseline, whose end counts, and no answer of a fork is kept; the inner error says why.
+/// Asks forks about every place, ends their process and says on `err` why their answers do not count.
+/// Returns whether that process ended its session well.
 ///
 /// # Errors
 ///
-/// The run that failed or was interrupted, or a baseline that is not green without forks.
+/// The run that failed or was interrupted.
 fn forked(
     shared: &Shared<'_>,
     mut server: Server<'_>,
     runner: &Runner<'_>,
-    files: &[PathBuf],
-) -> Result<Result<(), &'static str>, String> {
+    err: &mut impl Write,
+) -> Result<bool, String> {
     let asked = if shared.places.is_empty() {
         Ok(())
     } else {
         ask_forks(shared, &mut server, runner)?
     };
-    if server.finish() {
-        return Ok(asked);
+    let ended = server.finish();
+    if !ended {
+        no_forks(err, "the process that forks did not end its session well");
+    } else if let Err(reason) = asked {
+        no_forks(err, reason);
     }
-    let again = runner.run(&Mode::Map { files }, None).map_err(stopped)?;
-    baseline_tests(&again)?;
-    let mut answers = shared.forked.lock().unwrap_or_else(PoisonError::into_inner);
-    answers.clear();
-    Ok(Err("the process that forks did not end its session well"))
+    Ok(ended)
 }
 
 /// Asks a fork about each place: an answer that a test noticed it or that it hangs is kept, one
@@ -436,7 +439,7 @@ fn ask_forks(
         return Ok(Err(fork::BROKEN));
     };
     let passes = |test: &String| control.outcomes.get(test) == Some(&Outcome::Passed);
-    if !completed(&control) || !failed.iter().all(passes) {
+    if !control.completed() || !failed.iter().all(passes) {
         return Ok(Err("the tests fail in the last fork"));
     }
     if let Some(one) = answers.values_mut().next() {
@@ -707,7 +710,7 @@ fn judge_survivor<'a>(
 ///
 /// The confirmation runs every test the baseline ran but the mapped ones, which already passed
 /// with this mutation, in pytest's order; it expects the baseline's passing tests among them to
-/// pass, and counts as compiled because the mapped run compiled the mutated file. Without other
+/// pass, and unless one fails counts as compiled because the mapped run compiled the mutated file. Without other
 /// tests there is nothing to confirm.
 ///
 /// A collection error under a mutation the failing process compiled counts as noticed once a
@@ -780,7 +783,8 @@ fn judge<'a>(
             Some(shared.timeout),
         )
         .map_err(stopped)?;
-    confirmation.compiled = true;
+    let failed = |outcome: &Outcome| *outcome == Outcome::Failed;
+    confirmation.compiled |= !confirmation.outcomes.values().any(failed);
     judged.verdict = verdict(&confirmation, &expected);
     judged.spent.confirmations = 1;
     judged.spent.confirmation_time = confirmation.elapsed;
@@ -824,7 +828,7 @@ fn choose(
     {
         let _ = writeln!(
             err,
-            "warning: the tests ran none of the Python files to check; files under pytest's \
+            "warning: no passing test ran any of the Python files to check; files under pytest's \
              `testpaths` are never changed, and a project the tests import from `site-packages` \
              needs an editable install"
         );
@@ -956,7 +960,7 @@ fn baseline_tests(baseline: &Ran) -> Result<BTreeSet<String>, String> {
     if baseline.outcomes.is_empty() {
         return Err(format!("pytest collected no tests:\n{}", baseline.output));
     }
-    if !completed(baseline) {
+    if !baseline.completed() {
         return Err(format!(
             "the test command ended with {ended}, not as a finished pytest session:\n{}",
             baseline.output
@@ -1038,11 +1042,6 @@ fn changed_tests(
     found
 }
 
-/// Whether pytest ended on its own with exit code `0` or `1`: tests ran, some may have failed.
-fn completed(ran: &Ran) -> bool {
-    matches!(ran.ended, Some(Ended::Exited(Some(0 | 1))))
-}
-
 /// The verdict of one run that expected every test in `expected` to run.
 fn verdict(ran: &Ran, expected: &[String]) -> Verdict {
     if ran.ended == Some(Ended::TimedOut) {
@@ -1071,7 +1070,7 @@ fn verdict(ran: &Ran, expected: &[String]) -> Verdict {
             )
         };
     }
-    if !completed(ran) {
+    if !ran.completed() {
         let last = ran.output.lines().last().unwrap_or_default();
         return Verdict::Unknown(
             Reason::Unfinished,

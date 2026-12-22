@@ -16,16 +16,16 @@ Needs pytest on Python 3.12 or newer, macOS or Linux, and `git` for `--diff`.
 
 Without `PATH`, every Python file under the current directory that the tests execute. Never changed:
 test files, `conftest.py`, anything under `tests/`, `test/` or pytest's `testpaths`, hidden
-directories and virtual environments, conda's too. When the tests execute none of the other files, as
+directories and virtual environments, conda's too. When no passing test executes any other file, as
 with a project installed into `site-packages` without `-e`, stderr says so and the exit code is `0`.
 A file that is not UTF-8 or does not parse is skipped with a warning on stderr.
 
 With `--diff <rev>`, only lines changed since the merge base of `<rev>` and `HEAD`, and lines that
 changed or new tests execute. The working tree counts, with untracked files git does not ignore. A
-change inside a test function changes that test, elsewhere in a test file, the blank lines around a
-new test included, every test in it. Changes to `conftest.py` are not tracked. Without any Python
-change, no test runs. A shallow clone lacks the merge base: in GitHub Actions, set `fetch-depth: 0`
-for `actions/checkout`.
+change inside a test function, its decorators included, changes that test, elsewhere in a test file
+every test in it. The blank lines around a new test do not count. Changes to `conftest.py` are not
+tracked. Without any Python change, no test runs. A shallow clone lacks the merge base: in GitHub
+Actions, set `fetch-depth: 0` for `actions/checkout`.
 
 ## Settings
 

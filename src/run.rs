@@ -186,6 +186,13 @@ pub(crate) struct Ran {
     pub(crate) unreadable: Option<String>,
 }
 
+impl Ran {
+    /// Whether pytest ended on its own with exit code `0` or `1`: tests ran, some may have failed.
+    pub(crate) fn completed(&self) -> bool {
+        matches!(self.ended, Some(Ended::Exited(Some(0 | 1))))
+    }
+}
+
 /// Runs the project's test command.
 pub(crate) struct Runner<'a> {
     pub(crate) command: &'a [String],

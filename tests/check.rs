@@ -178,11 +178,12 @@ fn assert_original_code_runs(dir: &Path) {
 fn assert_dead(pid: &str) {
     let started = Instant::now();
     loop {
-        let alive = Command::new("kill")
-            .args(["-0", pid.trim()])
+        let alive = Command::new("/bin/sh")
+            .args(["-c", "kill -0 \"$1\"", "sh", pid.trim()])
             .stderr(Stdio::null())
             .status()
-            .is_ok_and(|status| status.success());
+            .expect("the shell runs")
+            .success();
         if !alive {
             return;
         }
@@ -898,6 +899,48 @@ fn diff_counts_a_test_that_lost_an_assert_as_changed() {
 }
 
 #[test]
+fn diff_with_a_new_test_leaves_the_others_of_the_file_alone() {
+    let repo = repository();
+    let dir = repo.path();
+    let tests = fs::read_to_string(dir.join("tests/test_cart.py")).expect("readable");
+    let added = "\n\ndef test_new_discount() -> None:\n    assert discount(1300) == 1100\n\n    assert discount(100) == 100\n";
+    write(dir, "tests/test_cart.py", &format!("{tests}{added}"));
+    let out = tooweak(dir, &["check", "--diff", "main"]);
+    assert_eq!(checked(&out), "checked 3 mutations", "appended");
+
+    write(
+        dir,
+        "tests/test_cart.py",
+        &format!("{tests}\n\nFREE = 5000\n{added}"),
+    );
+    let out = tooweak(dir, &["check", "--diff", "main"]);
+    assert_eq!(checked(&out), "checked 5 mutations", "with a constant");
+}
+
+/// A removal may take a fixture or a constant with it, so blank lines count next to one.
+#[test]
+fn diff_with_a_constant_replaced_by_a_new_test_changes_the_others() {
+    let repo = repository();
+    let dir = repo.path();
+    let tests = fs::read_to_string(dir.join("tests/test_cart.py")).expect("readable");
+    write(
+        dir,
+        "tests/test_cart.py",
+        &format!("{tests}\nFREE = 5000\n"),
+    );
+    git(dir, &["commit", "--quiet", "-am", "constant"]);
+    let added = "\n\ndef test_new() -> None:\n    assert discount(100) == 100\n";
+    write(dir, "tests/test_cart.py", &format!("{tests}{added}"));
+    let out = tooweak(dir, &["check", "--diff", "main"]);
+    assert_eq!(
+        checked(&out),
+        "checked 5 mutations",
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
 fn diff_outside_test_bodies_changes_every_test_of_the_file() {
     let repo = repository();
     let dir = repo.path();
@@ -913,18 +956,29 @@ fn diff_outside_test_bodies_changes_every_test_of_the_file() {
 }
 
 #[test]
-fn diff_without_a_merge_base_names_the_shallow_clone() {
+fn diff_names_the_missing_history_of_a_shallow_clone_only() {
     let repo = repository();
     let dir = repo.path();
-    git(dir, &["checkout", "--quiet", "--orphan", "other"]);
-    git(dir, &["commit", "--quiet", "-m", "unrelated"]);
-    let out = tooweak(dir, &["check", "--diff", "main"]);
+    write(dir, "README.md", "second\n");
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "--quiet", "-m", "second"]);
+    let hint = "git fetch --unshallow";
+    let out = tooweak(dir, &["check", "--diff", "missing"]);
     assert_eq!(out.status.code(), Some(2));
-    assert!(
-        text(&out.stderr).contains("git fetch --unshallow"),
-        "{}",
-        text(&out.stderr)
+    assert!(!text(&out.stderr).contains(hint), "{}", text(&out.stderr));
+
+    let clones = tempfile::tempdir().expect("a temp dir");
+    let url = format!("file://{}", dir.display());
+    git(
+        clones.path(),
+        &["clone", "--quiet", "--depth", "1", &url, "shallow"],
     );
+    let out = tooweak(
+        &clones.path().join("shallow"),
+        &["check", "--diff", "HEAD~1"],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains(hint), "{}", text(&out.stderr));
 }
 
 #[test]
@@ -1043,7 +1097,7 @@ fn the_project_sitecustomize_stays_importable() {
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
 }
 
-const NOTHING_RAN: &str = "warning: the tests ran none of the Python files to check";
+const NOTHING_RAN: &str = "warning: no passing test ran any of the Python files to check";
 
 #[test]
 fn a_check_whose_tests_run_none_of_the_files_says_so() {
@@ -1982,6 +2036,68 @@ fn a_crash_at_the_end_of_a_green_session_only_is_not_hidden_by_forks() {
 }
 
 #[test]
+fn an_exit_status_set_at_the_end_of_the_session_is_not_hidden_by_forks() {
+    let project = project();
+    write(
+        project.path(),
+        "conftest.py",
+        "def pytest_sessionfinish(session):\n    if not session.testsfailed:\n        session.exitstatus = 3\n",
+    );
+    let out = tooweak(project.path(), &["check", "src/shop/tax.py"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
+    assert!(
+        text(&out.stderr).contains("exit code 3"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+/// Only a new process executes the code, and only the end of the forks' process crashes.
+#[test]
+fn a_check_whose_forks_broke_down_starts_again_with_what_a_new_process_executes() {
+    let project = project();
+    let dir = project.path();
+    write(
+        dir,
+        "tests/test_config.py",
+        "import os\n\nfrom shop.config import currency\n\nPID = os.getpid()\n\n\n\
+         def test_currency() -> None:\n    if os.getpid() == PID:\n        currency({})\n",
+    );
+    write(
+        dir,
+        "conftest.py",
+        "ran = []\n\n\ndef pytest_runtest_call():\n    ran.append(1)\n\n\n\
+         def pytest_sessionfinish():\n    if not ran:\n        raise RuntimeError(\"no test\")\n",
+    );
+    let out = tooweak(dir, &["check", "src/shop/config.py"]);
+    assert_eq!(
+        checked(&out),
+        "checked 3 mutations",
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
+}
+
+/// `test_count` fails without the tests the confirmation leaves out, and never imports the code.
+#[test]
+fn a_confirmation_that_fails_without_the_mutation_is_no_answer() {
+    let project = lazy_project(&[(
+        "test_lazy.py",
+        "def test_pick():\n    from lazy import pick\n\n    pick(1, 2)\n\n\n\
+         def test_count(request):\n    assert len(request.session.items) > 1\n",
+    )]);
+    set_forks(project.path(), false);
+    let out = tooweak(project.path(), &["check", "src"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
+    assert!(
+        text(&out.stderr).contains("no test process compiled"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
 fn a_mutation_python_cannot_compile_is_no_answer() {
     let project = project();
     let dir = project.path();
@@ -2037,19 +2153,11 @@ fn forks_leave_no_process_and_few_directories() {
         "the forks' process and the check in a new one end a session; a baseline, three forks, \
          that check and a control run the test"
     );
-    let left: Vec<String> = started
-        .into_iter()
-        .filter(|pid| {
-            Command::new("kill")
-                .args(["-9", pid])
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success())
-        })
-        .collect();
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(in_forks(&out), 3, "{}", summary(&out));
-    assert_eq!(left.len(), 0, "a new process leaves no child either");
+    for pid in started {
+        assert_dead(&pid);
+    }
     let kept = fs::read_dir(temporary.path())
         .expect("readable")
         .flatten()

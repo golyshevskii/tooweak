@@ -159,6 +159,14 @@ def test_a_record_that_cannot_be_written_keeps_the_conftest_import_error(
     result.stderr.fnmatch_lines(["ImportError while loading conftest*"])
 
 
+def test_a_test_imported_from_another_file_has_no_lines_in_this_one(
+    pytester: pytest.Pytester, probe: Callable[..., Probed]
+) -> None:
+    pytester.makepyfile(common="def test_there():\n    pass\n", test_here="from common import test_there\n")
+    [test] = probe(files=["common.py"]).records[0]["tests"].values()
+    assert test["span"] is None
+
+
 def test_selection_keeps_only_the_listed_tests(pytester: pytest.Pytester, probe: Callable[..., Probed]) -> None:
     pytester.makepyfile(
         test_three="def test_a():\n    pass\n\n\ndef test_b():\n    pass\n\n\ndef test_c():\n    pass\n"
