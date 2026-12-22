@@ -9,7 +9,7 @@ on:
     paths:
       - src/**
       - tests/fixtures/shop/**
-      - LICENSE
+      - LICENSE-*
       - Cargo.toml
       - Cargo.lock
       - pyproject.toml

@@ -9,12 +9,12 @@ dynamic = ["version"]
 description = "Finds weak Python tests: mutates one expression and reports the changes your tests did not notice."
 readme = "README.md"
 keywords = ["code-quality", "mutation-testing", "pytest", "python", "testing"]
-license = "MIT"
+license = "MIT OR Apache-2.0"
 # The wheel holds the compiled crates, whose licences ask for their text: `build-artifacts.yml` checks it.
-license-files = ["LICENSE", "THIRD-PARTY-LICENSES.html"]
+license-files = ["LICENSE-APACHE", "LICENSE-MIT", "THIRD-PARTY-LICENSES.html"]
 # No `Python :: 3.x` rows: the wheel is `py3-none-<platform>` with no Python code in it.
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: MacOS",
