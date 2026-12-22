@@ -124,8 +124,8 @@ fn summary(out: &Output) -> String {
 fn findings(out: &Output) -> Vec<String> {
     text(&out.stdout)
         .lines()
-        .filter(|line| line.contains(" the tests passed with this change"))
-        .map(|line| line.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        .filter_map(|line| line.split_once(" the tests passed with "))
+        .map(|(place, _)| place.to_owned())
         .collect()
 }
 
@@ -1095,10 +1095,7 @@ fn a_project_module_named_like_a_workspace_file_is_not_shadowed() {
         .output()
         .expect("tooweak runs");
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
-    assert_eq!(
-        findings(&out),
-        ["lib/calc.py:2: TWK004", "lib/calc.py:2: TWK003"]
-    );
+    assert_eq!(findings(&out), ["lib/calc.py:2: TWK004, TWK003"]);
 }
 
 #[test]
@@ -1235,10 +1232,7 @@ fn a_pytest_session_started_by_a_test_keeps_its_own_failure_limit() {
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     assert_eq!(
         findings(&out),
-        [
-            "src/shop/double.py:2: TWK005",
-            "src/shop/double.py:2: TWK006"
-        ],
+        ["src/shop/double.py:2: TWK005, TWK006"],
         "{}",
         text(&out.stdout)
     );
@@ -1273,14 +1267,7 @@ fn a_survivor_imported_only_by_its_mapped_test_is_still_a_finding() {
     )]);
     let out = tooweak(project.path(), &["check", "src"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
-    assert_eq!(
-        findings(&out),
-        [
-            "src/lazy.py:2: TWK004",
-            "src/lazy.py:2: TWK005",
-            "src/lazy.py:2: TWK003"
-        ]
-    );
+    assert_eq!(findings(&out), ["src/lazy.py:2: TWK004, TWK005, TWK003"]);
     assert!(
         summary(&out).contains(", 3 confirmation runs "),
         "{}",
@@ -1323,14 +1310,7 @@ fn a_survivor_that_every_test_executes_needs_no_confirmation_run() {
     )]);
     let out = tooweak(project.path(), &["check", "src"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
-    assert_eq!(
-        findings(&out),
-        [
-            "src/lazy.py:2: TWK004",
-            "src/lazy.py:2: TWK005",
-            "src/lazy.py:2: TWK003"
-        ]
-    );
+    assert_eq!(findings(&out), ["src/lazy.py:2: TWK004, TWK005, TWK003"]);
     assert!(
         summary(&out).contains(", 0 confirmation runs "),
         "{}",
@@ -1442,7 +1422,7 @@ fn jobs_check_mutations_at_once_and_report_in_the_same_order() {
         stdout.lines().rev().skip(1).collect::<Vec<_>>().join("\n")
     };
     assert_eq!(report(&parallel), report(&serial));
-    assert_eq!(findings(&parallel).len(), 3);
+    assert_eq!(report(&parallel).matches("\n  + ").count(), 3);
     assert!(
         seconds(&parallel, "total") < seconds(&parallel, "mapped runs"),
         "the mapped runs did not overlap: {}",
@@ -1525,6 +1505,90 @@ fn a_confirmation_also_runs_the_tests_that_were_expected_to_fail() {
         "{}",
         summary(&out)
     );
+}
+
+/// Two lines whose results the tests do not check, and `wait`, given by the caller.
+fn weak_lines(wait: &str) -> TempDir {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let weak = "import os\nimport time\n\n\ndef both(a, b):\n    return a > 1 and b > 1\n\n\n\
+                def total(a):\n    return a + 1\n\n\n";
+    write(dir.path(), "src/weak.py", &format!("{weak}{wait}"));
+    write(
+        dir.path(),
+        "tests/test_weak.py",
+        "from weak import both, total, wait\n\n\ndef test_both():\n    assert both(5, 5)\n\n\n\
+         def test_total():\n    total(1)\n\n\ndef test_wait():\n    wait(1)\n",
+    );
+    write(
+        dir.path(),
+        "pyproject.toml",
+        "[tool.pytest.ini_options]\npythonpath = [\"src\"]\ntestpaths = [\"tests\"]\n",
+    );
+    dir
+}
+
+const WEAK_LINES: &str = "\
+src/weak.py:6: TWK001, TWK003 the tests passed with each change
+  - return a > 1 and b > 1
+  + return a >= 1 and b > 1
+  + return a > 1 or b > 1
+  + return a > 1 and b >= 1
+  executed by: tests/test_weak.py::test_both
+src/weak.py:10: TWK005, TWK006 the tests passed with each change
+  - return a + 1
+  + return None
+  + return a - 1
+  executed by: tests/test_weak.py::test_total
+";
+
+#[test]
+fn the_unnoticed_changes_of_one_line_are_one_finding() {
+    let project = weak_lines("def wait(n): ...\n");
+    for jobs in ["1", "3"] {
+        let out = tooweak(project.path(), &["check", "--jobs", jobs, "src/weak.py"]);
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+        let stdout = text(&out.stdout);
+        assert!(stdout.starts_with(WEAK_LINES), "{stdout}");
+        assert_eq!(findings(&out).len(), 2, "{stdout}");
+        assert!(
+            summary(&out).starts_with(
+                "checked 6 mutations: 1 noticed by the tests, 5 not noticed, 0 without"
+            ),
+            "{}",
+            summary(&out)
+        );
+    }
+}
+
+#[test]
+fn an_interrupted_check_still_prints_the_line_it_found_last() {
+    let project = weak_lines(
+        "def wait(n):\n    while n < 1:\n        open(os.environ[\"WAITS\"], \"w\").close()\n        \
+         time.sleep(0.01)\n",
+    );
+    let waits = project.path().join("waits");
+    let child = command(project.path(), python313(), &["check", "src/weak.py"])
+        .env("WAITS", &waits)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("tooweak starts");
+    let started = Instant::now();
+    while !waits.exists() {
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the waiting mutant never ran"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let sent = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(sent.success());
+    let out = child.wait_with_output().expect("tooweak ends");
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(text(&out.stdout), WEAK_LINES);
 }
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");

@@ -327,6 +327,17 @@ def test_the_useful_share_weighs_each_rule_by_all_its_findings(tmp_path: Path) -
     ) in text
 
 
+def test_a_line_is_useful_when_one_of_its_changes_is(tmp_path: Path) -> None:
+    places = ["1:1 TWK001", "1:5 TWK003", "2:1 TWK001", "3:1 TWK001", "3:5 TWK003", "4:1 TWK001"]
+    keys = [f"src/a.py:{place}" for place in places]
+    base, run = layout(tmp_path, {A: "noticed"}, dict.fromkeys(keys, "missed"))
+    labels = tmp_path / "labels.txt"
+    marks = zip(keys, ("noise", "useful", "noise", "noise"), strict=False)
+    labels.write_text("".join(f"owner/a {key} {'f' * 12} {mark}\n" for key, mark in marks))
+    text, _ = compare_report(run, base, labels=labels)
+    assert "Useful lines: 1/4, 2 of the others with an unlabeled change.\n" in text
+
+
 def test_a_run_without_a_label_has_no_weighted_share(tmp_path: Path) -> None:
     base, run = layout(tmp_path, {A: "missed"}, {A: "missed"})
     text, _ = compare_report(run, base, labels=tmp_path / "none.txt")

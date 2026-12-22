@@ -234,6 +234,7 @@ def compare_report(
     labeled = {"base": [0, 0], "run": [0, 0]}
     unlabeled = 0
     rules: dict[str, list[int]] = {}
+    marks: dict[tuple[str, str], list[str | None]] = {}
     for repository in repositories:
         old, new = side(baseline / "1", repository) or Side(), side(used, repository) or Side()
         old_counts, new_counts = old.counts(), new.counts()
@@ -255,6 +256,7 @@ def compare_report(
             for key, fingerprint in item.findings.items():
                 found = useful(repository, key, fingerprint, known)
                 if name == "run":
+                    marks.setdefault((repository, key.rsplit(":", 1)[0]), []).append(found)
                     counts = rules.setdefault(key.split()[1], [0, 0, 0])
                     counts[0] += found == "useful"
                     counts[1] += found is not None
@@ -271,6 +273,11 @@ def compare_report(
         f"in this run, {unlabeled} unlabeled.\n"
     )
     text += weighted(rules)
+    rest = [line for line in marks.values() if "useful" not in line]
+    text += (
+        f"Useful lines: {share(len(marks) - len(rest), len(marks))}, "
+        f"{sum(None in line for line in rest)} of the others with an unlabeled change.\n"
+    )
     text += measures(used, repositories)
     blocks = False
     for title, old_dir in (("the baseline", baseline / "1"), ("the accepted build", accepted)):

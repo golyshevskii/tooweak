@@ -1,4 +1,4 @@
-//! The seven mutation rules `TWK001`–`TWK007`.
+//! The eight mutation rules `TWK001`–`TWK008`.
 //!
 //! A mutation replaces one byte range of a source file. Its span is the node whose lines decide
 //! whether a test executed it. A `# !TWK00N` comment at the end of the line or alone on the line
@@ -23,6 +23,7 @@ pub(crate) enum Rule {
     Return,
     Arithmetic,
     Call,
+    Flag,
 }
 
 impl fmt::Display for Rule {
@@ -128,7 +129,7 @@ fn suppressed(source: &str, tokens: &Tokens, index: &LineIndex) -> HashMap<u32, 
 }
 
 impl Rule {
-    const ALL: [Rule; 7] = [
+    const ALL: [Rule; 8] = [
         Rule::Boundary,
         Rule::Equality,
         Rule::Logic,
@@ -136,6 +137,7 @@ impl Rule {
         Rule::Return,
         Rule::Arithmetic,
         Rule::Call,
+        Rule::Flag,
     ];
 
     fn from_code(code: &str) -> Option<Rule> {
@@ -254,6 +256,15 @@ impl Finder<'_> {
             self.push(Rule::Arithmetic, range, flipped, node.range);
         }
     }
+
+    fn flags(&mut self, call: &ast::ExprCall) {
+        for argument in call.arguments.iter_source_order() {
+            if let Expr::BooleanLiteral(flag) = argument.value() {
+                let flipped = if flag.value { "False" } else { "True" };
+                self.push(Rule::Flag, flag.range, flipped, call.range());
+            }
+        }
+    }
 }
 
 /// A logging method called on a logger: a name or an attribute called `logging`, `log` or `logger`
@@ -327,6 +338,7 @@ impl<'a> Visitor<'a> for Finder<'_> {
             Expr::BoolOp(node) => self.bool_op(node),
             Expr::Compare(node) => self.compare(node),
             Expr::BinOp(node) => self.bin_op(node),
+            Expr::Call(node) if !is_logging(node) => self.flags(node),
             Expr::UnaryOp(node) if node.op == UnaryOp::Not => {
                 let to = self.next_token(node.start() + TextSize::from(3));
                 self.push(
@@ -358,6 +370,7 @@ mod tests {
     fn rule_codes_follow_the_table() {
         assert_eq!(Rule::Boundary.to_string(), "TWK001");
         assert_eq!(Rule::Call.to_string(), "TWK007");
+        assert_eq!(Rule::Flag.to_string(), "TWK008");
     }
 
     #[test]
@@ -564,6 +577,56 @@ mod tests {
         let mut sorted = found.clone();
         sorted.sort_by_key(|mutation| (mutation.start, mutation.rule));
         assert_eq!(sorted, found);
+    }
+
+    #[test]
+    fn a_true_or_false_argument_flips() {
+        assert_eq!(
+            mutants("x = f(True, a, k=False)\n"),
+            [
+                "TWK008 x = f(False, a, k=False)",
+                "TWK008 x = f(True, a, k=True)"
+            ]
+        );
+        assert_eq!(
+            mutants("x = f(g(True))\n"),
+            ["TWK008 x = f(g(False))"],
+            "an argument belongs to the innermost call"
+        );
+    }
+
+    #[test]
+    fn true_and_false_outside_arguments_stay() {
+        for source in [
+            "x = True\n",
+            "def f(a=True): ...\n",
+            "x = f([True], a or False)[True]\n",
+            "class A(B, frozen=True): ...\n",
+            "def f(a: g(True)): ...\n",
+        ] {
+            let flipped: Vec<String> = mutants(source)
+                .into_iter()
+                .filter(|mutant| mutant.starts_with("TWK008"))
+                .collect();
+            assert!(flipped.is_empty(), "{flipped:?}");
+        }
+    }
+
+    #[test]
+    fn a_flag_of_a_logging_call_stays() {
+        assert!(mutants("logger.error(1, exc_info=True)\n").is_empty());
+    }
+
+    #[test]
+    fn a_flag_is_executed_with_any_line_of_its_call() {
+        let found = mutations("x = f(\n    1,\n    k=True,\n)\n").expect("parses");
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].line, found[0].span), (3, (1, 4)));
+    }
+
+    #[test]
+    fn a_comment_switches_the_flag_rule_off() {
+        assert!(mutants("x = f(True)  # !TWK008\n").is_empty());
     }
 
     #[test]

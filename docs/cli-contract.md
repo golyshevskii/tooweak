@@ -47,6 +47,7 @@ Any other key is an error.
 | `TWK005` | `return <value>` → `return None`, except `return False`, `return 0` and `return {}` |
 | `TWK006` | `+` ↔ `-`, `*` ↔ `/` |
 | `TWK007` | a call statement → `pass`, except logging calls |
+| `TWK008` | `True` ↔ `False` as an argument, except of a logging call |
 
 A logging call is `debug`, `info`, `warning`, `error`, `exception`, `critical` or `log` on a name
 or attribute called `logging`, `log` or `logger` (any case, optional leading underscore), or on a
@@ -77,11 +78,12 @@ control repeats, or tests that did not run give no reliable answer.
 Ctrl-C, `SIGTERM` or `SIGHUP` kills the running tests with the processes in their process group and exits
 `2`; a second one exits `2` at once, without waiting for them.
 
-A finding shows the line before and after the change and up to three of the tests that
-executed it, with the number of the others. The last line of stdout counts checked changes by
-verdict, the noticed ones only by a collection error in parentheses when there are any, and
-changes no test executed, with the time of the first run, the number and summed time of the runs
-with the mapped tests and of the confirmation and control runs, and the time of the whole check.
+A finding is one line of code: the rules, the line before, the line after each change the tests did
+not notice, and up to three of the tests that executed it, with the number of the others. The last
+line of stdout counts checked changes by verdict, the noticed ones only by a collection error in
+parentheses when there are any, and changes no test executed, with the time of the first run, the
+number and summed time of the runs with the mapped tests and of the confirmation and control runs,
+and the time of the whole check.
 
 ## Parallel checks
 

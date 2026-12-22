@@ -70,6 +70,12 @@ struct Place {
     tests: Vec<String>,
 }
 
+impl Place {
+    fn shares_line(&self, other: &Place) -> bool {
+        self.path == other.path && self.mutation.line == other.mutation.line
+    }
+}
+
 /// The runs made for the verdicts and the time they took, summed.
 #[derive(Debug, Default, Clone, Copy)]
 struct Spent {
@@ -382,6 +388,7 @@ fn judge_all(
     let progress = std::io::stderr().is_terminal();
     let mut tally = Tally::default();
     let mut failure = None;
+    let mut line: Vec<&Place> = Vec::new();
     let (sender, receiver) = mpsc::channel();
     thread::scope(|scope| -> Result<(), String> {
         for space in spaces {
@@ -408,6 +415,9 @@ fn judge_all(
             while let Some(judged) = done.get_mut(reported).and_then(Option::take) {
                 let place = &shared.places[reported];
                 reported += 1;
+                if line.first().is_some_and(|first| !first.shares_line(place)) {
+                    print_finding(out, dir, &mut line)?;
+                }
                 let label = format!(
                     "{}:{}: {}",
                     shown(dir, &place.path),
@@ -431,9 +441,7 @@ fn judge_all(
                     }
                     Verdict::Survived => {
                         tally.missed += 1;
-                        let text = place.mutation.apply(&place.source);
-                        writeln!(out, "{}", finding(&label, &text, place))
-                            .map_err(|error| error.to_string())?;
+                        line.push(place);
                     }
                     Verdict::Unknown(_, reason) => {
                         tally.unknown += 1;
@@ -442,9 +450,19 @@ fn judge_all(
                 }
             }
         }
-        Ok(())
+        print_finding(out, dir, &mut line)
     })?;
     failure.map_or(Ok(tally), Err)
+}
+
+/// Prints the unnoticed mutations of one line as one finding and forgets them.
+fn print_finding(out: &mut impl Write, dir: &Path, line: &mut Vec<&Place>) -> Result<(), String> {
+    let Some(first) = line.first() else {
+        return Ok(());
+    };
+    let text = finding(&shown(dir, &first.path), line);
+    line.clear();
+    writeln!(out, "{text}").map_err(|error| error.to_string())
 }
 
 /// What judging one mutation found, and the runs it took.
@@ -834,16 +852,38 @@ fn verdict(ran: &Ran, expected: &[String]) -> Verdict {
     Verdict::Survived
 }
 
-fn finding(label: &str, mutated: &str, place: &Place) -> String {
-    let index = place.mutation.line as usize - 1;
-    let before = place.source.lines().nth(index).unwrap_or_default().trim();
-    let after = mutated.lines().nth(index).unwrap_or_default().trim();
-    let mut text =
-        format!("{label} the tests passed with this change\n  - {before}\n  + {after}\n");
-    let shown = place.tests.len().min(3);
-    let _ = write!(text, "  executed by: {}", place.tests[..shown].join(", "));
-    if place.tests.len() > shown {
-        let _ = write!(text, " and {} more", place.tests.len() - shown);
+/// One finding: the unnoticed mutations of one line of `path`, each with its own changed line.
+fn finding(path: &str, line: &[&Place]) -> String {
+    let number = line[0].mutation.line;
+    let nth = |text: &str| {
+        let found = text.lines().nth(number as usize - 1);
+        found.unwrap_or_default().trim().to_owned()
+    };
+    let (mut rules, mut tests) = (Vec::new(), Vec::new());
+    let mut seen = BTreeSet::new();
+    let mut changes = String::new();
+    for place in line {
+        let rule = place.mutation.rule.to_string();
+        if !rules.contains(&rule) {
+            rules.push(rule);
+        }
+        let _ = writeln!(changes, "  + {}", nth(&place.mutation.apply(&place.source)));
+        for test in &place.tests {
+            if seen.insert(test) {
+                tests.push(test.as_str());
+            }
+        }
+    }
+    let change = if line.len() == 1 { "this" } else { "each" };
+    let mut text = format!(
+        "{path}:{number}: {} the tests passed with {change} change\n  - {}\n{changes}",
+        rules.join(", "),
+        nth(&line[0].source)
+    );
+    let shown = tests.len().min(3);
+    let _ = write!(text, "  executed by: {}", tests[..shown].join(", "));
+    if tests.len() > shown {
+        let _ = write!(text, " and {} more", tests.len() - shown);
     }
     text
 }
@@ -969,7 +1009,7 @@ mod tests {
             tests: ["t1", "t2", "t3", "t4", "t5"].map(String::from).to_vec(),
         };
         assert_eq!(
-            finding("a.py:1: TWK004", "x = b\n", &place),
+            finding("a.py", &[&place]),
             "a.py:1: TWK004 the tests passed with this change\n  - x = a or b\n  + x = b\n  executed by: t1, t2, t3 and 2 more"
         );
     }

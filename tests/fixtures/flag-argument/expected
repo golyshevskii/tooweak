@@ -1,0 +1,4 @@
+# A flag of a call is flipped: one test sees the order change, no test has lists of different
+# lengths.
+src/labels.py:2 TWK008 noticed
+src/labels.py:6 TWK008 missed

@@ -59,9 +59,33 @@ def test_each_finding_gets_its_key_and_the_fingerprint_of_its_lines() -> None:
     assert other[0].split()[-1] != first.split()[-1]
 
 
+def test_each_change_of_a_line_reported_as_one_finding_gets_its_own_fingerprint() -> None:
+    stdout = (
+        "src/a.py:2: TWK001, TWK003 the tests passed with each change\n  - a < b and c\n  + a <= b and c\n"
+        "  + a < b or c\n  + a < b and not c\n  executed by: t\n"
+    ) + FINDING.format(line=9, before="return a < b", after="return a <= b")
+    places = ["src/a.py:2:1 TWK001", "src/a.py:2:7 TWK003", "src/a.py:2:9 TWK003", "src/a.py:9:12 TWK001"]
+    found = findings(stdout, "".join(f"{place} missed\n" for place in places))
+    assert [line.rsplit(" ", 1)[0] for line in found] == places
+    alone = findings(FINDING.format(line=2, before="a < b and c", after="a <= b and c"), "src/a.py:2:1 TWK001 missed\n")
+    assert found[0] == alone[0]
+    assert len({line.split()[-1] for line in found}) == 4
+
+
+def test_verdicts_in_another_order_than_the_changes_of_a_line_are_an_error() -> None:
+    stdout = "src/a.py:2: TWK001, TWK003 the tests passed with each change\n  - a\n  + b\n  + c\n  executed by: t\n"
+    with pytest.raises(ValueError, match="the finding at src/a.py:2 is not src/a.py:2:7 TWK003, src/a.py:2:1 TWK001"):
+        findings(stdout, "src/a.py:2:7 TWK003 missed\nsrc/a.py:2:1 TWK001 missed\n")
+
+
+def test_a_changed_line_with_a_unicode_line_separator_is_one_change() -> None:
+    stdout = FINDING.format(line=2, before='f(True, "a\u2028b")', after='f(False, "a\u2028b")')
+    assert len(findings(stdout, "src/a.py:2:3 TWK001 missed\n")) == 1
+
+
 def test_findings_that_do_not_match_the_verdicts_are_an_error() -> None:
     stdout = FINDING.format(line=3, before="x", after="y")
-    with pytest.raises(ValueError, match="1 findings printed, 2 missed in the verdicts"):
+    with pytest.raises(ValueError, match="1 changes printed, 2 missed in the verdicts"):
         findings(stdout, "src/a.py:3:1 TWK001 missed\nsrc/a.py:4:1 TWK001 missed\n")
     with pytest.raises(ValueError, match="the finding at src/a.py:3 is not src/a.py:4:1 TWK001"):
         findings(stdout, "src/a.py:4:1 TWK001 missed\n")

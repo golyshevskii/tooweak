@@ -42,7 +42,8 @@ SET_LIMITS = {"reference": 120.0, "random": 600.0, "full": None}
 AT_ONCE = 5
 SUMMARY = re.compile(r"^checked (?P<checked>\d+) mutations: .* total (?P<total>[\d.]+)s$", re.MULTILINE)
 FINDING = re.compile(
-    r"^(?P<path>.+):(?P<line>\d+): (?P<rule>TWK\d{3}) the tests passed with this change\n  - (?P<before>.*)\n  \+ (?P<after>.*)$",
+    r"^(?P<path>.+):(?P<line>\d+): (?P<rules>TWK\d{3}(?:, TWK\d{3})*) the tests passed with (?:this|each) change\n"
+    r"  - (?P<before>.*)\n(?P<after>(?:  \+ .*\n)+)",
     re.MULTILINE,
 )
 SCRIPT = """
@@ -97,18 +98,22 @@ def outcome(code: int | None, stdout: str, verdicts: bool = True) -> str:
 
 
 def findings(stdout: str, verdicts: str) -> list[str]:
-    """Return `<key> <fingerprint>` of each printed finding, the fingerprint hashing its line before and after."""
-    printed = list(FINDING.finditer(stdout))
+    """Return `<key> <fingerprint>` of each printed change, the fingerprint hashing its line before and after."""
+    printed = [(match, match["after"][4:-1].split("\n  + ")) for match in FINDING.finditer(stdout)]
+    count = sum(len(changes) for _, changes in printed)
     missed = [line.removesuffix(" missed") for line in verdicts.splitlines() if line.endswith(" missed")]
-    if len(printed) != len(missed):
-        raise ValueError(f"{len(printed)} findings printed, {len(missed)} missed in the verdicts")
+    if count != len(missed):
+        raise ValueError(f"{count} changes printed, {len(missed)} missed in the verdicts")
     lines = []
-    for match, found in zip(printed, missed, strict=True):
-        path, line, _ = found.split()[0].rsplit(":", 2)
-        if (path, line, found.split()[1]) != (match["path"], match["line"], match["rule"]):
-            raise ValueError(f"the finding at {match['path']}:{match['line']} is not {found}")
-        text = f"{match['before']}\n{match['after']}".encode()
-        lines.append(f"{found} {hashlib.sha256(text).hexdigest()[:12]}")
+    for match, changes in printed:
+        found, missed = missed[: len(changes)], missed[len(changes) :]
+        place = f"{match['path']}:{match['line']}"
+        rules = ", ".join(dict.fromkeys(one.split()[1] for one in found))
+        if {one.split()[0].rsplit(":", 1)[0] for one in found} != {place} or rules != match["rules"]:
+            raise ValueError(f"the finding at {place} is not {', '.join(found)}")
+        for one, after in zip(found, changes, strict=True):
+            text = f"{match['before']}\n{after}".encode()
+            lines.append(f"{one} {hashlib.sha256(text).hexdigest()[:12]}")
     return lines
 
 

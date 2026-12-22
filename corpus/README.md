@@ -92,6 +92,9 @@ To accept a build, move the directory of its run to `accepted/`.
 
 ## Labels
 
+Here a finding is one change the tests did not notice; `tooweak check` prints those of one line together.
+The report also gives the share of useful lines: a line is useful when one of its changes is.
+
 `labels.txt` holds one line for each finding of the first baseline run or the accepted build. After a
 build is accepted, label its new findings and delete the lines neither prints: the file never outgrows
 the findings of these two. A label counts only while the finding's fingerprint, the hash of its line
