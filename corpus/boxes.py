@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import IO
 
 HERE = Path(__file__).resolve().parent
+LOCK = Path.home() / ".cache" / "tooweak" / "corpus.lock"
 IMAGE = "tooweak-corpus"
 NETWORK = "corpus-inner"
 PROXY_CONTAINER = "corpus-proxy"
@@ -101,9 +102,13 @@ def must(*args: str) -> str:
     return done.stdout
 
 
-def hold(path: Path = HERE / "out" / "corpus.lock") -> IO[str]:
-    """Take the corpus lock, held while the returned file is open: runs and preparations share the record volumes."""
-    path.parent.mkdir(exist_ok=True)
+def hold(path: Path = LOCK) -> IO[str]:
+    """
+    Take the corpus lock, held while the returned file is open.
+
+    Runs and preparations share the record volumes, those of every checkout on the machine.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
     handle = path.open("w")
     try:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)

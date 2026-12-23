@@ -32,7 +32,7 @@ A record changes only by an amendment that names the reason; a poor result of to
 
 Docker is required; the first preparation downloads about 2 GB. A report needs the
 [baseline](#baseline-and-accepted-build) of this machine. One `prepare.py` or `run.py` runs at a
-time. Keep the machine awake (`caffeinate -s`): a sleep can change a verdict.
+time on a machine, whatever the checkout. Keep the machine awake (`caffeinate -s`): a sleep can change a verdict.
 
 ```console
 $ uv run --no-project python corpus/prepare.py

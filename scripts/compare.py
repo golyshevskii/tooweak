@@ -25,7 +25,7 @@ LINE = re.compile(
 SECTIONS = ["Blocks", "Improvement", "Needs a human"]
 
 
-class Unreadable(Exception):
+class Unreadable(ValueError):
     """An input the report cannot trust."""
 
 
@@ -105,7 +105,9 @@ def label(key: tuple[str, int, int, str]) -> str:
 
 
 def same_runs(old_path: Path, new_path: Path) -> None:
-    """Raise `Unreadable` unless two directories hold verdicts files of the same, nonempty set of runs."""
+    """Raise `Unreadable` unless two files, or two directories with the same, nonempty set of runs, are given."""
+    if old_path.is_dir() != new_path.is_dir():
+        raise Unreadable(f"{old_path} and {new_path} must be two files or two directories")
     if not (old_path.is_dir() and new_path.is_dir()):
         return
     old, new = ({file.name for file in runs(path)} for path in (old_path, new_path))
