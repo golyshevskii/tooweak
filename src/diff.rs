@@ -56,6 +56,9 @@ pub(crate) fn changes(dir: &Path, rev: &str) -> Result<BTreeMap<PathBuf, FileCha
             "-U0",
             "--no-color",
             "--no-ext-diff",
+            "--no-textconv",
+            "--text",
+            "--inter-hunk-context=0",
             "--src-prefix=a/",
             "--dst-prefix=b/",
             base.trim_end(),
@@ -98,6 +101,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")
         .args(args)
         .current_dir(dir)
+        .env_remove("GIT_DIFF_OPTS")
         .output()
         .map_err(|error| format!("cannot run git: {error}"))?;
     if !out.status.success() {

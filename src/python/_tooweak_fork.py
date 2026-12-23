@@ -96,7 +96,7 @@ class Server:
         self.install = install
         self.socket = os.environ["TOOWEAK_SERVE"]
         with open(os.environ["TOOWEAK_FILES"], encoding="utf-8") as file:
-            self.files = set(file.read().splitlines())
+            self.files = set(file.read().split("\n"))
         self.real: dict[str, str] = {}
         self.ran: dict[str, set[int]] = {}
         self.holders: dict[str, list[tuple[object, types.CodeType]]] | None = None

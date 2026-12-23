@@ -250,7 +250,7 @@ fn reports_only_the_mutation_no_test_notices() {
     );
     assert!(
         summary(&out).contains(", 11 mapped runs ")
-            && summary(&out).contains(", 4 confirmation runs "),
+            && summary(&out).contains(", 5 confirmation runs "),
         "{stdout}"
     );
     let runs = fs::read_to_string(&log).expect("the tests logged their runs");
@@ -262,10 +262,10 @@ fn reports_only_the_mutation_no_test_notices() {
             .or_default() += 1;
     }
     let full = tests_per_run.values().filter(|count| **count == 7).count();
-    assert_eq!(tests_per_run.len(), 16, "{runs}");
+    assert_eq!(tests_per_run.len(), 17, "{runs}");
     assert_eq!(
-        full, 1,
-        "only the baseline runs all seven tests: a confirmation skips the tests its mapped run \
+        full, 2,
+        "only the baseline and the last control run all seven tests: a confirmation skips the tests its mapped run \
          passed: {runs}"
     );
     assert_eq!(snapshot(dir), before, "the project changed");
@@ -716,7 +716,7 @@ fn a_hanging_mutation_is_killed_with_its_children_and_only_timeouts_exit_two() {
 }
 
 #[test]
-fn an_interrupt_kills_the_tests_and_leaves_the_project_unchanged() {
+fn an_interrupt_sent_twice_kills_the_tests_and_leaves_the_project_unchanged() {
     let (project, pid_dir) = hanging_project();
     let before = snapshot(project.path());
     let verdicts = pid_dir.with_extension("verdicts");
@@ -737,12 +737,13 @@ fn an_interrupt_kills_the_tests_and_leaves_the_project_unchanged() {
     }
     assert!(
         !verdicts.exists(),
-        "a check still running has a verdicts file that a second signal would leave behind"
+        "a check still running has a verdicts file"
     );
-    let sent = Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
+    let twice = format!("kill -INT {0}; sleep 0.01; kill -INT {0}", child.id());
+    let sent = Command::new("sh")
+        .args(["-c", &twice])
         .status()
-        .expect("kill runs");
+        .expect("sh runs");
     assert!(sent.success());
     let out = child.wait_with_output().expect("tooweak ends");
     assert!(
@@ -956,6 +957,41 @@ fn diff_outside_test_bodies_changes_every_test_of_the_file() {
 }
 
 #[test]
+fn diff_does_not_depend_on_the_attributes_and_settings_of_git() {
+    let repo = repository();
+    let dir = repo.path();
+    edit(dir, "src/shop/cart.py", "else total", "else (total)");
+    let plain = tooweak(dir, &["check", "--diff", "main"]);
+    assert_ne!(checked(&plain), "checked 0 mutations");
+    write(dir, ".gitattributes", "*.py -diff\n");
+    let binary = tooweak(dir, &["check", "--diff", "main"]);
+    assert_eq!(
+        checked(&binary),
+        checked(&plain),
+        "{}",
+        text(&binary.stdout)
+    );
+    fs::remove_file(dir.join(".gitattributes")).expect("removed");
+    let tax = "def two(a, b):\n    x = a + b\n    y = a + b\n    z = a + b\n    return x, y, z\n";
+    write(dir, "src/shop/two.py", tax);
+    write(
+        dir,
+        "tests/test_two.py",
+        "from shop.two import two\n\n\ndef test_two() -> None:\n    assert two(1, 2)\n",
+    );
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "--quiet", "-m", "two"]);
+    edit(dir, "src/shop/two.py", "x = a + b", "x = b + a");
+    edit(dir, "src/shop/two.py", "z = a + b", "z = b + a");
+    git(dir, &["config", "diff.interHunkContext", "5"]);
+    let out = tooweak(dir, &["check", "--diff", "HEAD", "src/shop/two.py"]);
+    assert_eq!(
+        findings(&out),
+        ["src/shop/two.py:2: TWK006", "src/shop/two.py:4: TWK006"]
+    );
+}
+
+#[test]
 fn diff_names_the_missing_history_of_a_shallow_clone_only() {
     let repo = repository();
     let dir = repo.path();
@@ -1033,6 +1069,37 @@ fn a_session_that_crashes_after_its_tests_is_no_answer() {
 }
 
 #[test]
+fn a_confirmation_that_crashes_after_its_tests_is_no_answer() {
+    let project = project();
+    let dir = project.path();
+    write(
+        dir,
+        "src/shop/double.py",
+        "def double(x):\n    return x * 2\n",
+    );
+    write(
+        dir,
+        "tests/conftest.py",
+        "def pytest_sessionfinish(session):\n    if [item.name for item in session.items] == ['test_skipped']:\n        raise RuntimeError('boom')\n",
+    );
+    for name in ["test_cart.py", "test_config.py", "test_tax.py"] {
+        fs::remove_file(dir.join("tests").join(name)).expect("removed");
+    }
+    write(
+        dir,
+        "tests/test_double.py",
+        "import pytest\nfrom shop.double import double\n\n\ndef test_double():\n    double(2)\n\n\n@pytest.mark.skip\ndef test_skipped():\n    pass\n",
+    );
+    let out = tooweak(dir, &["check", "--jobs", "2", "src/shop/double.py"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
+    assert!(
+        text(&out.stderr).contains("pytest did not finish its session"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
 fn a_single_line_function_counts_as_executed() {
     let project = project();
     let dir = project.path();
@@ -1045,6 +1112,122 @@ fn a_single_line_function_counts_as_executed() {
     let out = tooweak(dir, &["check", "src/shop/one.py"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
     assert_eq!(findings(&out), ["src/shop/one.py:1: TWK005"]);
+}
+
+#[test]
+fn a_mutation_that_breaks_the_tests_for_good_is_not_a_green_check() {
+    for (fast, jobs) in [("true", "1"), ("false", "1"), ("false", "2")] {
+        let project = project();
+        let dir = project.path();
+        for name in ["test_cart.py", "test_config.py", "test_tax.py"] {
+            fs::remove_file(dir.join("tests").join(name)).expect("removed");
+        }
+        write(dir, "dev.db", "data");
+        write(
+            dir,
+            "src/shop/store.py",
+            "import os\n\n\ndef reset(sure):\n    if sure:\n        os.remove(\"dev.db\")\n\n\n\
+             def total(a, b):\n    return a + b\n",
+        );
+        write(
+            dir,
+            "tests/conftest.py",
+            "import pytest\n\n\n@pytest.fixture(autouse=True)\ndef db():\n    open(\"dev.db\").close()\n",
+        );
+        write(
+            dir,
+            "tests/test_store.py",
+            "from shop.store import reset, total\n\n\ndef test_reset():\n    reset(False)\n\n\n\
+             def test_total():\n    total(1, 2)\n",
+        );
+        let config = fs::read_to_string(dir.join("pyproject.toml")).expect("readable");
+        write(
+            dir,
+            "pyproject.toml",
+            &format!("{config}\n[tool.tooweak]\nfast-mode = {fast}\n"),
+        );
+        let out = tooweak(dir, &["check", "--jobs", jobs, "src/shop/store.py"]);
+        assert!(!dir.join("dev.db").exists(), "the mutation did not run");
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "fast-mode = {fast}, --jobs {jobs}: {}",
+            text(&out.stdout)
+        );
+        assert!(
+            text(&out.stderr).contains("fail without any mutation"),
+            "{}",
+            text(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn a_failure_under_one_mutation_does_not_choose_the_tests_of_the_next() {
+    let project = project();
+    let dir = project.path();
+    let config = fs::read_to_string(dir.join("pyproject.toml")).expect("readable");
+    write(
+        dir,
+        "pyproject.toml",
+        &format!(
+            "{config}\n[tool.tooweak]\nfast-mode = false\npytest = [\"python\", \"-m\", \"pytest\", \"--lf\"]\n"
+        ),
+    );
+    let out = tooweak(dir, &["check"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert_eq!(findings(&out), ["src/shop/config.py:5: TWK004"]);
+    assert!(summary(&out).starts_with("checked 11 mutations: 10 noticed"));
+}
+
+#[test]
+fn a_module_that_holds_doctests_is_still_checked() {
+    let project = project();
+    let dir = project.path();
+    write(
+        dir,
+        "src/shop/price.py",
+        "def price(total):\n    \"\"\"\n    >>> price(1)\n    2\n    \"\"\"\n    return total + 1\n",
+    );
+    let config = fs::read_to_string(dir.join("pyproject.toml")).expect("readable");
+    write(
+        dir,
+        "pyproject.toml",
+        &format!(
+            "{config}\n[tool.tooweak]\npytest = [\"python\", \"-m\", \"pytest\", \"--doctest-modules\", \"src\", \"tests\"]\n"
+        ),
+    );
+    let out = tooweak(dir, &["check", "src/shop/price.py"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(
+        summary(&out).starts_with("checked 2 mutations: 2 noticed by the tests"),
+        "{}",
+        summary(&out)
+    );
+}
+
+#[test]
+fn a_report_file_of_the_command_is_left_alone() {
+    let project = project();
+    let dir = project.path();
+    let config = fs::read_to_string(dir.join("pyproject.toml")).expect("readable");
+    write(dir, "junit.xml", "kept");
+    for fast in ["true", "false"] {
+        write(
+            dir,
+            "pyproject.toml",
+            &format!(
+                "{config}\n[tool.tooweak]\nfast-mode = {fast}\npytest = [\"python\", \"-m\", \"pytest\", \"--junitxml=junit.xml\"]\n"
+            ),
+        );
+        let out = tooweak(dir, &["check", "src/shop/config.py"]);
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+        assert_eq!(
+            fs::read_to_string(dir.join("junit.xml")).expect("readable"),
+            "kept",
+            "fast-mode = {fast}"
+        );
+    }
 }
 
 #[test]
@@ -1243,7 +1426,10 @@ fn mutations_that_break_the_collection_of_one_file_share_one_control_run() {
         ),
         "{line}"
     );
-    assert!(line.contains(", 1 confirmation runs "), "{line}");
+    assert!(
+        line.contains(", 2 confirmation runs "),
+        "one control for the file and the last one: {line}"
+    );
 }
 
 #[test]
@@ -1283,9 +1469,9 @@ fn a_mutant_run_stops_at_the_first_failing_test() {
     );
     assert_eq!(
         recorded.lines().count(),
-        4,
-        "both tests notice both mutations, in either order: two runs in the baseline, then one \
-         per mutant run"
+        6,
+        "both tests notice both mutations, in either order: two runs in the baseline, one per \
+         mutant run, two in the last control"
     );
     let config = fs::read_to_string(dir.join("pyproject.toml")).expect("readable");
     for (pytest, serial) in [
@@ -1312,7 +1498,7 @@ fn a_mutant_run_stops_at_the_first_failing_test() {
         if serial {
             assert_eq!(
                 recorded.lines().count(),
-                4,
+                6,
                 "the command's own --maxfail won"
             );
         }
@@ -1463,8 +1649,8 @@ fn a_mutant_run_starts_with_the_fastest_mapped_test() {
     );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(
-        recorded, "slow\n",
-        "the fast test noticed each mutation before the slow one ran"
+        recorded, "slow\nslow\n",
+        "the baseline and the last control: the fast test noticed each mutation before the slow one ran"
     );
 }
 
@@ -1479,8 +1665,9 @@ fn a_mutant_run_starts_with_the_test_that_noticed_the_last_mutation_of_the_file(
     );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(
-        recorded, "fast\nfast\n",
-        "the baseline and the first mutation run the fast test; the second starts with the killer"
+        recorded, "fast\nfast\nfast\n",
+        "the baseline, the first mutation and the last control run the fast test; the second mutation \
+         starts with the killer"
     );
 }
 
@@ -1543,7 +1730,8 @@ fn jobs_check_mutations_at_once_and_report_in_the_same_order() {
     assert_eq!(report(&parallel), report(&serial));
     assert_eq!(report(&parallel).matches("\n  + ").count(), 3);
     assert!(
-        seconds(&parallel, "total") < seconds(&parallel, "mapped runs"),
+        seconds(&parallel, "total") - seconds(&parallel, "baseline")
+            < seconds(&parallel, "mapped runs"),
         "the mapped runs did not overlap: {}",
         summary(&parallel)
     );

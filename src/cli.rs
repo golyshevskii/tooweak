@@ -27,7 +27,7 @@ Settings: [tool.tooweak] in ./pyproject.toml
 A line ending in `# !TWK00N`, or below a comment line holding it, is not changed by rule TWK00N.
 
 Exit codes: 0 no change went unnoticed, 1 at least one did,
-2 no reliable answer at all (the reason is on stderr).";
+2 the check failed or no change got a reliable answer (the reason is on stderr).";
 
 /// Every option the parser accepts; the help text must name each.
 #[cfg(test)]

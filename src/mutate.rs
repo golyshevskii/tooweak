@@ -121,7 +121,8 @@ fn suppressed(source: &str, tokens: &Tokens, index: &LineIndex) -> HashMap<u32, 
             .trim()
             .is_empty();
         let target = if alone { line + 1 } else { line };
-        for word in source[token.range()].split(|c: char| c.is_whitespace() || c == '#') {
+        for word in source[token.range()].split(|c: char| c.is_whitespace() || c == '#' || c == ',')
+        {
             if let Some(rule) = word.strip_prefix('!').and_then(Rule::from_code) {
                 off.entry(target).or_default().push(rule);
             }
@@ -594,6 +595,7 @@ mod tests {
             .collect();
         assert_eq!(found, ["1:TWK004", "1:TWK003", "3:TWK001", "4:TWK001"]);
         assert!(mutants("\u{feff}# !TWK005\ndef f(): return 1\n").is_empty());
+        assert!(mutants("x = a or b  # !TWK003, !TWK004\n").is_empty());
     }
 
     #[test]

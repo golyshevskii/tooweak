@@ -12,6 +12,8 @@ and how much each costs.
 5. **`--jobs <n>`** checks `n` changes at once, without fast mode when `n` is above 1. Off by default: tests that share a
    port, a file or a service can fail each other.
 
+When a new process noticed a change, a check ends with one more run of every test, without a change.
+
 ## Measurements
 
 ```console
@@ -42,8 +44,9 @@ Seconds for a whole check, median of three runs, on a 10-core arm64 Mac with Pyt
 | `shared` | 7.5 | 63.9 | 61.7 | 25.2 | 9.5 | 17.6 | 13.3 |
 | `hot` | 2.6 | 45.2 | 32.9 | 32.0 | 28.4 | 18.0 | 11.1 |
 
-The verdicts are the same in every column. Fast mode gains little where each fork pays a slow session
-fixture or most changes go unnoticed, and nothing under `xdist`; there `--jobs` helps more.
+Measured before that last run was added: it adds about one first run to a check without fast mode.
+The verdicts are the same in every column. Fast mode gains little where each fork pays a slow
+session fixture or most changes go unnoticed, and nothing under `xdist`; there `--jobs` helps more.
 
 `--verdicts DIR` saves the verdicts of every run and fails when two repeats of a load disagree; see
 [verdicts.md](verdicts.md) for comparing two builds.

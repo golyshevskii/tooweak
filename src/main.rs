@@ -20,8 +20,9 @@ use cli::Command;
 
 /// Exit codes: `0` and `1` from `check`, `0` for `--help` and `--version`, `2` for any error.
 ///
-/// A stdout whose reader went away (`tooweak --help | head -0`) is success, not a panic. The first
-/// SIGINT, SIGTERM or SIGHUP stops the check and kills its tests; a second one exits at once with 2.
+/// A stdout whose reader went away (`tooweak --help | head -0`) is success, not a panic. SIGINT,
+/// SIGTERM or SIGHUP stops the check and kills its tests. A second one changes nothing: `timeout` and a
+/// wrapper like `uv run` can send two at once, and an exit before the kill would leave the tests running.
 fn main() -> ExitCode {
     let text = match cli::parse(std::env::args_os().skip(1)) {
         Ok(Command::Help) => format!("{}\n", cli::USAGE),
@@ -33,13 +34,7 @@ fn main() -> ExitCode {
                 signal_hook::consts::SIGTERM,
                 signal_hook::consts::SIGHUP,
             ] {
-                let registered = signal_hook::flag::register_conditional_shutdown(
-                    signal,
-                    2,
-                    Arc::clone(&interrupted),
-                )
-                .and_then(|_| signal_hook::flag::register(signal, Arc::clone(&interrupted)));
-                if let Err(error) = registered {
+                if let Err(error) = signal_hook::flag::register(signal, Arc::clone(&interrupted)) {
                     eprintln!("error: cannot handle signal {signal}: {error}");
                     return ExitCode::from(2);
                 }

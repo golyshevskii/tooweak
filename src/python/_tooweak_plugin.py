@@ -43,7 +43,7 @@ def _read_lines(variable: str) -> list[str] | None:
     if path is None:
         return None
     with open(path, encoding="utf-8") as file:
-        return [line for line in file.read().splitlines() if line]
+        return [line for line in file.read().split("\n") if line]
 
 
 def _span(item: pytest.Item) -> list[int] | None:
@@ -174,7 +174,8 @@ class Probe:
     def pytest_collection_modifyitems(self, config: pytest.Config, items: list[pytest.Item]) -> None:
         if self.files is not None:
             for item in items:
-                self.tests[item.nodeid] = {"path": os.path.realpath(item.path), "span": _span(item)}
+                if hasattr(item, "function"):
+                    self.tests[item.nodeid] = {"path": os.path.realpath(item.path), "span": _span(item)}
         if self.select is not None:
             order = {test: index for index, test in enumerate(self.select)}
             dropped = [item for item in items if item.nodeid not in order]
@@ -292,4 +293,5 @@ def pytest_configure(config: pytest.Config) -> None:
         os.environ.pop("TOOWEAK_SERVE", None)
     if os.environ.get("TOOWEAK_TARGET"):
         config.option.maxfail = 1
+    config.option.xmlpath = None
     config.pluginmanager.register(Probe(worker), "tooweak-probe")

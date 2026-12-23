@@ -25,6 +25,9 @@ You need Python 3.12 or newer with pytest, on macOS or Linux, and tests that pas
 > **The changed code really runs.** A reversed condition can delete files or send real requests. Keep
 > files, databases and services you cannot lose out of reach of your tests.
 
+Wheels are ready for macOS on Apple silicon and for Linux with glibc on x86-64 and ARM64. Elsewhere, as on
+an Intel Mac or Alpine, the installer builds `tooweak` from source and needs Rust 1.98.
+
 Add `tooweak` next to pytest with [**uv**](https://docs.astral.sh/uv/), and check what your branch
 changed since `main`:
 
