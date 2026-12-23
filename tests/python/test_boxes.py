@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from boxes import OFFLINE, ONLINE, PROBE, PROXY, Failed, hold
+from boxes import HERE, LOCK, OFFLINE, ONLINE, PROBE, PROXY, Failed, hold
 
 ROOT = ["runs as root"] if os.getuid() == 0 else []
 
@@ -64,6 +64,10 @@ def test_every_proxy_variable_is_set_explicitly_in_both_modes() -> None:
     assert variables(OFFLINE) == dict.fromkeys(names, "")
     assert variables(ONLINE) == {**dict.fromkeys(names, ""), "https_proxy": PROXY, "HTTPS_PROXY": PROXY}
     assert OFFLINE[:2] == ["--network", "none"]
+
+
+def test_every_checkout_takes_the_same_lock_as_they_share_the_volumes() -> None:
+    assert not LOCK.is_relative_to(HERE.parent)
 
 
 def test_a_second_prepare_or_run_waits_for_none_and_is_refused(tmp_path: Path) -> None:

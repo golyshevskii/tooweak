@@ -171,6 +171,15 @@ def test_directories_with_different_runs_exit_two(tmp_path: Path, old_runs: list
     )
 
 
+def test_a_file_and_a_directory_exit_two(tmp_path: Path) -> None:
+    for side, verdict in (("old", "noticed"), ("new", "missed")):
+        (tmp_path / side).mkdir()
+        (tmp_path / side / "fast.verdicts").write_text(f"a.py:1:5 TWK001 {verdict}\n")
+    done = compare(tmp_path / "old" / "fast.verdicts", tmp_path / "new")
+    assert (done.returncode, done.stdout) == (2, "")
+    assert "two files or two directories" in done.stderr
+
+
 def test_a_path_with_spaces_is_read(tmp_path: Path) -> None:
     old, new = files(tmp_path, "my code/m.py:2:12 TWK005 noticed\n", "my code/m.py:2:12 TWK005 missed\n")
     done = compare(old, new)

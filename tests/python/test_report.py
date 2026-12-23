@@ -237,6 +237,20 @@ def test_without_a_baseline_the_report_says_how_to_take_it(tmp_path: Path) -> No
         compare_report(run, tmp_path / "empty")
 
 
+def test_the_command_exits_two_on_an_unreadable_verdicts_file(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[2]
+    for name in ("corpus", "scripts"):
+        (tmp_path / name).mkdir()
+        for file in (root / name).glob("*.py"):
+            shutil.copy(file, tmp_path / name)
+    _, run = layout(tmp_path / "corpus", {A: "noticed"}, {A: "noticed"})
+    (run / "1" / "owner-a.verdicts").write_text("cut\n")
+    script = tmp_path / "corpus" / "report.py"
+    done = subprocess.run([sys.executable, str(script), str(run)], capture_output=True, text=True, check=False)
+    assert (done.returncode, done.stdout) == (2, "")
+    assert "unreadable line 1: cut" in done.stderr
+
+
 def test_a_verdicts_file_the_record_declares_but_lacks_is_an_error(tmp_path: Path) -> None:
     base, run = layout(tmp_path, {A: "noticed"}, {A: "missed"}, {A: "missed"})
     (run / "1" / "owner-a.verdicts").unlink()
