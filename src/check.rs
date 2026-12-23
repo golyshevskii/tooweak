@@ -121,8 +121,8 @@ pub(crate) fn check(
     }
 }
 
-/// The whole check. When the process that forks does not end well, it starts again without `forks`:
-/// nothing that process said counts, what the tests execute included.
+/// The whole check. When the forks' answers do not count, it starts again without `forks`: nothing
+/// that process said counts, what the tests execute included.
 fn run(
     args: &cli::Check,
     forks: bool,
@@ -190,7 +190,7 @@ fn run(
         return run(args, false, interrupted, out, err);
     }
     let spaces: Vec<&Workspace> = std::iter::once(&workspace).chain(&extra).collect();
-    let tally = judge_all(
+    let mut tally = judge_all(
         &shared,
         &spaces,
         &config.pytest,
@@ -199,6 +199,11 @@ fn run(
         out,
         err,
     )?;
+    let control = if tally.unforked {
+        last_control(&runner, shared.timeout, &mut tally.spent)
+    } else {
+        Ok(())
+    };
     let summary = tally.summary(
         places.len(),
         unexecuted.len(),
@@ -216,6 +221,7 @@ fn run(
     if interrupted.load(Ordering::Relaxed) {
         return Err(stopped(Stop::Interrupted));
     }
+    control?;
     if let Some(verdicts) = verdicts {
         for (position, line) in unexecuted {
             lines.insert(position, line);
@@ -223,6 +229,23 @@ fn run(
         verdicts.write(&lines.concat())?;
     }
     exit_code(noticed, missed, unknown)
+}
+
+/// Runs every test once more without a mutation: if one mutation, or anything else, broke what the
+/// tests need, they notice every later mutation, whatever they check.
+///
+/// # Errors
+///
+/// A message when the tests no longer pass, or the run that failed or was interrupted.
+fn last_control(runner: &Runner<'_>, timeout: Duration, spent: &mut Spent) -> Result<(), String> {
+    let ran = runner
+        .run(&Mode::Map { files: &[] }, Some(timeout))
+        .map_err(stopped)?;
+    spent.confirmations += 1;
+    spent.confirmation_time += ran.elapsed;
+    baseline_tests(&ran).map(|_| ()).map_err(|error| {
+        format!("the tests passed before the check but not after it, so no verdict counts: {error}")
+    })
 }
 
 /// How long the baseline may print nothing in a fork. A test that hangs only there must not stop the
@@ -353,7 +376,8 @@ struct Shared<'a> {
 }
 
 /// Asks forks about every place, ends their process and says on `err` why their answers do not count.
-/// Returns whether that process ended its session well.
+/// Returns whether they do; if not, the check starts again, as a mutation may have broken what the
+/// tests need.
 ///
 /// # Errors
 ///
@@ -375,7 +399,7 @@ fn forked(
     } else if let Err(reason) = asked {
         no_forks(err, reason);
     }
-    Ok(ended)
+    Ok(ended && asked.is_ok())
 }
 
 /// Asks a fork about each place: an answer that a test noticed it or that it hangs is kept, one
@@ -516,6 +540,8 @@ struct Tally {
     by_collection: usize,
     missed: usize,
     unknown: usize,
+    /// Whether a run outside the forks, which have a control of their own, noticed a mutation.
+    unforked: bool,
     spent: Spent,
     /// One line of the verdicts file per reported place.
     verdicts: Vec<String>,
@@ -611,6 +637,11 @@ fn judge_all(
                     let _ = writeln!(err, "[{reported}/{}] {label}", shared.places.len());
                 }
                 tally.spent.add(judged.spent);
+                tally.unforked |= judged.spent.forks == 0
+                    && matches!(
+                        judged.verdict,
+                        Verdict::Noticed | Verdict::NoticedByCollection
+                    );
                 tally.verdicts.push(format!(
                     "{} {}\n",
                     key(dir, &place.path, &place.mutation),
@@ -1070,7 +1101,7 @@ fn verdict(ran: &Ran, expected: &[String]) -> Verdict {
             )
         };
     }
-    if !ran.completed() {
+    if !ran.recorded || !ran.completed() {
         let last = ran.output.lines().last().unwrap_or_default();
         return Verdict::Unknown(
             Reason::Unfinished,

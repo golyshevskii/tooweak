@@ -185,6 +185,17 @@ def test_selection_runs_the_tests_in_the_listed_order(pytester: pytest.Pytester,
     probed.result.stdout.fnmatch_lines(["*test_three.py::test_c PASSED*", "*test_three.py::test_a PASSED*"])
 
 
+def test_selection_keeps_a_test_whose_id_holds_a_line_separator(
+    pytester: pytest.Pytester, probe: Callable[..., Probed]
+) -> None:
+    pytester.makeini("[pytest]\ndisable_test_id_escaping_and_forfeit_all_rights_to_community_support = true")
+    pytester.makepyfile(
+        test_a='import pytest\n\n@pytest.mark.parametrize("x", [1], ids=["a\\u2028b"])\ndef test_x(x): pass\n'
+    )
+    name = "test_a.py::test_x[a\u2028b]"
+    assert probe(select=[name]).outcomes == {name: "passed"}
+
+
 def test_an_unordered_selection_keeps_the_order_pytest_chose(
     pytester: pytest.Pytester, probe: Callable[..., Probed]
 ) -> None:

@@ -63,6 +63,7 @@ impl Workspace {
         Ok(Dirs {
             out: self.fresh(&format!("{kind}-out"))?,
             marks: self.fresh(&format!("{kind}-marks"))?,
+            cache: self.fresh(&format!("{kind}-cache"))?,
             log: self.path(&format!("{kind}-output.log")),
         })
     }
@@ -81,10 +82,12 @@ impl Drop for Workspace {
     }
 }
 
-/// Where one run leaves its records, its marks and its output.
+/// Where one run leaves its records, its marks, pytest's cache and its output.
 pub(crate) struct Dirs {
     pub(crate) out: PathBuf,
     pub(crate) marks: PathBuf,
+    /// New for each run: with `--lf`, the failures of the last one would choose the tests of this one.
+    pub(crate) cache: PathBuf,
     pub(crate) log: PathBuf,
 }
 
@@ -243,7 +246,7 @@ impl Runner<'_> {
                 "PYTEST_PLUGINS",
                 prepend(Path::new(PLUGIN_MODULE), "PYTEST_PLUGINS", ","),
             )
-            .env("PYTEST_ADDOPTS", self.addopts())
+            .env("PYTEST_ADDOPTS", addopts(&dirs.cache))
             .env("TOOWEAK_OUT", &dirs.out);
         match mode {
             Mode::Map { files } => {
@@ -282,14 +285,6 @@ impl Runner<'_> {
             .stdout(file.try_clone().map_err(failed)?)
             .stderr(file);
         Ok((command, dirs))
-    }
-
-    fn addopts(&self) -> OsString {
-        let mut addopts = env::var_os("PYTEST_ADDOPTS").unwrap_or_default();
-        addopts.push(" -o \"cache_dir=");
-        addopts.push(self.workspace.dir.join("cache"));
-        addopts.push("\"");
-        addopts
     }
 
     /// Starts `command`: the id of its process group and, once it ends, its exit code. What the tests
@@ -345,6 +340,14 @@ pub(crate) fn kill_group(group: u32) {
         .args(["-c", "kill -KILL \"-$1\"", "sh", &group.to_string()])
         .stderr(Stdio::null())
         .status();
+}
+
+fn addopts(cache: &Path) -> OsString {
+    let mut addopts = env::var_os("PYTEST_ADDOPTS").unwrap_or_default();
+    addopts.push(" -o \"cache_dir=");
+    addopts.push(cache);
+    addopts.push("\"");
+    addopts
 }
 
 fn prepend(first: &Path, variable: &str, separator: &str) -> OsString {

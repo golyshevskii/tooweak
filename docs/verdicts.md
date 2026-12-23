@@ -36,12 +36,12 @@ that agree write the same bytes, with any `--jobs`.
 | `unknown not-run` | An expected test did not pass or did not run |
 | `unknown not-compiled` | No test process compiled the mutated file |
 
-A file already at the path is removed when the check starts, and the new one appears only when
-the check finishes: until then the lines go to `<file>.partial`, removed if the check fails or
-is interrupted (a second signal exits at once and may leave it). So a failed rerun never leaves the verdicts of an earlier run, and `compare.py`
-fails on a missing file instead of reading an empty one as a run that chose no mutation. A
-check with nothing to check (`--diff` without changes) writes an empty file. If the file cannot
-be created, the check exits `2` before running any test and names the path.
+A file already at the path is removed when the check starts, and the new one appears only when the
+check finishes: until then the lines go to `<file>.partial`, removed if the check fails or is
+interrupted (`SIGKILL` leaves it). So a failed rerun never leaves the verdicts of an earlier run,
+and `compare.py` fails on a missing file instead of reading an empty one as a run that chose no
+mutation. A check with nothing to check (`--diff` without changes) writes an empty file. If the file
+cannot be created, the check exits `2` before running any test and names the path.
 
 ## Comparing two builds
 
@@ -64,7 +64,7 @@ the time from the saved stdouts (indicative only), and every mutation whose verd
 |---|---|
 | `noticed` → `missed`; `noticed` or `missed` → `unknown`; executed → `unexecuted` | Blocks |
 | `unknown` → `noticed` | Improvement |
-| `missed` → `noticed`; `unknown` → `missed`; another `unknown` reason; `unexecuted` → executed; added or removed | Needs a human |
+| `missed` → `noticed`; `unknown` → `missed`; another `unknown` reason; `noticed` ↔ `noticed collect`; `unexecuted` → executed; added or removed | Needs a human |
 
 It exits `1` when anything blocks, `2` when an input is missing, repeats a key or has a line it
 cannot read, or when the two directories do not hold the same runs, else `0`. Sums alone hide two changes in opposite directions; the report lists each.
