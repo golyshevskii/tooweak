@@ -70,13 +70,6 @@ address or the host is open; `CORPUS_PROBES="host:port ..."` adds targets of you
 | Stability, four full runs | 1 of 1366 verdicts differs, by a timeout |
 | Seconds summed over the records, the same runs | 851 to 887, a spread of 4.2% |
 
-Do not compare these numbers with `0.3.0`, where 129 of 229 findings in 3185 mutations were useful:
-since `0.6.0` a new test no longer makes the other tests of its file changed, so `--diff` checks less.
-
-A test that fails in some orders without any change can still make a verdict wrong: see the
-[limits](../docs/cli-contract.md#limits). Running the tests that noticed earlier changes first and the
-rest in pytest's order halved such verdicts on `0.3.0` but hid one more finding, so the order stays.
-
 ## Baseline and accepted build
 
 The baseline is the first two of the four runs above. Only its summary is committed:
