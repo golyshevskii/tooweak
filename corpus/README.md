@@ -2,8 +2,8 @@
 
 Fifteen public Python projects, one approved pull request each, pinned with every test dependency.
 A build of `tooweak` runs `tooweak check --diff <base>` on them and is compared mutation by
-mutation with the baseline of `0.3.0` and with the last accepted build. For work on tooweak itself;
-nothing here ships in the wheel.
+mutation with the baseline of `0.6.0` and with the last accepted build, when there is one. For work
+on tooweak itself; nothing here ships in the wheel.
 
 ## Records
 
@@ -61,18 +61,14 @@ address or the host is open; `CORPUS_PROBES="host:port ..."` adds targets of you
 - **Useful findings**: the share weighted by rule and the number of unlabeled findings, both in the
   report of every run.
 
-## State of 0.3.0
+## State of 0.6.0
 
 | Measure | Result |
 |---|---|
-| Useful findings of the first run, weighted by rule | 56.3%, 129 of 229, all labeled |
-| Without a reliable answer | 112 and 113 of 3185 mutations, first two runs |
-| Stability, four full runs | 13 of 3186 verdicts differ: 9 by a timeout, 3 noticed ↔ missed, 1 by a collection error |
-| Seconds summed over the records, the same runs | 2742 to 2924, a spread of 6.7% |
-
-The three noticed ↔ missed are in typeguard, where a test fails in some orders without any change: see
-the [limits](../docs/cli-contract.md#limits). Running the tests that noticed earlier changes first and
-the rest in pytest's order halved the false verdicts but hid one more finding, so the order stays.
+| Useful findings of the first run, weighted by rule | 52.9%, 54 of 102, all labeled |
+| Without a reliable answer | 89 and 90 of 1365 mutations, first two runs; 84 of them in pluggy |
+| Stability, four full runs | 1 of 1366 verdicts differs, by a timeout |
+| Seconds summed over the records, the same runs | 851 to 887, a spread of 4.2% |
 
 ## Baseline and accepted build
 
@@ -81,7 +77,7 @@ The baseline is the first two of the four runs above. Only its summary is commit
 them. Take the runs themselves once on each machine; the diff shows only the seconds when they came out as committed:
 
 ```console
-$ uv run --no-project python corpus/build.py v0.3.0
+$ uv run --no-project python corpus/build.py v0.6.0
 $ uv run --no-project python corpus/run.py corpus/out/tooweak-<commit> full --no-repeat --out corpus/baseline/1
 $ uv run --no-project python corpus/run.py corpus/out/tooweak-<commit> full --no-repeat --out corpus/baseline/2
 $ uv run --no-project python corpus/report.py baseline

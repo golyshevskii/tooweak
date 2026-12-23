@@ -99,8 +99,8 @@ The details are in the [rules](docs/cli-contract.md#rules) and the [limits](docs
 ## Validation
 
 Builds are compared, change by change, on a [public corpus](corpus/README.md): one pull request from each
-of fifteen pinned Python projects. On `0.3.0`, the tests there missed 229 changes, and
-[129 of them](corpus/baseline/metrics.md) were judged worth a new or better test. The rest changed nothing
+of fifteen pinned Python projects. On `0.6.0`, the tests there missed 102 changes, and
+[54 of them](corpus/baseline/metrics.md) were judged worth a new or better test. The rest changed nothing
 you could observe, or nothing that matters. Two models judged each change on its own, and the project
 owner settled the disagreements.
 
