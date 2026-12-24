@@ -227,8 +227,9 @@ class Server:
         """
         Run the text of `patch` in place of `target`; return whether loaded code was changed.
 
-        Every function made from the changed lines gets its new code. Later imports, reloads and
-        child interpreters get the text as in a new process.
+        Every function made from the changed lines gets its new code. Later imports and reloads get
+        the text as in a new process, and so do child interpreters, from the request in the file
+        `TOOWEAK_FORK`: the environment stays as the project saw it during the collection.
         """
         first, last = span
         ran = self.ran.get(target)
@@ -236,7 +237,6 @@ class Server:
             raise Refused("the line ran before the first test")
         if ran:
             self._swap(target, patch, first, last)
-        os.environ.update(TOOWEAK_TARGET=target, TOOWEAK_PATCH=patch, TOOWEAK_MARKS=marks)
         self.install(target, patch, marks)
         return bool(ran)
 

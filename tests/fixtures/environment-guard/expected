@@ -1,0 +1,6 @@
+# The tests fail when the environment differs from what conftest.py or src/limits.py saw first: only
+# the change itself may be noticed, in a fork and in a new process.
+src/limits.py:7 TWK001 missed
+src/limits.py:7 TWK005 noticed
+src/limits.py:11 TWK001 missed
+src/limits.py:11 TWK005 noticed

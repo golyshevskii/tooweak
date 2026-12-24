@@ -209,6 +209,44 @@ def test_selection_keeps_a_test_whose_id_holds_a_line_separator(
     assert probe(select=[name]).outcomes == {name: "passed"}
 
 
+def test_a_session_that_conftest_starts_again_in_its_process_is_recorded(
+    pytester: pytest.Pytester, probe: Callable[..., Probed]
+) -> None:
+    pytester.makeconftest(
+        """
+        import os
+        import sys
+
+        if "AGAIN" not in os.environ:
+            os.environ["AGAIN"] = "1"
+            os.execv(sys.executable, [sys.executable, "-m", "pytest", *sys.argv[1:]])
+        """
+    )
+    pytester.makepyfile(test_one="def test_a():\n    pass\n")
+    assert probe().outcomes == {"test_one.py::test_a": "passed"}
+
+
+def test_a_session_inside_a_test_is_not_recorded(pytester: pytest.Pytester, probe: Callable[..., Probed]) -> None:
+    pytester.makepyfile(
+        test_outer="""
+        import subprocess
+        import sys
+
+        import pytest
+
+
+        def test_outer(tmp_path):
+            inner = tmp_path / "test_inner.py"
+            inner.write_text("def test_inner(): assert 0")
+            assert pytest.main([str(inner)]) == 1
+            assert subprocess.run([sys.executable, "-m", "pytest", inner]).returncode == 1
+        """
+    )
+    probed = probe()
+    assert probed.outcomes == {"test_outer.py::test_outer": "passed"}
+    assert len(probed.records) == 1
+
+
 def test_a_test_another_plugin_deselects_last_does_not_count_as_left_out(
     pytester: pytest.Pytester, probe: Callable[..., Probed]
 ) -> None:

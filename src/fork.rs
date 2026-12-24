@@ -82,7 +82,10 @@ impl<'a> Runner<'a> {
         };
         listener.set_nonblocking(true).map_err(failed)?;
         let (mut command, dirs) = self.command(&mode, "server")?;
-        command.env("TOOWEAK_SERVE", &socket);
+        command.envs([
+            ("TOOWEAK_SERVE", &socket),
+            ("TOOWEAK_FORK", &self.workspace.path("fork.json")),
+        ]);
         let started = Instant::now();
         let (group, exited) = self.spawn(&mut command)?;
         let stream = loop {
@@ -178,6 +181,7 @@ impl Server<'_> {
             ordered: mutant.is_some(),
         };
         let mut line = serde_json::to_vec(&request).map_err(|error| failed(error.into()))?;
+        std::fs::write(self.runner.workspace.path("fork.json"), &line).map_err(failed)?;
         line.push(b'\n');
         let started = Instant::now();
         if self.stream.get_mut().write_all(&line).is_err() {

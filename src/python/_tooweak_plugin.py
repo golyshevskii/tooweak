@@ -9,7 +9,8 @@ each test executed, where each test function lies, and how long each test took. 
 session stops at its first failure.
 Under xdist the controller records outcomes and the workers record lines, so nothing is counted
 twice; a crashed worker's test still gets its outcome. A pytest started inside a test is left
-alone.
+alone: the first one claims the environment by its PID, which a restart by `exec` keeps, before a
+`conftest.py` can look at it.
 
 With `TOOWEAK_SERVE`, the process that collected the tests runs none of them itself: forks do, one
 per request of tooweak. When a fork would be unsafe, the process runs them all, as without it.
@@ -37,7 +38,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from pathlib import Path
 
-_CLAIMED = "TOOWEAK_CLAIMED"
+_unclaimed = os.environ.setdefault("TOOWEAK_CLAIMED", str(os.getpid())) == str(os.getpid())
 
 
 def _read_lines(variable: str) -> list[str] | None:
@@ -79,6 +80,7 @@ class Probe:
     def __init__(self, worker: bool) -> None:
         self.worker = worker
         self.out = os.environ["TOOWEAK_OUT"]
+        self.marks = os.environ.get("TOOWEAK_MARKS")
         files = _read_lines("TOOWEAK_FILES")
         self.files = None if files is None else set(files)
         self.select = _read_lines("TOOWEAK_SELECT")
@@ -135,6 +137,7 @@ class Probe:
         """Prepare this fork to run the tests of `request`."""
         self.forked = True
         self.out = request["out"]
+        self.marks = request["marks"]
         if request["map"]:
             self._monitor()
             return
@@ -267,14 +270,13 @@ class Probe:
             "tests": self.tests,
             "testpaths": self.testpaths,
             "left_out": self.left_out,
-            "compiled": self.swapped or _compiled(),
+            "compiled": self.swapped or _compiled(self.marks),
             "refused": self.refused,
         }
 
 
-def _compiled() -> bool:
+def _compiled(marks: str | None) -> bool:
     """Whether this process compiled the mutated file: `sitecustomize` marks it by process id."""
-    marks = os.environ.get("TOOWEAK_MARKS")
     return marks is not None and os.path.isfile(os.path.join(marks, str(os.getpid())))
 
 
@@ -296,10 +298,10 @@ def pytest_load_initial_conftests(early_config: pytest.Config) -> object:
         return (yield)
     except ConftestImportFailure as failure:
         out = os.environ.get("TOOWEAK_OUT")
-        if out is not None and not os.environ.get(_CLAIMED):
+        if out is not None and _unclaimed:
             error = os.path.relpath(failure.path, early_config.rootpath)
             record = {"outcomes": {}, "durations": {}, "errors": [error], "lines": {}, "tests": {}, "testpaths": []}
-            record["compiled"] = _compiled()
+            record["compiled"] = _compiled(os.environ.get("TOOWEAK_MARKS"))
             try:
                 _write(out, record)
             except OSError as problem:
@@ -308,15 +310,15 @@ def pytest_load_initial_conftests(early_config: pytest.Config) -> object:
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    global _unclaimed
     if sys.version_info < (3, 12):
         found = ".".join(map(str, sys.version_info[:3]))
         raise pytest.UsageError(f"tooweak needs Python 3.12 or newer, found {found}")
     worker = hasattr(config, "workerinput")
     if not worker:
-        if os.environ.get(_CLAIMED):
+        if not _unclaimed:
             return
-        os.environ[_CLAIMED] = "1"
-        os.environ.pop("TOOWEAK_SERVE", None)
+        _unclaimed = False
     if os.environ.get("TOOWEAK_TARGET"):
         config.option.maxfail = 1
     config.option.xmlpath = None
