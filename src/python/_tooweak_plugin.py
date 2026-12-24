@@ -77,7 +77,8 @@ class Probe:
         self.tests: dict[str, dict[str, object]] = {}
         self.testpaths: list[str] = []
         self.current: dict[str, set[int]] | None = None
-        self.known: dict[str, str] = {}
+        self.known: dict[str, str] = {path: path for path in self.files or ()}
+        self.realpath = os.path.realpath
         self.runs_tests = True
         self.finished = False
         self.tool: int | None = None
@@ -164,7 +165,7 @@ class Probe:
             name = code.co_filename
             path = self.known.get(name)
             if path is None:
-                real = os.path.realpath(name)
+                real = self.realpath(name)
                 path = self.known[name] = real if real in (self.files or ()) else ""
             if path:
                 current.setdefault(path, set()).add(line)

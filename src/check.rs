@@ -421,7 +421,7 @@ fn ask_forks(
     let mut repeated = BTreeSet::new();
     for (index, place) in shared.places.iter().enumerate() {
         let ordered = shared.ordered(place);
-        let text = place.mutation.apply(&place.source);
+        let text = place.mutation.run(&place.source);
         let asked = Mutant {
             target: &place.path,
             text: &text,
@@ -516,7 +516,7 @@ fn work(
             Some(judged) if judged.verdict != Verdict::Survived => Ok(judged),
             forked => {
                 let ordered = shared.ordered(place);
-                let text = place.mutation.apply(&place.source);
+                let text = place.mutation.run(&place.source);
                 match forked {
                     Some(judged) => judge_survivor(runner, shared, place, &text, &ordered, judged),
                     None => judge(runner, shared, place, &text, &ordered),

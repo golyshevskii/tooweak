@@ -5,13 +5,18 @@ Serves tooweak's mutated copy of one file to every interpreter that inherits the
 directory where each process that compiled the mutated text leaves a file named by its PID. The
 target's bytecode cache is neither read nor written. With `TOOWEAK_SERVE` instead, a fork installs
 the copy later, on its own. Where pytest rewrites the target's asserts, as
-for a plugin, it rewrites the mutated text, in memory. A `sitecustomize` later on `sys.path` still
-runs after this one and takes its place in `sys.modules`.
+for a plugin, it rewrites the mutated text, in memory. `linecache`, and with it `inspect` and
+`traceback`, reads the mutated text too. A test may mock `open` or `os.path.realpath` while it loads
+the target, so the text is read and both are looked up here. A process compiled the mutated text when
+a loader that read it returned code. A `sitecustomize` later on
+`sys.path` still runs after this one and takes its place in `sys.modules`.
 """
 
 import ast
 import importlib.machinery
 import importlib.util
+import io
+import linecache
 import os
 import pathlib
 import sys
@@ -19,13 +24,19 @@ import sys
 
 def _install(target: str, patch: str, marks: str) -> None:
     loader = importlib.machinery.SourceFileLoader
-    path_stats, get_data, source_to_code = loader.path_stats, loader.get_data, loader.source_to_code
-    real: dict[str, bool] = {}
+    path_stats, get_data = loader.path_stats, loader.get_data
+    get_code, source_to_code = loader.get_code, loader.source_to_code
+    updatecache = linecache.updatecache
+    open_file, realpath, getpid = open, os.path.realpath, os.getpid
+    with open_file(patch, "rb") as file:
+        source = file.read()
+    real: dict[str, bool] = {target: True}
+    served = 0
 
     def is_target(path: str | os.PathLike[str]) -> bool:
         key = os.fspath(path)
         if key not in real:
-            real[key] = os.path.realpath(key) == target
+            real[key] = realpath(key) == target
         return real[key]
 
     def patched_path_stats(self, path):
@@ -33,31 +44,54 @@ def _install(target: str, patch: str, marks: str) -> None:
             raise OSError("tooweak: the mutated file has no bytecode cache")
         return path_stats(self, path)
 
-    def mutant() -> bytes:
-        with open(patch, "rb") as file:
-            return file.read()
-
     def mark() -> None:
-        open(os.path.join(marks, str(os.getpid())), "a").close()
+        open_file(f"{marks}/{getpid()}", "a").close()
 
     def patched_get_data(self, path):
+        nonlocal served
         if is_target(path):
-            return mutant()
+            served += 1
+            return source
         return get_data(self, path)
 
-    def patched_source_to_code(self, data, path, *args, **kwargs):
-        code = source_to_code(self, data, path, *args, **kwargs)
-        if is_target(path):
+    def patched_get_code(self, fullname):
+        before = served
+        code = get_code(self, fullname)
+        if served > before:
             mark()
         return code
 
+    def patched_source_to_code(self, data, path, *args, **kwargs):
+        code = source_to_code(self, data, path, *args, **kwargs)
+        if served and is_target(path):
+            mark()
+        return code
+
+    def is_cached(name: str) -> bool:
+        entry = linecache.cache.get(name, ())
+        return len(entry) == 4 and is_target(entry[3])
+
+    def patched_updatecache(filename, module_globals=None):
+        found = updatecache(filename, module_globals)
+        if not is_cached(filename):
+            return found
+        lines = io.StringIO(importlib.util.decode_source(source)).readlines()
+        lines[-1:] = [line.removesuffix("\n") + "\n" for line in lines[-1:]]
+        entry = linecache.cache[filename]
+        vars(linecache)["cache"][filename] = (*entry[:2], lines, *entry[3:])
+        return lines
+
     loader.path_stats = patched_path_stats
     loader.get_data = patched_get_data
+    loader.get_code = patched_get_code
     loader.source_to_code = patched_source_to_code
-    _rewrite_the_mutant(is_target, mutant, mark)
+    vars(linecache)["updatecache"] = patched_updatecache
+    for name in filter(is_cached, list(linecache.cache)):
+        del linecache.cache[name]
+    _rewrite_the_mutant(is_target, source, mark)
 
 
-def _rewrite_the_mutant(is_target, mutant, mark) -> None:
+def _rewrite_the_mutant(is_target, source, mark) -> None:
     """Have pytest rewrite the mutant, not the file on disk, wherever it rewrites the target's asserts."""
 
     def patch(rewrite) -> None:
@@ -69,7 +103,6 @@ def _rewrite_the_mutant(is_target, mutant, mark) -> None:
             if origin is None or not is_target(origin):
                 exec_module(self, module)
                 return
-            source = mutant()
             tree = ast.parse(source, filename=origin)
             rewrite.rewrite_asserts(tree, source, origin, self.config)
             code = compile(tree, origin, "exec", dont_inherit=True)
