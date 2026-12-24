@@ -49,20 +49,26 @@ def _read_lines(variable: str) -> list[str] | None:
 
 def _definition(item: pytest.Item, function: Callable[..., object]) -> dict[str, object]:
     """
-    Return the file `item` was collected from, the file that defines its function, and the lines there.
+    Return the file `item` was collected from, the file that defines its test, and the lines there.
 
-    A decorator that hides the test leaves its wrapper: another file counts only if the function has
-    the name of the test.
+    A method lies where the class that holds it does. Another file defines a function only if it is
+    no closure: a decorator from there that hides the test leaves its wrapper.
     """
     path = defined = os.path.realpath(item.path)
     span = None
     function = inspect.unwrap(function)
+    name = getattr(item, "originalname", None)
     with contextlib.suppress(OSError, TypeError):
+        for holder in getattr(getattr(item, "cls", None), "__mro__", ()):
+            if name in vars(holder):
+                defined = os.path.realpath(inspect.getfile(holder))
+                break
         file = os.path.realpath(inspect.getfile(function))
-        name = getattr(getattr(function, "__code__", None), "co_name", None)
-        if file == path or name == getattr(item, "originalname", None):
+        if "<locals>" not in getattr(getattr(function, "__code__", None), "co_qualname", "<locals>"):
+            defined = file
+        if file == defined:
             lines, start = inspect.getsourcelines(function)
-            defined, span = file, [start, start + len(lines) - 1]
+            span = [start, start + len(lines) - 1]
     return {"path": path, "defined": defined, "span": span}
 
 

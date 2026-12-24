@@ -36,11 +36,12 @@ pub(crate) struct FileChanges {
     pub(crate) lines: Vec<(u32, u32)>,
     /// Lines after which lines were deleted; `0` means before the first line.
     pub(crate) deleted_after: Vec<u32>,
+    /// Lines from which on the first function lost a decorator.
+    pub(crate) undecorated: Vec<u32>,
 }
 
 impl FileChanges {
-    /// Whether a change touches the inclusive line range `span`. Lines deleted right above it count
-    /// `with_deletions`, as they may have been its decorator.
+    /// Whether a change touches the inclusive line range `span`.
     pub(crate) fn touches(&self, span: (u32, u32), with_deletions: bool) -> bool {
         self.lines
             .iter()
@@ -49,16 +50,21 @@ impl FileChanges {
                 && self
                     .deleted_after
                     .iter()
-                    .any(|&line| span.0 <= line + 1 && line <= span.1))
+                    .any(|&line| span.0 <= line.max(1) && line.max(1) <= span.1))
     }
 
-    /// Whether a change lies in none of the inclusive line ranges `spans`.
-    pub(crate) fn outside(&self, spans: &[(u32, u32)]) -> bool {
+    /// The changed ranges and, as one line each, the places of deletions.
+    pub(crate) fn ranges(&self) -> impl Iterator<Item = (u32, u32)> {
         let deleted = self.deleted_after.iter().map(|&line| line.max(1));
         self.lines
             .iter()
             .copied()
             .chain(deleted.map(|line| (line, line)))
+    }
+
+    /// Whether a change lies in none of the inclusive line ranges `spans`.
+    pub(crate) fn outside(&self, spans: &[(u32, u32)]) -> bool {
+        self.ranges()
             .any(|(first, last)| !spans.iter().any(|span| span.0 <= first && last <= span.1))
     }
 }
@@ -121,7 +127,7 @@ pub(crate) fn changes(dir: &Path, rev: &str) -> Result<Changes, String> {
                 path,
                 FileChanges {
                     lines: vec![(1, u32::MAX)],
-                    deleted_after: Vec::new(),
+                    ..FileChanges::default()
                 },
             );
         }
@@ -157,6 +163,7 @@ fn parse(diff: &str) -> (Vec<(String, FileChanges)>, bool) {
     let mut header = false;
     let mut inserted = None;
     let mut blank = false;
+    let mut after = 0;
     for line in diff.lines() {
         if line.starts_with("diff --git ") {
             header = true;
@@ -165,9 +172,19 @@ fn parse(diff: &str) -> (Vec<(String, FileChanges)>, bool) {
         } else if line.starts_with("@@ ") {
             header = false;
         }
+        deleted |= header && line.starts_with("deleted file mode ");
+        if let (false, true, Some(text)) = (header, current, line.strip_prefix('-')) {
+            let word = text.split_whitespace().next().unwrap_or_default();
+            if let Some((_, file)) = files.last_mut() {
+                if matches!(word, "def" | "async" | "class") {
+                    file.undecorated.retain(|&line| line != after);
+                } else if word.starts_with('@') && !file.undecorated.contains(&after) {
+                    file.undecorated.push(after);
+                }
+            }
+        }
         if let (true, Some(name)) = (header, line.strip_prefix("+++ ")) {
             current = name.starts_with("b/");
-            deleted |= name == "/dev/null";
             if current {
                 let name = name[2..].trim_end_matches('\t');
                 files.push((name.to_owned(), FileChanges::default()));
@@ -184,6 +201,7 @@ fn parse(diff: &str) -> (Vec<(String, FileChanges)>, bool) {
             let removed = side('-').is_none_or(|(_, count)| count > 0);
             inserted = (!removed).then_some(start);
             blank = true;
+            after = start + count.max(1);
             if let Some((_, file)) = files.last_mut() {
                 if count == 0 {
                     file.deleted_after.push(start);
@@ -276,6 +294,7 @@ deleted file mode 100644
                     FileChanges {
                         lines: vec![(9, 9), (21, 21), (22, 22), (23, 23)],
                         deleted_after: vec![],
+                        undecorated: vec![],
                     }
                 ),
                 (
@@ -283,6 +302,7 @@ deleted file mode 100644
                     FileChanges {
                         lines: vec![],
                         deleted_after: vec![11, 0],
+                        undecorated: vec![],
                     }
                 ),
                 (
@@ -290,6 +310,7 @@ deleted file mode 100644
                     FileChanges {
                         lines: vec![(3, 3)],
                         deleted_after: vec![],
+                        undecorated: vec![],
                     }
                 ),
                 (
@@ -297,6 +318,7 @@ deleted file mode 100644
                     FileChanges {
                         lines: vec![(12, 12), (14, 14), (26, 26), (36, 37)],
                         deleted_after: vec![],
+                        undecorated: vec![],
                     }
                 ),
             ]
@@ -304,17 +326,34 @@ deleted file mode 100644
     }
 
     #[test]
+    fn a_removed_decorator_belongs_to_the_function_below_the_hunk() {
+        let undecorated = |hunk: &str| {
+            let diff = format!("diff --git a/t.py b/t.py\n--- a/t.py\n+++ b/t.py\n{hunk}");
+            parse(&diff).0.remove(0).1.undecorated
+        };
+        assert_eq!(undecorated("@@ -8 +7,0 @@\n-    @skip\n"), [8]);
+        assert_eq!(
+            undecorated("@@ -8,2 +8 @@\n-    x\n-    @skip(\n+    y\n"),
+            [9]
+        );
+        assert_eq!(
+            undecorated("@@ -8,3 +7,0 @@\n-@skip\n-def test_x():\n-    pass\n"),
+            [0; 0]
+        );
+        assert_eq!(undecorated("@@ -8 +8 @@\n-x\n+@skip\n"), [0; 0]);
+    }
+
+    #[test]
     fn a_span_is_touched_by_overlap_or_by_a_deletion_inside_it() {
         let file = FileChanges {
             lines: vec![(9, 9)],
             deleted_after: vec![14, 0],
+            ..FileChanges::default()
         };
         assert!(file.touches((5, 9), false));
         assert!(!file.touches((10, 13), true));
         assert!(!file.touches((12, 20), false));
         assert!(file.touches((12, 20), true));
         assert!(file.touches((1, 3), true));
-        assert!(file.touches((15, 20), true), "right below a deletion");
-        assert!(!file.touches((16, 20), true));
     }
 }

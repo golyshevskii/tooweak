@@ -89,16 +89,31 @@ pub(crate) fn mutations(source: &str) -> Result<Vec<Mutation>, String> {
     Ok(found)
 }
 
-/// The inclusive line ranges of the functions of `source`, decorators included; none when it is not
-/// valid Python.
-pub(crate) fn functions(source: &str) -> Vec<(u32, u32)> {
-    struct Functions(Vec<TextRange>);
+/// One function of a file, in inclusive line ranges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Function {
+    /// With its decorators.
+    pub(crate) whole: (u32, u32),
+    /// Its statements: an import runs the lines above them.
+    pub(crate) body: (u32, u32),
+}
+
+/// The functions of `source`, nested ones and methods included; none when it is not valid Python.
+pub(crate) fn functions(source: &str) -> Vec<Function> {
+    struct Functions(Vec<(TextRange, TextRange)>);
     impl<'a> Visitor<'a> for Functions {
         fn visit_stmt(&mut self, stmt: &'a Stmt) {
-            if let Stmt::FunctionDef(function) = stmt {
-                self.0.push(function.range);
+            if let (Stmt::FunctionDef(function), Some(first)) = (stmt, body(stmt).first()) {
+                let body = TextRange::new(first.start(), function.end());
+                self.0.push((function.range, body));
             }
             walk_stmt(self, stmt);
+        }
+    }
+    fn body(stmt: &Stmt) -> &[Stmt] {
+        match stmt {
+            Stmt::FunctionDef(function) => &function.body,
+            _ => &[],
         }
     }
     let Ok(parsed) = parse_module(source) else {
@@ -108,7 +123,11 @@ pub(crate) fn functions(source: &str) -> Vec<(u32, u32)> {
     found.visit_body(&parsed.syntax().body);
     let index = LineIndex::from_source_text(source);
     let lines = |range: TextRange| (line_of(&index, range.start()), line_of(&index, range.end()));
-    found.0.into_iter().map(lines).collect()
+    let function = |(whole, body)| Function {
+        whole: lines(whole),
+        body: lines(body),
+    };
+    found.0.into_iter().map(function).collect()
 }
 
 /// Keeps the replacement from fusing with its neighbours: `return[1]` must not become `returnNone`,
@@ -420,7 +439,15 @@ mod tests {
     fn functions_span_their_decorators_and_bodies() {
         let source = "x = 1\n\n\n@once\n@twice\ndef f():\n    def g():\n        return 1\n    return g\n\n\n\
                       class C:\n    async def h(self): pass\n";
-        assert_eq!(functions(source), [(4, 9), (7, 8), (13, 13)]);
+        let function = |whole, body| Function { whole, body };
+        assert_eq!(
+            functions(source),
+            [
+                function((4, 9), (7, 9)),
+                function((7, 8), (8, 8)),
+                function((13, 13), (13, 13))
+            ]
+        );
         assert!(functions("def f(:\n").is_empty());
     }
 

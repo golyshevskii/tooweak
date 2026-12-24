@@ -21,7 +21,7 @@ use crate::cli;
 use crate::config::{self, Config};
 use crate::diff::{self, FileChanges};
 use crate::fork::{self, Mutant, Server};
-use crate::mutate::{self, Mutation};
+use crate::mutate::{self, Function, Mutation};
 use crate::run::{Ended, Mode, Outcome, Ran, Runner, Stop, TestInfo, Workspace};
 
 /// The verdict on one mutation.
@@ -152,7 +152,7 @@ fn run(
         None => None,
     };
     let files = candidates(&dir, &args.paths, &config)?;
-    let watched = watched(&dir, &files, changes.as_ref());
+    let watched = watched(&files, changes.as_ref());
     let workspace = Workspace::new().map_err(|error| no_workspace(&error))?;
     let runner = Runner {
         command: &config.pytest,
@@ -823,17 +823,15 @@ fn judge<'a>(
     Ok(judged)
 }
 
-/// The files whose lines the baseline records: those that may be mutated and the changed helpers.
-fn watched(
-    dir: &Path,
-    files: &[PathBuf],
-    changes: Option<&BTreeMap<PathBuf, FileChanges>>,
-) -> Vec<PathBuf> {
-    let helpers = changes
+/// The files whose lines the baseline records: those that may be mutated and every changed one, as
+/// only pytest knows its `testpaths`. `conftest.py` is left out: its fixtures run around every test.
+fn watched(files: &[PathBuf], changes: Option<&BTreeMap<PathBuf, FileChanges>>) -> Vec<PathBuf> {
+    let edited = changes
         .into_iter()
         .flat_map(BTreeMap::keys)
-        .filter(|path| is_helper(dir, path));
-    files.iter().chain(helpers).cloned().collect()
+        .filter(|path| !path.ends_with("conftest.py"));
+    let all: BTreeSet<&PathBuf> = files.iter().chain(edited).collect();
+    all.into_iter().cloned().collect()
 }
 
 /// The mutations to check, with the tests that executed each, and those no test executed.
@@ -1057,9 +1055,8 @@ fn covering(executed: &[(&String, &BTreeSet<u32>)], span: (u32, u32)) -> Vec<Str
         .collect()
 }
 
-/// Tests whose function a change touches, and every test of a file changed outside its tests. A
-/// changed helper changes the tests that ran the function it changed in, or any of its lines when it
-/// changed outside its functions.
+/// The tests that changed: those of [`changed_here`] and those that call a function [`changed_calls`]
+/// names, in every changed test file and helper.
 fn changed_tests(
     dir: &Path,
     baseline: &Ran,
@@ -1072,35 +1069,79 @@ fn changed_tests(
             .iter()
             .filter(|(_, test)| test.lies_in(path))
             .collect();
-        if !here.is_empty() {
-            let span = |test: &TestInfo| test.span.filter(|_| &test.defined == path);
-            let spans: Vec<(u32, u32)> = here.iter().filter_map(|(_, test)| span(test)).collect();
-            let outside = file.outside(&spans);
-            for (id, test) in here {
-                if outside || span(test).is_some_and(|span| file.touches(span, true)) {
-                    found.insert(id.clone());
-                }
-            }
-        } else if is_helper(dir, path)
-            || baseline.testpaths.iter().any(|root| path.starts_with(root))
+        let relative = path.strip_prefix(dir).unwrap_or(path);
+        if here.is_empty()
+            && !is_test_file(relative)
+            && !baseline.testpaths.iter().any(|root| path.starts_with(root))
         {
-            let mut spans = mutate::functions(&fs::read_to_string(path).unwrap_or_default());
-            if file.outside(&spans) {
-                spans = vec![(1, u32::MAX)];
-            }
-            spans.retain(|&span| file.touches(span, true));
-            for (id, files) in &baseline.lines {
-                let ran = files.get(path).is_some_and(|lines| {
-                    spans
-                        .iter()
-                        .any(|span| lines.range(span.0..=span.1).next().is_some())
-                });
-                if ran {
-                    found.insert(id.clone());
-                }
+            continue;
+        }
+        let functions = mutate::functions(&fs::read_to_string(path).unwrap_or_default());
+        let undecorated: Vec<Function> = file
+            .undecorated
+            .iter()
+            .filter_map(|&line| {
+                let below = functions.iter().filter(|function| function.whole.0 >= line);
+                below.min_by_key(|function| function.whole.0).copied()
+            })
+            .collect();
+        found.extend(changed_here(path, file, &here, &undecorated));
+        let calls = changed_calls(file, &functions, undecorated);
+        for (test, files) in &baseline.lines {
+            let called = files.get(path).is_some_and(|lines| {
+                let runs = |body: (u32, u32)| lines.range(body.0..=body.1).next().is_some();
+                calls.iter().any(|function| runs(function.body))
+            });
+            if called {
+                found.insert(test.clone());
             }
         }
     }
+    found
+}
+
+/// Of the tests in `here`, those of the file at `path`, the ones whose function a change touches, or
+/// all when it lies outside their functions.
+fn changed_here(
+    path: &Path,
+    file: &FileChanges,
+    here: &[(&String, &TestInfo)],
+    undecorated: &[Function],
+) -> Vec<String> {
+    let span = |test: &TestInfo| test.span.filter(|_| test.defined == path);
+    let spans: Vec<(u32, u32)> = here.iter().filter_map(|(_, test)| span(test)).collect();
+    let outside = file.outside(&spans);
+    let changed = |span: (u32, u32)| {
+        file.touches(span, true) || undecorated.iter().any(|function| function.whole == span)
+    };
+    here.iter()
+        .filter(|(_, test)| outside || span(test).is_some_and(changed))
+        .map(|(id, _)| (*id).clone())
+        .collect()
+}
+
+/// The innermost function around each changed line, or all when one lies outside `functions`.
+fn changed_calls(
+    file: &FileChanges,
+    functions: &[Function],
+    undecorated: Vec<Function>,
+) -> Vec<Function> {
+    let wholes: Vec<(u32, u32)> = functions.iter().map(|function| function.whole).collect();
+    if file.outside(&wholes) {
+        return functions.to_vec();
+    }
+    let innermost = |line: u32| {
+        functions
+            .iter()
+            .filter(|function| (function.whole.0..=function.whole.1).contains(&line))
+            .min_by_key(|function| function.whole.1 - function.whole.0)
+    };
+    let mut found = undecorated;
+    found.extend(
+        file.ranges()
+            .flat_map(|(first, last)| first..=last)
+            .filter_map(innermost),
+    );
     found
 }
 
@@ -1289,12 +1330,6 @@ fn is_test_file(relative: &Path) -> bool {
             .into_iter()
             .flat_map(Path::components)
             .any(|part| part.as_os_str() == "tests" || part.as_os_str() == "test")
-}
-
-/// A file never mutated for its name or directory that may hold what tests call. `conftest.py` is
-/// left out: its fixtures run around every test.
-fn is_helper(dir: &Path, path: &Path) -> bool {
-    is_test_file(path.strip_prefix(dir).unwrap_or(path)) && !path.ends_with("conftest.py")
 }
 
 #[cfg(test)]
