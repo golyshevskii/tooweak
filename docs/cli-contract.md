@@ -34,7 +34,7 @@ base: in GitHub Actions, set `fetch-depth: 0` for `actions/checkout`.
 ```toml
 [tool.tooweak]  # in pyproject.toml of the current directory; any other key is an error
 pytest = ["uv", "run", "pytest", "tests", "-n", "4"]  # default: ["python", "-m", "pytest"]
-exclude = ["src/generated"]
+exclude = ["src/generated"]  # files and directories, not patterns; one that does not exist is an error
 fast-mode = false  # default: true; false starts a new pytest process for every change
 ```
 

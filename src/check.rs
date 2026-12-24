@@ -1183,7 +1183,8 @@ fn shown(dir: &Path, path: &Path) -> String {
 ///
 /// # Errors
 ///
-/// A message naming a path that does not exist.
+/// A message naming a path or an `exclude` entry that does not exist: a mistyped entry would protect
+/// nothing.
 fn candidates(dir: &Path, paths: &[PathBuf], config: &Config) -> Result<Vec<PathBuf>, String> {
     let exclude: Vec<PathBuf> = config
         .exclude
@@ -1191,9 +1192,9 @@ fn candidates(dir: &Path, paths: &[PathBuf], config: &Config) -> Result<Vec<Path
         .map(|path| {
             dir.join(path)
                 .canonicalize()
-                .unwrap_or_else(|_| dir.join(path))
+                .map_err(|error| format!("`exclude`: {}: {error}", path.display()))
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     let roots = if paths.is_empty() {
         vec![dir.to_path_buf()]
     } else {
