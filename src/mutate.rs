@@ -181,7 +181,10 @@ fn suppressed(source: &str, tokens: &Tokens, index: &LineIndex) -> HashMap<u32, 
         let target = if alone { line + 1 } else { line };
         for word in source[token.range()].split(|c: char| c.is_whitespace() || c == '#' || c == ',')
         {
-            if let Some(rule) = word.strip_prefix('!').and_then(Rule::from_code) {
+            let code = word
+                .strip_prefix('!')
+                .and_then(|rest| rest.split(|c: char| !c.is_alphanumeric()).next());
+            if let Some(rule) = code.and_then(Rule::from_code) {
                 off.entry(target).or_default().push(rule);
             }
         }
@@ -695,6 +698,25 @@ mod tests {
         assert_eq!(found, ["1:TWK004", "1:TWK003", "3:TWK001", "4:TWK001"]);
         assert!(mutants("\u{feff}# !TWK005\ndef f(): return 1\n").is_empty());
         assert!(mutants("x = a or b  # !TWK003, !TWK004\n").is_empty());
+        let rules = |source: &str| -> Vec<Rule> {
+            let found = mutations(source).expect("parses");
+            found.iter().map(|found| found.rule).collect()
+        };
+        for reason in [
+            ": zero is fine",
+            ":zero",
+            "; zero",
+            ". Zero",
+            " - zero",
+            "(zero)",
+        ] {
+            let source = format!("x = a or b  # !TWK004{reason}\n");
+            assert_eq!(rules(&source), rules("x = a or b  # !TWK004\n"), "{reason}");
+        }
+        for other in ["`!TWK004`", "TWK004", "!TWK0041", "!TWK004x"] {
+            let source = format!("x = a or b  # {other}\n");
+            assert_eq!(rules(&source), rules("x = a or b\n"), "{other}");
+        }
     }
 
     #[test]
