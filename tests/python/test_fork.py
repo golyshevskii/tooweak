@@ -19,7 +19,7 @@ SERVER = """
 import os, pathlib, sys
 import _tooweak_fork
 server = object.__new__(_tooweak_fork.Server)
-server.socket, server.holders = sys.argv[1], {}
+server.socket, server.holders, server.forked = sys.argv[1], {}, sys.argv[2] + ".forked"
 for request in server.requests():
     pathlib.Path(sys.argv[2]).touch()
     os._exit(0)

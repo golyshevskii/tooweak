@@ -1,5 +1,3 @@
-import os
-
 import limits
 
 
@@ -9,4 +7,3 @@ def test_small():
 
 def test_large():
     assert limits.large(200)
-    assert limits.SEEN.items() <= os.environ.items()

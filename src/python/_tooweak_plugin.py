@@ -9,8 +9,8 @@ each test executed, where each test function lies, and how long each test took. 
 session stops at its first failure.
 Under xdist the controller records outcomes and the workers record lines, so nothing is counted
 twice; a crashed worker's test still gets its outcome. A pytest started inside a test is left
-alone: the first one claims the environment by its PID, which a restart by `exec` keeps, before a
-`conftest.py` can look at it.
+alone: the first one leaves the file `claimed` in `TOOWEAK_OUT`. The environment never changes, as a
+test may compare it with an earlier copy.
 
 With `TOOWEAK_SERVE`, the process that collected the tests runs none of them itself: forks do, one
 per request of tooweak. When a fork would be unsafe, the process runs them all, as without it.
@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from pathlib import Path
 
-_unclaimed = os.environ.setdefault("TOOWEAK_CLAIMED", str(os.getpid())) == str(os.getpid())
+_CLAIMED = "claimed"
 
 
 def _read_lines(variable: str) -> list[str] | None:
@@ -298,7 +298,7 @@ def pytest_load_initial_conftests(early_config: pytest.Config) -> object:
         return (yield)
     except ConftestImportFailure as failure:
         out = os.environ.get("TOOWEAK_OUT")
-        if out is not None and _unclaimed:
+        if out is not None and not os.path.exists(os.path.join(out, _CLAIMED)):
             error = os.path.relpath(failure.path, early_config.rootpath)
             record = {"outcomes": {}, "durations": {}, "errors": [error], "lines": {}, "tests": {}, "testpaths": []}
             record["compiled"] = _compiled(os.environ.get("TOOWEAK_MARKS"))
@@ -310,15 +310,15 @@ def pytest_load_initial_conftests(early_config: pytest.Config) -> object:
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    global _unclaimed
     if sys.version_info < (3, 12):
         found = ".".join(map(str, sys.version_info[:3]))
         raise pytest.UsageError(f"tooweak needs Python 3.12 or newer, found {found}")
     worker = hasattr(config, "workerinput")
     if not worker:
-        if not _unclaimed:
+        try:
+            open(os.path.join(os.environ["TOOWEAK_OUT"], _CLAIMED), "x").close()
+        except FileExistsError:
             return
-        _unclaimed = False
     if os.environ.get("TOOWEAK_TARGET"):
         config.option.maxfail = 1
     config.option.xmlpath = None

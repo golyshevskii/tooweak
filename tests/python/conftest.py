@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "python"
-OWN = ("TOOWEAK_CLAIMED", "TOOWEAK_FILES", "TOOWEAK_SELECT", "TOOWEAK_SKIP", "TOOWEAK_OUT")
+OWN = ("TOOWEAK_FILES", "TOOWEAK_SELECT", "TOOWEAK_SKIP", "TOOWEAK_OUT")
 
 
 @dataclass

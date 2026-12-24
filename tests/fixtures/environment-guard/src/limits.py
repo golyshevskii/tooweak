@@ -1,8 +1,3 @@
-import os
-
-SEEN = dict(os.environ)
-
-
 def small(number):
     return number < 5
 

@@ -3,10 +3,11 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING
 
+import pytest
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    import pytest
     from conftest import Probed
 
 CALC = """def sign(value):
@@ -209,26 +210,49 @@ def test_selection_keeps_a_test_whose_id_holds_a_line_separator(
     assert probe(select=[name]).outcomes == {name: "passed"}
 
 
-def test_a_session_that_conftest_starts_again_in_its_process_is_recorded(
-    pytester: pytest.Pytester, probe: Callable[..., Probed]
+@pytest.mark.parametrize("start", ["os.execv(sys.executable, command)", "sys.exit(subprocess.call(command))"])
+def test_a_session_that_conftest_starts_again_is_recorded(
+    pytester: pytest.Pytester, probe: Callable[..., Probed], start: str
 ) -> None:
     pytester.makeconftest(
-        """
+        f"""
         import os
+        import subprocess
         import sys
 
         if "AGAIN" not in os.environ:
             os.environ["AGAIN"] = "1"
-            os.execv(sys.executable, [sys.executable, "-m", "pytest", *sys.argv[1:]])
+            command = [sys.executable, "-m", "pytest", *sys.argv[1:]]
+            {start}
         """
     )
     pytester.makepyfile(test_one="def test_a():\n    pass\n")
     assert probe().outcomes == {"test_one.py::test_a": "passed"}
 
 
+def test_the_environment_stays_as_it_was_before_the_first_plugin(
+    pytester: pytest.Pytester, probe: Callable[..., Probed]
+) -> None:
+    pytester.makepyfile(
+        early="import os\n\nSEEN = {key for key in os.environ if not key.startswith('PYTEST_')}\n",
+        test_one="""
+        import os
+
+        import early
+
+
+        def test_a():
+            assert {key for key in os.environ if not key.startswith("PYTEST_")} == early.SEEN
+        """,
+    )
+    pytester.syspathinsert()
+    assert probe("-p", "early").outcomes == {"test_one.py::test_a": "passed"}
+
+
 def test_a_session_inside_a_test_is_not_recorded(pytester: pytest.Pytester, probe: Callable[..., Probed]) -> None:
     pytester.makepyfile(
         test_outer="""
+        import os
         import subprocess
         import sys
 
@@ -240,6 +264,7 @@ def test_a_session_inside_a_test_is_not_recorded(pytester: pytest.Pytester, prob
             inner.write_text("def test_inner(): assert 0")
             assert pytest.main([str(inner)]) == 1
             assert subprocess.run([sys.executable, "-m", "pytest", inner]).returncode == 1
+            assert not [name for name in os.listdir(os.environ["TOOWEAK_OUT"]) if name.endswith(".json")]
         """
     )
     probed = probe()

@@ -147,6 +147,17 @@ def test_an_encoding_the_project_registers_later_does_not_stop_the_patch(project
     assert python(project, code) == "2 VALUE = 2"
 
 
+def test_a_child_of_a_fork_gets_the_patch_even_next_to_a_json_module(project: Path) -> None:
+    (project / "project" / "json.py").write_text("")
+    named = [os.path.realpath(project / "project" / "target.py"), project / "patch.txt", project / "marks"]
+    (project / "fork").write_bytes(b"\0".join(os.fsencode(path) for path in named))
+    code = "import subprocess, sys; print(subprocess.check_output([sys.executable, '-c', {child!r}], text=True))"
+    child = "import target; print(target.VALUE)"
+    setup = f"import os; os.environ['TOOWEAK_FORK'] = {str(project / 'fork')!r}; "
+    assert python(project, setup + code.format(child=child), target=None, path=[project / "project"]) == "2"
+    assert len(marks(project)) == 1
+
+
 def test_a_child_interpreter_inherits_the_patch(project: Path) -> None:
     code = "import subprocess, sys; print(subprocess.run([sys.executable, '-c', 'import target; print(target.VALUE)'], capture_output=True, text=True).stdout.strip())"
     assert python(project, code, path=[project / "project"]) == "2"
