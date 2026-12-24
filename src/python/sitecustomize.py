@@ -7,7 +7,8 @@ target's bytecode cache is neither read nor written. With `TOOWEAK_SERVE` instea
 the copy later, on its own. Where pytest rewrites the target's asserts, as
 for a plugin, it rewrites the mutated text, in memory. `linecache`, and with it `inspect` and
 `traceback`, reads the mutated text too. A test may mock `open` or `os.path.realpath` while it loads
-the target, so both are looked up once, before the project runs. A `sitecustomize` later on
+the target, so the text is read and both are looked up here. A process compiled the mutated text when
+a loader that read it returned code. A `sitecustomize` later on
 `sys.path` still runs after this one and takes its place in `sys.modules`.
 """
 
@@ -23,15 +24,14 @@ import sys
 
 def _install(target: str, patch: str, marks: str) -> None:
     loader = importlib.machinery.SourceFileLoader
-    path_stats, get_data, get_code = loader.path_stats, loader.get_data, loader.get_code
+    path_stats, get_data = loader.path_stats, loader.get_data
+    get_code, source_to_code = loader.get_code, loader.source_to_code
     updatecache = linecache.updatecache
     open_file, realpath, getpid = open, os.path.realpath, os.getpid
     with open_file(patch, "rb") as file:
         source = file.read()
-    lines = io.StringIO(importlib.util.decode_source(source)).readlines()
-    if lines and not lines[-1].endswith("\n"):
-        lines[-1] += "\n"
     real: dict[str, bool] = {target: True}
+    served = 0
 
     def is_target(path: str | os.PathLike[str]) -> bool:
         key = os.fspath(path)
@@ -48,27 +48,45 @@ def _install(target: str, patch: str, marks: str) -> None:
         open_file(f"{marks}/{getpid()}", "a").close()
 
     def patched_get_data(self, path):
+        nonlocal served
         if is_target(path):
+            served += 1
             return source
         return get_data(self, path)
 
     def patched_get_code(self, fullname):
+        before = served
         code = get_code(self, fullname)
-        if is_target(self.path):
+        if served > before:
             mark()
         return code
 
+    def patched_source_to_code(self, data, path, *args, **kwargs):
+        code = source_to_code(self, data, path, *args, **kwargs)
+        if served and is_target(path):
+            mark()
+        return code
+
+    def is_cached(name: str) -> bool:
+        entry = linecache.cache.get(name, ())
+        return len(entry) == 4 and is_target(entry[3])
+
     def patched_updatecache(filename, module_globals=None):
-        if not filename or not is_target(filename):
-            return updatecache(filename, module_globals)
-        linecache.cache[filename] = (len(source), None, lines, target)
+        found = updatecache(filename, module_globals)
+        if not is_cached(filename):
+            return found
+        lines = io.StringIO(importlib.util.decode_source(source)).readlines()
+        lines[-1:] = [line.removesuffix("\n") + "\n" for line in lines[-1:]]
+        entry = linecache.cache[filename]
+        vars(linecache)["cache"][filename] = (*entry[:2], lines, *entry[3:])
         return lines
 
     loader.path_stats = patched_path_stats
     loader.get_data = patched_get_data
     loader.get_code = patched_get_code
+    loader.source_to_code = patched_source_to_code
     vars(linecache)["updatecache"] = patched_updatecache
-    for name in filter(is_target, list(linecache.cache)):
+    for name in filter(is_cached, list(linecache.cache)):
         del linecache.cache[name]
     _rewrite_the_mutant(is_target, source, mark)
 

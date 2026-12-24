@@ -81,6 +81,72 @@ def test_the_bytecode_cache_of_the_target_is_neither_read_nor_written(project: P
     assert python(project, "import target; print(target.VALUE)", target=None) == "1"
 
 
+LOADER = """
+import importlib.machinery, importlib.util, os
+class Loader(importlib.machinery.SourceFileLoader):
+    {body}
+spec = importlib.util.spec_from_file_location("target", "target.py", loader=Loader("target", os.path.abspath("target.py")))
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+print(module.VALUE)
+"""
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "source_to_code = staticmethod(lambda data, path, **_: compile(data, path, 'exec'))",
+        "get_code = lambda self, name: self.source_to_code(self.get_data(self.path), self.path)",
+    ],
+)
+def test_a_loader_that_compiles_on_its_own_leaves_a_mark(project: Path, body: str) -> None:
+    assert python(project, LOADER.format(body=body)) == "2"
+    assert len(marks(project)) == 1
+
+
+def test_a_loader_that_returns_the_old_bytecode_leaves_no_mark(project: Path) -> None:
+    assert python(project, "import target; print(target.VALUE)", target=None) == "1"
+    body = "path_stats = lambda self, path: dict(mtime=os.stat(path).st_mtime, size=os.stat(path).st_size)"
+    assert python(project, LOADER.format(body=body)) == "1"
+    assert marks(project) == []
+
+
+@pytest.mark.parametrize("name", ["target.__file__", "'target.py'", "'../link/target.py'"])
+def test_linecache_reads_the_patch_by_every_name(project: Path, name: str) -> None:
+    (project / "link").symlink_to(project / "project")
+    code = f"import linecache, target; print(linecache.getline({name}, 1), end='')"
+    assert python(project, code) == "VALUE = 2"
+
+
+def test_linecache_finds_the_patch_through_the_import_path(project: Path) -> None:
+    code = "import linecache, os; os.chdir('/'); print(linecache.getline('target.py', 1), end='')"
+    assert python(project, code, path=[project / "project"]) == "VALUE = 2"
+
+
+def test_linecache_forgets_what_a_caller_did_to_its_lines(project: Path) -> None:
+    code = (
+        "import linecache, target; linecache.getlines(target.__file__).clear(); linecache.clearcache(); "
+        "print(linecache.getlines(target.__file__))"
+    )
+    assert python(project, code) == "['VALUE = 2\\n']"
+
+
+@pytest.mark.parametrize("name", ["<string>", "a\\x00.py", ""])
+def test_linecache_treats_other_names_as_before(project: Path, name: str) -> None:
+    code = f"import linecache, os; os.getcwd = None; print(linecache.getlines('{name}'))"
+    assert python(project, code) == "[]"
+
+
+def test_an_encoding_the_project_registers_later_does_not_stop_the_patch(project: Path) -> None:
+    (project / "project" / "target.py").write_text("# coding: own\nVALUE = 1\n")
+    (project / "patch.txt").write_text("# coding: own\nVALUE = 2\n")
+    code = (
+        "import codecs; codecs.register(lambda name: codecs.lookup('utf-8') if name == 'own' else None); "
+        "import linecache, target; print(target.VALUE, linecache.getline(target.__file__, 2), end='')"
+    )
+    assert python(project, code) == "2 VALUE = 2"
+
+
 def test_a_child_interpreter_inherits_the_patch(project: Path) -> None:
     code = "import subprocess, sys; print(subprocess.run([sys.executable, '-c', 'import target; print(target.VALUE)'], capture_output=True, text=True).stdout.strip())"
     assert python(project, code, path=[project / "project"]) == "2"

@@ -1,4 +1,11 @@
+import pathlib
+import sys
 from unittest.mock import patch
+
+LINK = pathlib.Path(__file__).with_name("link")
+if not LINK.exists():
+    LINK.symlink_to(LINK.parent.parent / "src")
+sys.path.insert(0, str(LINK))
 
 import paths
 

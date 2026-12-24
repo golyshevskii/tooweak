@@ -16,5 +16,10 @@ def parse(value):
         value,
     )
     if value < 0:
-        raise ValueError("negative")
+        fail()
     return value
+
+
+def fail():
+    """Raise below the call that is removed, in a function that the change does not touch."""
+    raise ValueError("negative")

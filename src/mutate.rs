@@ -50,9 +50,26 @@ pub(crate) struct Mutation {
 }
 
 impl Mutation {
+    /// The changed text to show, where a change of several lines moves the ones below it.
     pub(crate) fn apply(&self, source: &str) -> String {
+        self.with(source, "")
+    }
+
+    /// The changed text to run: every other line keeps its number, as code and tests may compare one
+    /// with the file. A continued line can stand between any two tokens, but not end the file.
+    pub(crate) fn run(&self, source: &str) -> String {
+        let lines = |text: &str| text.matches('\n').count();
+        let lost = lines(&source[self.start..self.end]) - lines(&self.replacement);
+        let mut padding = " \\\n".repeat(lost);
+        if lost > 0 && self.end == source.len() {
+            padding.push('\n');
+        }
+        self.with(source, &padding)
+    }
+
+    fn with(&self, source: &str, padding: &str) -> String {
         format!(
-            "{}{}{}",
+            "{}{}{padding}{}",
             &source[..self.start],
             self.replacement,
             &source[self.end..]
@@ -532,6 +549,31 @@ mod tests {
             several[0].apply("save(\n    a,\n    b,\n)\nx = 1\n"),
             "pass\nx = 1\n"
         );
+    }
+
+    #[test]
+    fn the_text_to_run_keeps_the_number_of_every_line() {
+        for (source, rule, text) in [
+            (
+                "f(\n  1,\n)\nx = 2\n",
+                Rule::Call,
+                "pass \\\n \\\n\nx = 2\n",
+            ),
+            ("f(\n)  # why\n", Rule::Call, "pass \\\n  # why\n"),
+            ("f(\n); g()\n", Rule::Call, "pass \\\n; g()\n"),
+            ("f(\n)", Rule::Call, "pass \\\n\n"),
+            (
+                "x = (\n  a\n  or b\n)\n",
+                Rule::Fallback,
+                "x = (\n   \\\nb\n)\n",
+            ),
+            ("f(a)\n", Rule::Call, "pass\n"),
+        ] {
+            let found = mutations(source).expect("parses");
+            let mutation = found.iter().find(|found| found.rule == rule).expect(source);
+            assert_eq!(mutation.run(source), text);
+            assert!(parse_module(text).is_ok(), "{text}");
+        }
     }
 
     #[test]

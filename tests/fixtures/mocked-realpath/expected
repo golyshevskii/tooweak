@@ -1,4 +1,4 @@
 # The first test that runs the file mocks `os.path.realpath`: the lines of the file still count as
-# executed, in this test and in the later ones.
+# executed, in this test and in the later ones, also when it is imported through a link.
 src/paths.py:5 TWK005 noticed
 src/paths.py:9 TWK001 missed
