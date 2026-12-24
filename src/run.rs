@@ -103,17 +103,24 @@ impl Dirs {
     }
 }
 
+/// Which of the tests pytest collects a run keeps.
+pub(crate) enum Select<'a> {
+    All,
+    /// Only these, in this order.
+    Only(&'a [String]),
+    /// Every other one, in pytest's order.
+    Without(&'a [String]),
+}
+
 /// What one run is for.
 pub(crate) enum Mode<'a> {
     /// The baseline: record which lines of `files` each test executes.
     Map { files: &'a [PathBuf] },
-    /// Serve `text` in place of `target`; run only `select`, or every test when `None`, in the
-    /// order of `select` when `ordered`, else in pytest's.
+    /// Serve `text` in place of `target`.
     Mutant {
         target: &'a Path,
         text: &'a str,
-        select: Option<&'a [String]>,
-        ordered: bool,
+        select: Select<'a>,
     },
 }
 
@@ -166,6 +173,8 @@ struct Record {
     lines: BTreeMap<String, BTreeMap<PathBuf, Vec<u32>>>,
     tests: BTreeMap<String, TestInfo>,
     testpaths: Vec<PathBuf>,
+    #[serde(default)]
+    left_out: usize,
     /// Whether this process compiled the mutated text.
     #[serde(default)]
     compiled: bool,
@@ -187,6 +196,8 @@ pub(crate) struct Ran {
     pub(crate) lines: BTreeMap<String, BTreeMap<PathBuf, BTreeSet<u32>>>,
     pub(crate) tests: BTreeMap<String, TestInfo>,
     pub(crate) testpaths: BTreeSet<PathBuf>,
+    /// How many of the tests pytest collected [`Select`] left out.
+    pub(crate) left_out: usize,
     /// Whether some process compiled the mutated text.
     pub(crate) compiled: bool,
     /// Whether a process that failed to collect compiled the mutated text itself.
@@ -273,7 +284,6 @@ impl Runner<'_> {
                 target,
                 text,
                 select,
-                ordered,
             } => {
                 let patch = self.workspace.dir.join("mutant.txt");
                 fs::write(&patch, text).map_err(failed)?;
@@ -281,13 +291,15 @@ impl Runner<'_> {
                     .env("TOOWEAK_TARGET", target)
                     .env("TOOWEAK_PATCH", patch)
                     .env("TOOWEAK_MARKS", &dirs.marks);
-                if let Some(select) = select {
+                let listed = match select {
+                    Select::All => None,
+                    Select::Only(tests) => Some(("TOOWEAK_SELECT", tests)),
+                    Select::Without(tests) => Some(("TOOWEAK_SKIP", tests)),
+                };
+                if let Some((variable, tests)) = listed {
                     let list = self.workspace.dir.join("select");
-                    fs::write(&list, lines(select.iter().map(String::as_str))).map_err(failed)?;
-                    command.env("TOOWEAK_SELECT", list);
-                }
-                if *ordered {
-                    command.env("TOOWEAK_ORDER", "1");
+                    fs::write(&list, lines(tests.iter().map(String::as_str))).map_err(failed)?;
+                    command.env(variable, list);
                 }
             }
         }
@@ -404,6 +416,7 @@ fn collect(out: &Path) -> io::Result<Ran> {
         };
         ran.recorded = true;
         ran.outcomes.extend(record.outcomes);
+        ran.left_out += record.left_out;
         ran.compiled |= record.compiled;
         ran.refused = ran.refused.or(record.refused);
         ran.durations.extend(record.durations);
@@ -450,8 +463,7 @@ mod tests {
         Mode::Mutant {
             target: Path::new("/nonexistent.py"),
             text: "",
-            select: None,
-            ordered: false,
+            select: Select::All,
         }
     }
 
@@ -558,8 +570,7 @@ mod tests {
         let mode = Mode::Mutant {
             target: Path::new("/p/a.py"),
             text: "x = 1\n",
-            select: Some(&select),
-            ordered: false,
+            select: Select::Only(&select),
         };
         let ran = runner.run(&mode, None).expect("the run ends");
         assert_eq!(ran.ended, Some(Ended::Exited(Some(0))));

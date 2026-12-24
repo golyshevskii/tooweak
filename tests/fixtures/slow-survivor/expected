@@ -1,0 +1,3 @@
+# The tests pass with the change but take six seconds longer: a fork waits as long as a new process
+# does, so the finding is not lost as a timeout.
+src/poll.py:5 TWK009 missed

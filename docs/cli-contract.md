@@ -61,7 +61,8 @@ A logging call is `debug`, `info`, `warning`, `error`, `exception`, `critical` o
 
 ## Verdicts and exit codes
 
-- **Noticed**: a test that executed the changed lines, or any other test of the first run, fails.
+- **Noticed**: a test that executed the changed lines, or any other test, fails, one that only the
+  change adds included, such as a new parameter.
   The first failure stops the run, whatever `--maxfail` says; under `pytest-xdist`, tests already
   running still finish. A collection error counts when the failing process compiled the change and
   the same tests are collected without it. No failure counts when no test process compiled the
@@ -76,8 +77,9 @@ A logging call is `debug`, `info`, `warning`, `error`, `exception`, `critical` o
 | `1` | At least one change was not noticed |
 | `2` | No change got a reliable answer, the tests fail or are missing without any change, before the check or after it, a setting is wrong, or the run was interrupted; stderr says why |
 
-When a new process noticed a change, every test runs once more without one at the end: a change that
-broke what the tests need, such as a database file, would make every later one look noticed.
+When a change was noticed, every test runs once more without one at the end, and each must pass again,
+of a parametrized test as many as before the check: a change that broke what the tests need, such as a
+database file, would make every later one look noticed.
 
 Ctrl-C, `SIGTERM` or `SIGHUP` kills the running tests and exits `2`; `SIGKILL` leaves them running.
 Processes the tests leave running in pytest's process group are killed when it ends. A finding is
@@ -95,11 +97,12 @@ executed the changed lines. A new process verifies the forks:
   that noticed something. If either disagrees, the check starts again without fast mode.
 - It checks changes to lines that ran before the first test, code edited in memory and suspended
   generators.
+- It runs every test once more at the end, so a test that is skipped outside a fork, by its process id
+  for one, counts as lost: set `fast-mode = false`.
 
 Fast mode is off with `--jobs` above 1 and, with the reason on stderr, under `pytest-xdist`, with a
 thread running or a file or socket open after the collection, and when the first run fails or prints
-nothing for five minutes only in a fork. A fork has 5 s plus five times what its tests took, at most
-the limit above. Hooks such as `pytest_sessionfinish` do not run in it.
+nothing for five minutes only in a fork. Hooks such as `pytest_sessionfinish` do not run in a fork.
 
 ## Limits
 
@@ -118,6 +121,8 @@ the limit above. Hooks such as `pytest_sessionfinish` do not run in it.
 - A child process started with `-I`, `-E`, `-S` or its own environment runs the original code, and so
   does a file run by its path, as in `python app.py` or `runpy.run_path`: a change only such a run
   notices is reported as not noticed.
+- `inspect`, `traceback` and `linecache` see the changed text. Code that opens its own source file by
+  itself reads the original.
 - Under `pytest-xdist`, a collection error under a change gives no reliable answer.
 - An explicit `PATH` is walked as given, even inside a hidden directory or a virtual environment.
 - "Executed" means a test ran a line of the expression, not the expression itself.

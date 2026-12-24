@@ -22,7 +22,7 @@ use crate::config::{self, Config};
 use crate::diff::{self, FileChanges};
 use crate::fork::{self, Mutant, Server};
 use crate::mutate::{self, Function, Mutation};
-use crate::run::{Ended, Mode, Outcome, Ran, Runner, Stop, TestInfo, Workspace};
+use crate::run::{Ended, Mode, Outcome, Ran, Runner, Select, Stop, TestInfo, Workspace};
 
 /// The verdict on one mutation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,7 +112,7 @@ pub(crate) fn check(
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> u8 {
-    match run(args, true, interrupted, out, err) {
+    match run(args, None, interrupted, out, err) {
         Ok(code) => code,
         Err(message) => {
             let _ = writeln!(err, "error: {message}");
@@ -121,11 +121,12 @@ pub(crate) fn check(
     }
 }
 
-/// The whole check. When the forks' answers do not count, it starts again without `forks`: nothing
-/// that process said counts, what the tests execute included.
+/// The whole check. When the forks' answers do not count, it starts again without forks: nothing
+/// that process said counts, what the tests execute included. Only the tests that passed `before`
+/// are remembered, as a mutation may have broken what some of them need.
 fn run(
     args: &cli::Check,
-    forks: bool,
+    before: Option<&BTreeSet<String>>,
     interrupted: &Arc<AtomicBool>,
     out: &mut impl Write,
     err: &mut impl Write,
@@ -160,9 +161,13 @@ fn run(
         workspace: &workspace,
         interrupted: Arc::clone(interrupted),
     };
-    let forks = forks && config.fast_mode && args.jobs.is_none_or(|jobs| jobs.get() == 1);
+    let forks =
+        before.is_none() && config.fast_mode && args.jobs.is_none_or(|jobs| jobs.get() == 1);
     let (baseline, server) = first_run(&runner, &watched, forks, err)?;
     let passed = baseline_tests(&baseline)?;
+    if let Some(before) = before {
+        none_lost(before, &passed)?;
+    }
     let (places, unexecuted) = choose(&dir, &files, &baseline, &passed, changes.as_ref(), err)?;
     let jobs = args
         .jobs
@@ -180,7 +185,6 @@ fn run(
         controls: Mutex::new(BTreeMap::new()),
         durations: &baseline.durations,
         passed: &passed,
-        collected: &baseline.outcomes,
         timeout: timeout(baseline.elapsed),
         forked: Mutex::new(BTreeMap::new()),
     };
@@ -188,7 +192,7 @@ fn run(
         && !forked(&shared, server, &runner, err)?
     {
         drop(verdicts);
-        return run(args, false, interrupted, out, err);
+        return run(args, Some(&passed), interrupted, out, err);
     }
     let spaces: Vec<&Workspace> = std::iter::once(&workspace).chain(&extra).collect();
     let mut tally = judge_all(
@@ -200,11 +204,7 @@ fn run(
         out,
         err,
     )?;
-    let control = if tally.unforked {
-        last_control(&runner, shared.timeout, &mut tally.spent)
-    } else {
-        Ok(())
-    };
+    let control = last_control(&runner, &passed, shared.timeout, &mut tally);
     let summary = tally.summary(
         places.len(),
         unexecuted.len(),
@@ -232,21 +232,69 @@ fn run(
     exit_code(noticed, missed, unknown)
 }
 
-/// Runs every test once more without a mutation: if one mutation, or anything else, broke what the
-/// tests need, they notice every later mutation, whatever they check.
+/// Runs every test once more without a mutation when one was noticed: if one mutation, or anything
+/// else, broke what the tests need, they notice every later mutation, whatever they check.
 ///
 /// # Errors
 ///
 /// A message when the tests no longer pass, or the run that failed or was interrupted.
-fn last_control(runner: &Runner<'_>, timeout: Duration, spent: &mut Spent) -> Result<(), String> {
+fn last_control(
+    runner: &Runner<'_>,
+    passed: &BTreeSet<String>,
+    timeout: Duration,
+    tally: &mut Tally,
+) -> Result<(), String> {
+    if tally.noticed == 0 {
+        return Ok(());
+    }
     let ran = runner
         .run(&Mode::Map { files: &[] }, Some(timeout))
         .map_err(stopped)?;
-    spent.confirmations += 1;
-    spent.confirmation_time += ran.elapsed;
-    baseline_tests(&ran).map(|_| ()).map_err(|error| {
+    tally.spent.confirmations += 1;
+    tally.spent.confirmation_time += ran.elapsed;
+    let after = baseline_tests(&ran).map_err(|error| {
         format!("the tests passed before the check but not after it, so no verdict counts: {error}")
-    })
+    })?;
+    none_lost(passed, &after)
+}
+
+/// Whether as many tests of each function pass `after` mutations ran as `before`: one that is
+/// skipped or no longer collected fails nothing. The parameters are only counted, as an id may hold
+/// a value that is new in every run.
+///
+/// # Errors
+///
+/// A message that names the lost tests.
+fn none_lost(before: &BTreeSet<String>, after: &BTreeSet<String>) -> Result<(), String> {
+    let mut left: BTreeMap<&str, usize> = BTreeMap::new();
+    for test in after {
+        *left.entry(function(test)).or_default() += 1;
+    }
+    let mut lost = Vec::new();
+    for test in before.intersection(after).chain(before.difference(after)) {
+        match left.get_mut(function(test)) {
+            Some(count) if *count > 0 => *count -= 1,
+            _ => lost.push(test.as_str()),
+        }
+    }
+    if lost.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} tests passed before the check but not after it, so no verdict counts; not run or \
+         skipped: {}",
+        lost.len(),
+        first_five(&lost)
+    ))
+}
+
+/// The node id of the function of `test`, without its parameters.
+fn function(test: &str) -> &str {
+    test.split_once('[').map_or(test, |(function, _)| function)
+}
+
+fn first_five(tests: &[&str]) -> String {
+    tests[..tests.len().min(5)].join(", ")
 }
 
 /// How long the baseline may print nothing in a fork. A test that hangs only there must not stop the
@@ -369,8 +417,6 @@ struct Shared<'a> {
     controls: Mutex<BTreeMap<&'a Path, Arc<Control>>>,
     durations: &'a BTreeMap<String, f64>,
     passed: &'a BTreeSet<String>,
-    /// Every test the baseline ran, with its outcome.
-    collected: &'a BTreeMap<String, Outcome>,
     timeout: Duration,
     /// What forks answered, by the index of the place.
     forked: Mutex<BTreeMap<usize, Judged>>,
@@ -422,15 +468,14 @@ fn ask_forks(
     let mut repeated = BTreeSet::new();
     for (index, place) in shared.places.iter().enumerate() {
         let ordered = shared.ordered(place);
-        let text = place.mutation.apply(&place.source);
+        let text = place.mutation.run(&place.source);
         let asked = Mutant {
             target: &place.path,
             text: &text,
             span: place.mutation.span,
             select: &ordered,
         };
-        let limit = fork_timeout(&ordered, shared.durations, shared.timeout);
-        let Some(ran) = server.mutant(&asked, limit).map_err(stopped)? else {
+        let Some(ran) = server.mutant(&asked, shared.timeout).map_err(stopped)? else {
             return Ok(Err(fork::BROKEN));
         };
         if ran.refused.is_some() {
@@ -441,7 +486,7 @@ fn ask_forks(
             Verdict::Noticed if repeated.insert(&place.path) => {
                 let again = runner
                     .run(
-                        &mutant(&place.path, &text, &ordered, true),
+                        &mutant(&place.path, &text, Select::Only(&ordered)),
                         Some(shared.timeout),
                     )
                     .map_err(stopped)?;
@@ -517,7 +562,7 @@ fn work(
             Some(judged) if judged.verdict != Verdict::Survived => Ok(judged),
             forked => {
                 let ordered = shared.ordered(place);
-                let text = place.mutation.apply(&place.source);
+                let text = place.mutation.run(&place.source);
                 match forked {
                     Some(judged) => judge_survivor(runner, shared, place, &text, &ordered, judged),
                     None => judge(runner, shared, place, &text, &ordered),
@@ -541,8 +586,6 @@ struct Tally {
     by_collection: usize,
     missed: usize,
     unknown: usize,
-    /// Whether a run outside the forks, which have a control of their own, noticed a mutation.
-    unforked: bool,
     spent: Spent,
     /// One line of the verdicts file per reported place.
     verdicts: Vec<String>,
@@ -638,11 +681,6 @@ fn judge_all(
                     let _ = writeln!(err, "[{reported}/{}] {label}", shared.places.len());
                 }
                 tally.spent.add(judged.spent);
-                tally.unforked |= judged.spent.forks == 0
-                    && matches!(
-                        judged.verdict,
-                        Verdict::Noticed | Verdict::NoticedByCollection
-                    );
                 tally.verdicts.push(format!(
                     "{} {}\n",
                     key(dir, &place.path, &place.mutation),
@@ -718,13 +756,12 @@ fn judge_survivor<'a>(
     ordered: &[String],
     mut judged: Judged,
 ) -> Result<Judged, String> {
-    let all = Mode::Mutant {
-        target: &place.path,
-        text,
-        select: None,
-        ordered: false,
-    };
-    let ran = runner.run(&all, Some(shared.timeout)).map_err(stopped)?;
+    let ran = runner
+        .run(
+            &mutant(&place.path, text, Select::All),
+            Some(shared.timeout),
+        )
+        .map_err(stopped)?;
     judged.spent.confirmations = 1;
     judged.spent.confirmation_time = ran.elapsed;
     let expected: Vec<String> = shared.passed.iter().cloned().collect();
@@ -740,10 +777,10 @@ fn judge_survivor<'a>(
 /// The mapped tests first, in `ordered`; only a mutation they all pass with meets the rest of the
 /// passing tests.
 ///
-/// The confirmation runs every test the baseline ran but the mapped ones, which already passed
-/// with this mutation, in pytest's order; it expects the baseline's passing tests among them to
-/// pass, and unless one fails counts as compiled because the mapped run compiled the mutated file. Without other
-/// tests there is nothing to confirm.
+/// The confirmation runs every test but the mapped ones, which already passed with this mutation, in
+/// pytest's order, and so a test only the mutation adds, as a new parameter; it expects the
+/// baseline's passing tests among them to pass, and unless one fails counts as compiled because the
+/// mapped run compiled the mutated file. Without other tests there is nothing to confirm.
 ///
 /// A collection error under a mutation the failing process compiled counts as noticed once a
 /// control run of the same selection with the file's own text collects; one control per file.
@@ -756,7 +793,7 @@ fn judge<'a>(
 ) -> Result<Judged, String> {
     let mapped = runner
         .run(
-            &mutant(&place.path, text, ordered, true),
+            &mutant(&place.path, text, Select::Only(ordered)),
             Some(shared.timeout),
         )
         .map_err(stopped)?;
@@ -775,7 +812,7 @@ fn judge<'a>(
             .get_or_init(|| {
                 let control = runner
                     .run(
-                        &mutant(&place.path, &place.source, ordered, true),
+                        &mutant(&place.path, &place.source, Select::Only(ordered)),
                         Some(shared.timeout),
                     )
                     .map_err(stopped)?;
@@ -795,23 +832,18 @@ fn judge<'a>(
         return Ok(judged);
     }
     let mapped_tests: BTreeSet<&String> = place.tests.iter().collect();
-    let rest: Vec<String> = shared
-        .collected
-        .keys()
+    let expected: Vec<String> = shared
+        .passed
+        .iter()
         .filter(|test| !mapped_tests.contains(test))
         .cloned()
         .collect();
-    if rest.is_empty() {
+    if expected.is_empty() && mapped.left_out == 0 {
         return Ok(judged);
     }
-    let expected: Vec<String> = rest
-        .iter()
-        .filter(|test| shared.passed.contains(*test))
-        .cloned()
-        .collect();
     let mut confirmation = runner
         .run(
-            &mutant(&place.path, text, &rest, false),
+            &mutant(&place.path, text, Select::Without(ordered)),
             Some(shared.timeout),
         )
         .map_err(stopped)?;
@@ -950,21 +982,11 @@ fn timeout(baseline: Duration) -> Duration {
     Duration::from_secs(10) + baseline * 2
 }
 
-/// The limit on one fork, which starts nothing: five seconds plus five times what its `tests` took
-/// in the baseline, and no more than a new process gets. A test that sets the clock can report a
-/// negative or a huge duration.
-fn fork_timeout(tests: &[String], durations: &BTreeMap<String, f64>, limit: Duration) -> Duration {
-    let took = tests.iter().filter_map(|test| durations.get(test));
-    let seconds: f64 = took.map(|seconds| seconds.max(0.0)).sum();
-    Duration::try_from_secs_f64(5.0 + 5.0 * seconds).map_or(limit, |own| own.min(limit))
-}
-
-fn mutant<'a>(path: &'a Path, text: &'a str, select: &'a [String], ordered: bool) -> Mode<'a> {
+fn mutant<'a>(path: &'a Path, text: &'a str, select: Select<'a>) -> Mode<'a> {
     Mode::Mutant {
         target: path,
         text,
-        select: Some(select),
-        ordered,
+        select,
     }
 }
 
@@ -1026,12 +1048,7 @@ fn baseline_tests(baseline: &Ran) -> Result<BTreeSet<String>, String> {
         return Err(format!(
             "{} tests fail without any mutation, so no mutation can be judged: {}",
             failed.len(),
-            failed
-                .iter()
-                .take(5)
-                .copied()
-                .collect::<Vec<_>>()
-                .join(", ")
+            first_five(&failed)
         ));
     }
     let passed: BTreeSet<String> = baseline
@@ -1372,6 +1389,24 @@ mod tests {
     }
 
     #[test]
+    fn a_test_is_lost_when_fewer_parameters_of_its_function_pass() {
+        let tests = |names: &[&str]| names.iter().map(ToString::to_string).collect();
+        let lost = |before: &[&str], after: &[&str]| {
+            none_lost(&tests(before), &tests(after))
+                .err()
+                .and_then(|error| Some(error.split_once("skipped: ")?.1.to_owned()))
+        };
+        assert_eq!(lost(&["a", "b[1]"], &["a", "b[1]", "c"]), None);
+        assert_eq!(lost(&["a", "b[0.1]"], &["a", "b[0.7]"]), None);
+        assert_eq!(lost(&["a", "b[1]"], &["a", "c"]), Some("b[1]".into()));
+        assert_eq!(
+            lost(&["b[0.1]", "b[x]", "z"], &["b[0.7]", "b[x]"]),
+            Some("z".into())
+        );
+        assert_eq!(lost(&["b[1]", "b[2]"], &["b[2]"]), Some("b[1]".into()));
+    }
+
+    #[test]
     fn mapped_tests_run_earlier_killers_first_then_the_fastest_first() {
         let tests = ["a", "b", "c", "d"].map(String::from);
         let durations = BTreeMap::from([
@@ -1387,25 +1422,6 @@ mod tests {
     #[test]
     fn the_mutant_limit_is_ten_seconds_plus_twice_the_baseline() {
         assert_eq!(timeout(Duration::from_secs(3)), Duration::from_secs(16));
-    }
-
-    #[test]
-    fn a_fork_gets_five_seconds_and_five_times_its_tests_within_the_limit() {
-        let durations = BTreeMap::from([
-            ("a".to_owned(), 0.5),
-            ("b".to_owned(), 60.0),
-            ("clock set back".to_owned(), -1e9),
-            ("clock set forward".to_owned(), 1e300),
-        ]);
-        let limit = Duration::from_secs(30);
-        let of = |tests: &[&str]| {
-            let tests: Vec<String> = tests.iter().map(ToString::to_string).collect();
-            fork_timeout(&tests, &durations, limit)
-        };
-        assert_eq!(of(&["a", "unknown"]), Duration::from_millis(7500));
-        assert_eq!(of(&["a", "b"]), limit);
-        assert_eq!(of(&["a", "clock set back"]), Duration::from_millis(7500));
-        assert_eq!(of(&["a", "clock set forward"]), limit);
     }
 
     #[test]
