@@ -143,6 +143,10 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         .args(args)
         .current_dir(dir)
         .env_remove("GIT_DIFF_OPTS")
+        .env_remove("GIT_LITERAL_PATHSPECS")
+        .env_remove("GIT_GLOB_PATHSPECS")
+        .env_remove("GIT_NOGLOB_PATHSPECS")
+        .env_remove("GIT_ICASE_PATHSPECS")
         .output()
         .map_err(|error| format!("cannot run git: {error}"))?;
     if !out.status.success() {
@@ -184,10 +188,10 @@ fn parse(diff: &str) -> (Vec<(String, FileChanges)>, bool) {
             }
         }
         if let (true, Some(name)) = (header, line.strip_prefix("+++ ")) {
+            let name = unquoted(name.trim_end_matches('\t'));
             current = name.starts_with("b/");
             if current {
-                let name = name[2..].trim_end_matches('\t');
-                files.push((name.to_owned(), FileChanges::default()));
+                files.push((name[2..].to_owned(), FileChanges::default()));
             }
         } else if let (true, Some(hunk)) = (current, line.strip_prefix("@@ ")) {
             let side = |sign: char| {
@@ -221,6 +225,43 @@ fn parse(diff: &str) -> (Vec<(String, FileChanges)>, bool) {
         }
     }
     (files, deleted)
+}
+
+/// The path git wrote as `name`: one with a quote, a backslash or a control character stands in quotes,
+/// with escapes as in C.
+fn unquoted(name: &str) -> String {
+    let Some(quoted) = name
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+    else {
+        return name.to_owned();
+    };
+    let mut path = String::new();
+    let mut rest = quoted.chars();
+    while let Some(next) = rest.next() {
+        path.push(match next {
+            '\\' => match rest.next() {
+                Some('a') => '\u{7}',
+                Some('b') => '\u{8}',
+                Some('t') => '\t',
+                Some('n') => '\n',
+                Some('v') => '\u{b}',
+                Some('f') => '\u{c}',
+                Some('r') => '\r',
+                Some(high @ '0'..='3') => {
+                    let octal: String = [Some(high), rest.next(), rest.next()]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    u8::from_str_radix(&octal, 8).map_or('\u{fffd}', char::from)
+                }
+                Some(escaped) => escaped,
+                None => '\\',
+            },
+            plain => plain,
+        });
+    }
+    path
 }
 
 /// `start[,count]` of one side of a hunk header; the count defaults to one.
@@ -323,6 +364,22 @@ deleted file mode 100644
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn a_path_in_quotes_is_read_as_git_wrote_it() {
+        for (quoted, name) in [
+            (r#""b/a\"b.py""#, "a\"b.py"),
+            (r#""b/a\\b\tc.py""#, "a\\b\tc.py"),
+            (r#""b/a\001\177é.py""#, "a\u{1}\u{7f}é.py"),
+            ("b/a b.py\t", "a b.py"),
+            ("\"b/a\\\" b.py\"\t", "a\" b.py"),
+        ] {
+            let diff = format!("diff --git x y\n--- x\n+++ {quoted}\n@@ -1 +1 @@\n-x\n+y\n");
+            let (files, _) = parse(&diff);
+            assert_eq!(files[0].0, name);
+            assert_eq!(files[0].1.lines, [(1, 1)]);
+        }
     }
 
     #[test]

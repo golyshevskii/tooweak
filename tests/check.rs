@@ -1121,6 +1121,31 @@ fn diff_counts_a_test_that_lost_a_decorator_right_below_another_test() {
     );
 }
 
+/// Git treats a pattern as `GIT_*_PATHSPECS` says, and quotes a path that holds a quote.
+#[test]
+fn diff_finds_every_changed_file_whatever_git_makes_of_its_path() {
+    let tests = "import sys\n\nsys.path.insert(0, 'src/a\"b')\nfrom odd import two\n\n\n\
+                 def test_two():\n    assert two(2)\n";
+    let project = library(&[
+        ("src/a\"b/odd.py", "def two(x):\n    return x + 0\n"),
+        ("tests/test_odd.py", tests),
+    ]);
+    let dir = project.path();
+    edit(dir, "src/a\"b/odd.py", "x + 0", "x + 1");
+    for variable in ["", "LITERAL", "GLOB", "NOGLOB"] {
+        let out = command(dir, python313(), &["check", "--diff", "main"])
+            .envs([(format!("GIT_{variable}_PATHSPECS"), "1")])
+            .output()
+            .expect("tooweak runs");
+        assert_eq!(
+            findings(&out),
+            ["src/a\"b/odd.py:2: TWK006"],
+            "{variable}: {}",
+            text(&out.stdout)
+        );
+    }
+}
+
 /// How many mutations of `library(files)` a check chooses after `edits` (file, from, to), and what the
 /// tests miss: `fee` is on line 2 of `src/lib.py`, `tax` on line 5.
 fn diffed(files: &[(&str, &str)], edits: &[(&str, &str, &str)]) -> (String, Vec<String>) {
