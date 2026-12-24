@@ -4,8 +4,9 @@ pytest plugin that tooweak loads through `PYTEST_PLUGINS`.
 Every process that runs tests writes `<pid>.json` into `TOOWEAK_OUT` once pytest unconfigures.
 With `TOOWEAK_FILES`, a file of real paths one per line, it records which lines of those files
 each test executed, where each test function lies, and how long each test took. With
-`TOOWEAK_SELECT`, a file of node ids one per line, it deselects every other collected test; with
-`TOOWEAK_ORDER` as well, it runs the rest in the listed order, else in the order pytest chose. With `TOOWEAK_TARGET`, the session stops at its first failure.
+`TOOWEAK_SELECT`, a file of node ids one per line, it runs only those, in that order; with
+`TOOWEAK_SKIP`, every other collected test, in the order pytest chose. With `TOOWEAK_TARGET`, the
+session stops at its first failure.
 Under xdist the controller records outcomes and the workers record lines, so nothing is counted
 twice; a crashed worker's test still gets its outcome. A pytest started inside a test is left
 alone.
@@ -69,7 +70,8 @@ class Probe:
         files = _read_lines("TOOWEAK_FILES")
         self.files = None if files is None else set(files)
         self.select = _read_lines("TOOWEAK_SELECT")
-        self.ordered = bool(os.environ.get("TOOWEAK_ORDER"))
+        self.skip = _read_lines("TOOWEAK_SKIP")
+        self.left_out = 0
         self.outcomes: dict[str, str] = {}
         self.durations: dict[str, float] = {}
         self.errors: list[str] = []
@@ -171,20 +173,29 @@ class Probe:
                 current.setdefault(path, set()).add(line)
         return sys.monitoring.DISABLE
 
-    @pytest.hookimpl(trylast=True)
-    def pytest_collection_modifyitems(self, config: pytest.Config, items: list[pytest.Item]) -> None:
+    @pytest.hookimpl(wrapper=True, tryfirst=True)
+    def pytest_collection_modifyitems(self, config: pytest.Config, items: list[pytest.Item]) -> object:
+        """Record and choose the tests once every other plugin has chosen its own."""
+        result = yield
+        self._choose(config, items)
+        return result
+
+    def _choose(self, config: pytest.Config, items: list[pytest.Item]) -> None:
         if self.files is not None:
             for item in items:
                 if hasattr(item, "function"):
                     self.tests[item.nodeid] = {"path": os.path.realpath(item.path), "span": _span(item)}
-        if self.select is not None:
-            order = {test: index for index, test in enumerate(self.select)}
-            dropped = [item for item in items if item.nodeid not in order]
-            if dropped:
-                config.hook.pytest_deselected(items=dropped)
-            items[:] = [item for item in items if item.nodeid in order]
-            if self.ordered:
-                items.sort(key=lambda item: order[item.nodeid])
+        if self.select is None and self.skip is None:
+            return
+        listed = {test: index for index, test in enumerate(self.select or self.skip or ())}
+        only = self.select is not None
+        dropped = [item for item in items if (item.nodeid in listed) != only]
+        if dropped:
+            self.left_out = len(dropped)
+            config.hook.pytest_deselected(items=dropped)
+        items[:] = [item for item in items if (item.nodeid in listed) == only]
+        if only:
+            items.sort(key=lambda item: listed[item.nodeid])
 
     @pytest.hookimpl(trylast=True)
     def pytest_runtest_logstart(self, nodeid: str) -> None:
@@ -242,6 +253,7 @@ class Probe:
             },
             "tests": self.tests,
             "testpaths": self.testpaths,
+            "left_out": self.left_out,
             "compiled": self.swapped or _compiled(),
             "refused": self.refused,
         }

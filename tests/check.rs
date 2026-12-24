@@ -1162,6 +1162,118 @@ fn a_mutation_that_breaks_the_tests_for_good_is_not_a_green_check() {
     }
 }
 
+/// Removing the guard deletes `ready`, which only a test that never runs with the mutation needs.
+fn lost_file(tests: &str, fast: bool) -> TempDir {
+    let project = lazy_project(&[("test_lazy.py", tests)]);
+    let dir = project.path();
+    write(
+        dir,
+        "src/lazy.py",
+        "import os\n\n\ndef clean(dry):\n    if dry:\n        return 1\n    os.remove(\"ready\")\n    return 0\n",
+    );
+    write(dir, "ready", "");
+    set_forks(dir, fast);
+    project
+}
+
+#[test]
+fn a_mutation_that_breaks_a_test_it_never_meets_is_not_a_green_check() {
+    for (fast, jobs) in [(true, "1"), (false, "1"), (false, "2")] {
+        let project = lost_file(
+            "import os\n\nfrom lazy import clean\n\n\ndef test_clean():\n    assert clean(True) == 1\n\n\n\
+             def test_ready():\n    assert os.path.exists(\"ready\")\n",
+            fast,
+        );
+        let dir = project.path();
+        let out = tooweak(dir, &["check", "--jobs", jobs, "src"]);
+        assert!(!dir.join("ready").exists(), "the mutation did not run");
+        assert_eq!(in_forks(&out) > 0, fast, "{}", summary(&out));
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "fast-mode = {fast}, --jobs {jobs}: {}",
+            text(&out.stdout)
+        );
+        assert!(
+            text(&out.stderr).contains("not after it") && text(&out.stderr).contains("test_ready"),
+            "{}",
+            text(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn a_test_that_is_gone_after_the_check_is_not_a_green_check() {
+    for fast in [true, false] {
+        let project = lost_file(
+            "import glob\n\nimport pytest\nfrom lazy import clean\n\n\n\
+             @pytest.mark.parametrize(\"name\", glob.glob(\"ready\"))\ndef test_clean(name):\n    \
+             assert clean(True) == 1\n\n\n\
+             @pytest.mark.skipif(bool(glob.glob(\"ready\")), reason=\"needs a clean directory\")\n\
+             def test_other():\n    pass\n",
+            fast,
+        );
+        let out = tooweak(project.path(), &["check", "src"]);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "fast-mode = {fast}: {}",
+            text(&out.stdout)
+        );
+        assert!(
+            text(&out.stderr).contains("test_clean[ready]"),
+            "{}",
+            text(&out.stderr)
+        );
+    }
+}
+
+/// An id that holds a random number is new in every run: no test is lost.
+#[test]
+fn a_test_whose_id_changes_between_runs_is_not_gone() {
+    let project = lazy_project(&[(
+        "test_lazy.py",
+        "import random\n\nimport pytest\nfrom lazy import pick\n\n\ndef test_pick():\n    \
+         assert pick(0, 2) == 2\n    assert pick(1, 2) == 1\n\n\n\
+         @pytest.mark.parametrize(\"seed\", [random.random()])\ndef test_seed(seed):\n    assert seed < 1\n",
+    )]);
+    let out = tooweak(project.path(), &["check", "src"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+}
+
+#[test]
+fn a_failing_test_that_the_mutation_adds_notices_it() {
+    let cases = "import pytest\nfrom lazy import size\n\n\n\
+                 @pytest.mark.parametrize(\"index\", range(size())[::-1])\ndef test_index(index):\n    \
+                 assert index < 1\n    assert size() > 0\n";
+    let other = "\n\ndef test_other():\n    pass\n";
+    for tests in [cases.to_owned(), format!("{cases}{other}")] {
+        for fast in [true, false] {
+            let project = lazy_project(&[("test_lazy.py", &tests)]);
+            let dir = project.path();
+            write(
+                dir,
+                "src/lazy.py",
+                "def size():\n    return 2 - 1  # !TWK005\n",
+            );
+            set_forks(dir, fast);
+            let out = tooweak(dir, &["check", "src"]);
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "fast-mode = {fast}: {}{}",
+                text(&out.stdout),
+                text(&out.stderr)
+            );
+            assert!(
+                summary(&out).starts_with("checked 1 mutations: 1 noticed"),
+                "{}",
+                summary(&out)
+            );
+        }
+    }
+}
+
 #[test]
 fn a_failure_under_one_mutation_does_not_choose_the_tests_of_the_next() {
     let project = project();
@@ -2337,9 +2449,9 @@ fn forks_leave_no_process_and_few_directories() {
         .partition(|name| name.starts_with("end-"));
     assert_eq!(
         (ends.len(), started.len()),
-        (2, 6),
-        "the forks' process and the check in a new one end a session; a baseline, three forks, \
-         that check and a control run the test"
+        (3, 7),
+        "the forks' process, the check in a new one and the last run end a session; a baseline, \
+         three forks, that check, a control and the last run run the test"
     );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(in_forks(&out), 3, "{}", summary(&out));
@@ -2353,8 +2465,8 @@ fn forks_leave_no_process_and_few_directories() {
         .filter(|entry| entry.path().is_dir() && !entry.path().is_symlink())
         .count();
     assert_eq!(
-        kept, 1,
-        "only the check in a new process keeps its tmp_path"
+        kept, 2,
+        "only the check in a new process and the last run keep their tmp_path"
     );
 }
 
