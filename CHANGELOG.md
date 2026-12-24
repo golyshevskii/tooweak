@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0](https://github.com/golyshevskii/tooweak/compare/v0.6.1...v0.7.0) - 2026-12-24
+
+### Fixed
+
+- *(config)* [**breaking**] refuse an exclude entry that does not exist ([#12](https://github.com/golyshevskii/tooweak/pull/12))
+- *(diff)* follow changes in inherited tests, helpers and decorators ([#11](https://github.com/golyshevskii/tooweak/pull/11))
+- *(check)* stop calling a check green when it lost a test or a slow change ([#10](https://github.com/golyshevskii/tooweak/pull/10))
+- *(check)* serve the change to import hooks, mocked files and source readers ([#9](https://github.com/golyshevskii/tooweak/pull/9))
+
 ## [0.6.1](https://github.com/golyshevskii/tooweak/compare/v0.6.0...v0.6.1) - 2026-12-23
 
 ### Fixed
