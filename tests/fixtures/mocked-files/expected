@@ -1,0 +1,5 @@
+# A test loads the changed file again while `open` is mocked: it must get the changed text, not what
+# the mock returns, which would fail under every change.
+src/settings.py:7 TWK001 missed
+src/settings.py:7 TWK005 noticed
+src/settings.py:11 TWK001 noticed

@@ -116,6 +116,8 @@ the limit above. Hooks such as `pytest_sessionfinish` do not run in it.
 - A child process started with `-I`, `-E`, `-S` or its own environment runs the original code, and so
   does a file run by its path, as in `python app.py` or `runpy.run_path`: a change only such a run
   notices is reported as not noticed.
+- `inspect`, `traceback` and `linecache` see the changed text. Code that opens its own source file by
+  itself reads the original, where a removed call of several lines leaves other line numbers.
 - Under `pytest-xdist`, a collection error under a change gives no reliable answer.
 - An explicit `PATH` is walked as given, even inside a hidden directory or a virtual environment.
 - "Executed" means a test ran a line of the expression, not the expression itself.

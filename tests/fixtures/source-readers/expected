@@ -1,0 +1,6 @@
+# Code that reads the source through `inspect` or `traceback` gets the changed text: a decorator
+# compiles it again, and a removed call of several lines moves the lines a traceback shows.
+src/prices.py:10 TWK005 noticed
+src/prices.py:10 TWK006 noticed
+src/prices.py:14 TWK007 missed
+src/prices.py:18 TWK001 missed

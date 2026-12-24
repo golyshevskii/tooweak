@@ -1,0 +1,4 @@
+# An import hook compiles the changed text without `SourceFileLoader.source_to_code`: the process
+# still counts as one that compiled the change.
+src/hooked.py:2 TWK001 missed
+src/hooked.py:2 TWK005 noticed
