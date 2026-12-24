@@ -956,6 +956,141 @@ fn diff_outside_test_bodies_changes_every_test_of_the_file() {
     assert_eq!(checked(&out), "checked 5 mutations");
 }
 
+/// A repository with `lib.py`, whose `fee` and `tax` hold two mutations each, and `files`.
+fn library(files: &[(&str, &str)]) -> TempDir {
+    let project = lazy_project(&[]);
+    let dir = project.path();
+    fs::remove_file(dir.join("src/lazy.py")).expect("removed");
+    write(
+        dir,
+        "src/lib.py",
+        "def fee(x):\n    return x + 1\n\n\ndef tax(x):\n    return x + 2\n",
+    );
+    for (name, text) in files {
+        write(dir, name, text);
+    }
+    write(dir, ".gitignore", "__pycache__/\n");
+    git(dir, &["init", "--quiet", "-b", "main"]);
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "--quiet", "-m", "start"]);
+    project
+}
+
+#[test]
+fn diff_counts_a_changed_test_that_other_files_inherit() {
+    let base = "from lib import fee, tax\n\n\nclass Suite:\n    def test_fee(self):\n        \
+                assert fee(2) == 3\n\n    def test_tax(self):\n        assert tax(2) == 4\n";
+    for name in ["src/suite.py", "tests/suite.py"] {
+        let project = library(&[
+            (name, base),
+            (
+                "tests/test_lib.py",
+                "from suite import Suite\n\n\nclass TestLib(Suite):\n    pass\n",
+            ),
+        ]);
+        let dir = project.path();
+        let whole = tooweak(dir, &["check"]);
+        assert_eq!(
+            checked(&whole),
+            "checked 4 mutations",
+            "{name} holds tests, so it is never changed: {}",
+            text(&whole.stdout)
+        );
+        edit(dir, name, "assert fee(2) == 3", "assert fee(2)");
+        let out = tooweak(dir, &["check", "--diff", "main"]);
+        assert_eq!(checked(&out), "checked 2 mutations", "{name}");
+        assert_eq!(findings(&out), ["src/lib.py:2: TWK006"], "{name}");
+    }
+}
+
+/// The wrapper takes the place of the test, but `retry.py` is code.
+#[test]
+fn a_decorator_that_hides_the_test_does_not_make_its_file_a_test_file() {
+    let project = library(&[
+        (
+            "src/retry.py",
+            "def retry(test):\n    def wrapper():\n        return test() or None\n\n    return wrapper\n",
+        ),
+        (
+            "tests/test_lib.py",
+            "from lib import fee\nfrom retry import retry\n\n\n@retry\ndef test_fee():\n    assert fee(2) == 3\n",
+        ),
+    ]);
+    let out = tooweak(project.path(), &["check", "src/retry.py"]);
+    assert_ne!(
+        checked(&out),
+        "checked 0 mutations",
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn diff_counts_the_tests_that_run_a_changed_helper() {
+    let helper = "EXACT = True\n\n\ndef same(got, want):\n    assert got == want\n\n\n\
+                  def near(got, want):\n    assert abs(got - want) < 1\n\n\n\
+                  def unused():\n    return 1\n";
+    let test = "from helpers import near, same\nfrom lib import fee, tax\n\n\n\
+                def test_fee():\n    same(fee(2), 3)\n\n\ndef test_tax():\n    near(tax(2), 4)\n";
+    let config =
+        "[tool.pytest.ini_options]\npythonpath = [\"src\", \"checks\"]\ntestpaths = [\"checks\"]\n";
+    for (tests, config) in [("tests", None), ("checks", Some(config))] {
+        let name = format!("{tests}/helpers.py");
+        let project = library(&[(&name, helper), (&format!("{tests}/test_lib.py"), test)]);
+        let dir = project.path();
+        if let Some(config) = config {
+            write(dir, "pyproject.toml", config);
+            git(dir, &["commit", "--quiet", "-am", "config"]);
+        }
+        for (from, to, count) in [
+            ("    assert got == want\n", "    assert got\n", 2),
+            ("    return 1\n", "    return 2\n", 0),
+            ("EXACT = True\n", "EXACT = False\n", 4),
+        ] {
+            edit(dir, &name, from, to);
+            let out = tooweak(dir, &["check", "--diff", "main"]);
+            assert_eq!(
+                checked(&out),
+                format!("checked {count} mutations"),
+                "{name}: {to}{}",
+                text(&out.stderr)
+            );
+            edit(dir, &name, to, from);
+        }
+    }
+}
+
+#[test]
+fn diff_counts_a_test_that_lost_a_decorator_right_below_another_test() {
+    let project = library(&[(
+        "tests/test_lib.py",
+        "import pytest\nfrom lib import fee, tax\n\n\nclass TestLib:\n    def test_tax(self):\n        \
+         assert tax(2) == 4\n    @pytest.mark.skip\n    def test_fee(self):\n        assert fee(2)\n",
+    )]);
+    let dir = project.path();
+    edit(dir, "tests/test_lib.py", "    @pytest.mark.skip\n", "");
+    let out = tooweak(dir, &["check", "--diff", "main"]);
+    assert_eq!(
+        findings(&out),
+        ["src/lib.py:2: TWK006"],
+        "{}",
+        text(&out.stdout)
+    );
+}
+
+#[test]
+fn diff_says_that_python_files_were_only_deleted() {
+    let project = library(&[("src/old.py", "x = 1\n")]);
+    let dir = project.path();
+    fs::remove_file(dir.join("src/old.py")).expect("removed");
+    let out = tooweak(dir, &["check", "--diff", "main"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "nothing to check: Python files were only deleted since main\n"
+    );
+}
+
 #[test]
 fn diff_does_not_depend_on_the_attributes_and_settings_of_git() {
     let repo = repository();

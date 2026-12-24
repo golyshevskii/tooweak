@@ -89,6 +89,28 @@ pub(crate) fn mutations(source: &str) -> Result<Vec<Mutation>, String> {
     Ok(found)
 }
 
+/// The inclusive line ranges of the functions of `source`, decorators included; none when it is not
+/// valid Python.
+pub(crate) fn functions(source: &str) -> Vec<(u32, u32)> {
+    struct Functions(Vec<TextRange>);
+    impl<'a> Visitor<'a> for Functions {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            if let Stmt::FunctionDef(function) = stmt {
+                self.0.push(function.range);
+            }
+            walk_stmt(self, stmt);
+        }
+    }
+    let Ok(parsed) = parse_module(source) else {
+        return Vec::new();
+    };
+    let mut found = Functions(Vec::new());
+    found.visit_body(&parsed.syntax().body);
+    let index = LineIndex::from_source_text(source);
+    let lines = |range: TextRange| (line_of(&index, range.start()), line_of(&index, range.end()));
+    found.0.into_iter().map(lines).collect()
+}
+
 /// Keeps the replacement from fusing with its neighbours: `return[1]` must not become `returnNone`,
 /// nor `f"{a or {}}"` the escaped braces of `f"{{}}"`.
 fn separated(source: &str, mut mutation: Mutation) -> Mutation {
@@ -392,6 +414,14 @@ mod tests {
             .iter()
             .map(|mutation| format!("{} {}", mutation.rule, mutation.apply(source).trim_end()))
             .collect()
+    }
+
+    #[test]
+    fn functions_span_their_decorators_and_bodies() {
+        let source = "x = 1\n\n\n@once\n@twice\ndef f():\n    def g():\n        return 1\n    return g\n\n\n\
+                      class C:\n    async def h(self): pass\n";
+        assert_eq!(functions(source), [(4, 9), (7, 8), (13, 13)]);
+        assert!(functions("def f(:\n").is_empty());
     }
 
     #[test]

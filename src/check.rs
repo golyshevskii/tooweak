@@ -139,19 +139,20 @@ fn run(
     let changes = match &args.diff {
         Some(rev) => {
             let changes = diff::changes(&dir, rev)?;
-            if changes.is_empty() {
-                writeln!(out, "nothing to check: no Python file changed since {rev}")
+            if let Some(why) = changes.nothing() {
+                writeln!(out, "nothing to check: {why} since {rev}")
                     .map_err(|error| error.to_string())?;
                 if let Some(verdicts) = verdicts {
                     verdicts.write("")?;
                 }
                 return Ok(0);
             }
-            Some(changes)
+            Some(changes.files)
         }
         None => None,
     };
     let files = candidates(&dir, &args.paths, &config)?;
+    let watched = watched(&dir, &files, changes.as_ref());
     let workspace = Workspace::new().map_err(|error| no_workspace(&error))?;
     let runner = Runner {
         command: &config.pytest,
@@ -160,7 +161,7 @@ fn run(
         interrupted: Arc::clone(interrupted),
     };
     let forks = forks && config.fast_mode && args.jobs.is_none_or(|jobs| jobs.get() == 1);
-    let (baseline, server) = first_run(&runner, &files, forks, err)?;
+    let (baseline, server) = first_run(&runner, &watched, forks, err)?;
     let passed = baseline_tests(&baseline)?;
     let (places, unexecuted) = choose(&dir, &files, &baseline, &passed, changes.as_ref(), err)?;
     let jobs = args
@@ -822,6 +823,19 @@ fn judge<'a>(
     Ok(judged)
 }
 
+/// The files whose lines the baseline records: those that may be mutated and the changed helpers.
+fn watched(
+    dir: &Path,
+    files: &[PathBuf],
+    changes: Option<&BTreeMap<PathBuf, FileChanges>>,
+) -> Vec<PathBuf> {
+    let helpers = changes
+        .into_iter()
+        .flat_map(BTreeMap::keys)
+        .filter(|path| is_helper(dir, path));
+    files.iter().chain(helpers).cloned().collect()
+}
+
 /// The mutations to check, with the tests that executed each, and those no test executed.
 ///
 /// With `changes`, only a mutation on a changed line or executed by a changed test is chosen.
@@ -833,7 +847,7 @@ fn choose(
     changes: Option<&BTreeMap<PathBuf, FileChanges>>,
     err: &mut impl Write,
 ) -> Result<(Vec<Place>, Unexecuted), String> {
-    let tests_changed = changes.map(|changes| changed_tests(&baseline.tests, changes));
+    let tests_changed = changes.map(|changes| changed_tests(dir, baseline, changes));
     let mut coverage: Coverage<'_> = BTreeMap::new();
     for (test, files) in baseline
         .lines
@@ -849,7 +863,7 @@ fn choose(
     let code_files: Vec<&PathBuf> = files
         .iter()
         .filter(|file| {
-            !baseline.tests.values().any(|test| &test.path == *file)
+            !baseline.tests.values().any(|test| test.lies_in(file))
                 && !baseline.testpaths.iter().any(|root| file.starts_with(root))
         })
         .collect();
@@ -1043,30 +1057,47 @@ fn covering(executed: &[(&String, &BTreeSet<u32>)], span: (u32, u32)) -> Vec<Str
         .collect()
 }
 
-/// Tests whose function a change touches, and every test of a file changed outside its tests.
+/// Tests whose function a change touches, and every test of a file changed outside its tests. A
+/// changed helper changes the tests that ran the function it changed in, or any of its lines when it
+/// changed outside its functions.
 fn changed_tests(
-    tests: &BTreeMap<String, TestInfo>,
+    dir: &Path,
+    baseline: &Ran,
     changes: &BTreeMap<PathBuf, FileChanges>,
 ) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     for (path, file) in changes {
-        let here: Vec<(&String, Option<(u32, u32)>)> = tests
+        let here: Vec<(&String, &TestInfo)> = baseline
+            .tests
             .iter()
-            .filter(|(_, test)| &test.path == path)
-            .map(|(id, test)| (id, test.span))
+            .filter(|(_, test)| test.lies_in(path))
             .collect();
-        let inside = |first: u32, last: u32| {
-            here.iter()
-                .any(|(_, span)| span.is_some_and(|span| span.0 <= first && last <= span.1))
-        };
-        let outside = file.lines.iter().any(|&(first, last)| !inside(first, last))
-            || file
-                .deleted_after
-                .iter()
-                .any(|&line| !inside(line.max(1), line.max(1)));
-        for (id, span) in &here {
-            if outside || span.is_some_and(|span| file.touches(span, true)) {
-                found.insert((*id).clone());
+        if !here.is_empty() {
+            let span = |test: &TestInfo| test.span.filter(|_| &test.defined == path);
+            let spans: Vec<(u32, u32)> = here.iter().filter_map(|(_, test)| span(test)).collect();
+            let outside = file.outside(&spans);
+            for (id, test) in here {
+                if outside || span(test).is_some_and(|span| file.touches(span, true)) {
+                    found.insert(id.clone());
+                }
+            }
+        } else if is_helper(dir, path)
+            || baseline.testpaths.iter().any(|root| path.starts_with(root))
+        {
+            let mut spans = mutate::functions(&fs::read_to_string(path).unwrap_or_default());
+            if file.outside(&spans) {
+                spans = vec![(1, u32::MAX)];
+            }
+            spans.retain(|&span| file.touches(span, true));
+            for (id, files) in &baseline.lines {
+                let ran = files.get(path).is_some_and(|lines| {
+                    spans
+                        .iter()
+                        .any(|span| lines.range(span.0..=span.1).next().is_some())
+                });
+                if ran {
+                    found.insert(id.clone());
+                }
             }
         }
     }
@@ -1258,6 +1289,12 @@ fn is_test_file(relative: &Path) -> bool {
             .into_iter()
             .flat_map(Path::components)
             .any(|part| part.as_os_str() == "tests" || part.as_os_str() == "test")
+}
+
+/// A file never mutated for its name or directory that may hold what tests call. `conftest.py` is
+/// left out: its fixtures run around every test.
+fn is_helper(dir: &Path, path: &Path) -> bool {
+    is_test_file(path.strip_prefix(dir).unwrap_or(path)) && !path.ends_with("conftest.py")
 }
 
 #[cfg(test)]

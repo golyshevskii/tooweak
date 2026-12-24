@@ -8,6 +8,26 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The changed Python files of a repository.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Changes {
+    /// The files that still exist, by canonical path.
+    pub(crate) files: BTreeMap<PathBuf, FileChanges>,
+    /// Whether a file was deleted.
+    deleted: bool,
+}
+
+impl Changes {
+    /// Why there is nothing to check, if so.
+    pub(crate) fn nothing(&self) -> Option<&'static str> {
+        match (self.files.is_empty(), self.deleted) {
+            (false, _) => None,
+            (true, false) => Some("no Python file changed"),
+            (true, true) => Some("Python files were only deleted"),
+        }
+    }
+}
+
 /// The changes of one file, in the new version's 1-based lines.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct FileChanges {
@@ -19,7 +39,8 @@ pub(crate) struct FileChanges {
 }
 
 impl FileChanges {
-    /// Whether a change touches the inclusive line range `span`.
+    /// Whether a change touches the inclusive line range `span`. Lines deleted right above it count
+    /// `with_deletions`, as they may have been its decorator.
     pub(crate) fn touches(&self, span: (u32, u32), with_deletions: bool) -> bool {
         self.lines
             .iter()
@@ -28,16 +49,26 @@ impl FileChanges {
                 && self
                     .deleted_after
                     .iter()
-                    .any(|&line| span.0 <= line.max(1) && line.max(1) <= span.1))
+                    .any(|&line| span.0 <= line + 1 && line <= span.1))
+    }
+
+    /// Whether a change lies in none of the inclusive line ranges `spans`.
+    pub(crate) fn outside(&self, spans: &[(u32, u32)]) -> bool {
+        let deleted = self.deleted_after.iter().map(|&line| line.max(1));
+        self.lines
+            .iter()
+            .copied()
+            .chain(deleted.map(|line| (line, line)))
+            .any(|(first, last)| !spans.iter().any(|span| span.0 <= first && last <= span.1))
     }
 }
 
-/// The changed `.py` files, keyed by canonical path.
+/// The changed `.py` files.
 ///
 /// # Errors
 ///
 /// A message when `dir` is not in a git repository, `rev` is unknown, or git fails.
-pub(crate) fn changes(dir: &Path, rev: &str) -> Result<BTreeMap<PathBuf, FileChanges>, String> {
+pub(crate) fn changes(dir: &Path, rev: &str) -> Result<Changes, String> {
     let top = PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?.trim_end());
     let base = git(dir, &["merge-base", rev, "HEAD"]).map_err(|error| {
         match git(dir, &["rev-parse", "--is-shallow-repository"]) {
@@ -66,8 +97,9 @@ pub(crate) fn changes(dir: &Path, rev: &str) -> Result<BTreeMap<PathBuf, FileCha
             "*.py",
         ],
     )?;
+    let (changed, deleted) = parse(&diff);
     let mut found = BTreeMap::new();
-    for (name, file) in parse(&diff) {
+    for (name, file) in changed {
         if let Ok(path) = top.join(name).canonicalize() {
             found.insert(path, file);
         }
@@ -94,7 +126,10 @@ pub(crate) fn changes(dir: &Path, rev: &str) -> Result<BTreeMap<PathBuf, FileCha
             );
         }
     }
-    Ok(found)
+    Ok(Changes {
+        files: found,
+        deleted,
+    })
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
@@ -114,9 +149,10 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Each file of a `git diff -U0` with its changes, by the path after `b/`.
-fn parse(diff: &str) -> Vec<(String, FileChanges)> {
+/// Each file of a `git diff -U0` with its changes, by the path after `b/`, and whether it deletes one.
+fn parse(diff: &str) -> (Vec<(String, FileChanges)>, bool) {
     let mut files: Vec<(String, FileChanges)> = Vec::new();
+    let mut deleted = false;
     let mut current = false;
     let mut header = false;
     let mut inserted = None;
@@ -131,6 +167,7 @@ fn parse(diff: &str) -> Vec<(String, FileChanges)> {
         }
         if let (true, Some(name)) = (header, line.strip_prefix("+++ ")) {
             current = name.starts_with("b/");
+            deleted |= name == "/dev/null";
             if current {
                 let name = name[2..].trim_end_matches('\t');
                 files.push((name.to_owned(), FileChanges::default()));
@@ -165,7 +202,7 @@ fn parse(diff: &str) -> Vec<(String, FileChanges)> {
             }
         }
     }
-    files
+    (files, deleted)
 }
 
 /// `start[,count]` of one side of a hunk header; the count defaults to one.
@@ -229,8 +266,10 @@ deleted file mode 100644
 
     #[test]
     fn hunks_become_line_ranges_and_deletion_points() {
+        let (files, deleted) = parse(DIFF);
+        assert!(deleted, "old.py");
         assert_eq!(
-            parse(DIFF),
+            files,
             [
                 (
                     "src/cart.py".to_owned(),
@@ -275,5 +314,7 @@ deleted file mode 100644
         assert!(!file.touches((12, 20), false));
         assert!(file.touches((12, 20), true));
         assert!(file.touches((1, 3), true));
+        assert!(file.touches((15, 20), true), "right below a deletion");
+        assert!(!file.touches((16, 20), true));
     }
 }

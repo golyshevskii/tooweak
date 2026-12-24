@@ -16,6 +16,7 @@ per request of tooweak. When a fork would be unsafe, the process runs them all, 
 
 from __future__ import annotations
 
+import contextlib
 import glob
 import inspect
 import json
@@ -32,7 +33,7 @@ if _tooweak_fork.server is not None:
     _tooweak_fork.server.note_files()
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
     from pathlib import Path
 
 _CLAIMED = "TOOWEAK_CLAIMED"
@@ -46,18 +47,23 @@ def _read_lines(variable: str) -> list[str] | None:
         return [line for line in file.read().split("\n") if line]
 
 
-def _span(item: pytest.Item) -> list[int] | None:
-    function = getattr(item, "function", None)
-    if function is None:
-        return None
+def _definition(item: pytest.Item, function: Callable[..., object]) -> dict[str, object]:
+    """
+    Return the file `item` was collected from, the file that defines its function, and the lines there.
+
+    A decorator that hides the test leaves its wrapper: another file counts only if the function has
+    the name of the test.
+    """
+    path = defined = os.path.realpath(item.path)
+    span = None
     function = inspect.unwrap(function)
-    try:
-        if os.path.realpath(inspect.getfile(function)) != os.path.realpath(item.path):
-            return None
-        lines, start = inspect.getsourcelines(function)
-    except (OSError, TypeError):
-        return None
-    return [start, start + len(lines) - 1]
+    with contextlib.suppress(OSError, TypeError):
+        file = os.path.realpath(inspect.getfile(function))
+        name = getattr(getattr(function, "__code__", None), "co_name", None)
+        if file == path or name == getattr(item, "originalname", None):
+            lines, start = inspect.getsourcelines(function)
+            defined, span = file, [start, start + len(lines) - 1]
+    return {"path": path, "defined": defined, "span": span}
 
 
 class Probe:
@@ -174,8 +180,9 @@ class Probe:
     def pytest_collection_modifyitems(self, config: pytest.Config, items: list[pytest.Item]) -> None:
         if self.files is not None:
             for item in items:
-                if hasattr(item, "function"):
-                    self.tests[item.nodeid] = {"path": os.path.realpath(item.path), "span": _span(item)}
+                function = getattr(item, "function", None)
+                if function is not None:
+                    self.tests[item.nodeid] = _definition(item, function)
         if self.select is not None:
             order = {test: index for index, test in enumerate(self.select)}
             dropped = [item for item in items if item.nodeid not in order]

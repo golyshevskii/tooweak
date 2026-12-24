@@ -159,12 +159,24 @@ def test_a_record_that_cannot_be_written_keeps_the_conftest_import_error(
     result.stderr.fnmatch_lines(["ImportError while loading conftest*"])
 
 
-def test_a_test_imported_from_another_file_has_no_lines_in_this_one(
+def test_a_test_imported_from_another_file_has_its_lines_there(
     pytester: pytest.Pytester, probe: Callable[..., Probed]
 ) -> None:
     pytester.makepyfile(common="def test_there():\n    pass\n", test_here="from common import test_there\n")
     [test] = probe(files=["common.py"]).records[0]["tests"].values()
-    assert test["span"] is None
+    assert [os.path.basename(test[key]) for key in ("path", "defined")] == ["test_here.py", "common.py"]
+    assert test["span"] == [1, 2]
+
+
+def test_a_test_behind_a_wrapper_from_another_file_has_no_lines(
+    pytester: pytest.Pytester, probe: Callable[..., Probed]
+) -> None:
+    pytester.makepyfile(
+        common="def hide(test):\n    def wrapper():\n        test()\n\n    return wrapper\n",
+        test_here="from common import hide\n\n\n@hide\ndef test_x():\n    pass\n",
+    )
+    [test] = probe(files=["common.py"]).records[0]["tests"].values()
+    assert test == {"path": test["path"], "defined": test["path"], "span": None}
 
 
 def test_selection_keeps_only_the_listed_tests(pytester: pytest.Pytester, probe: Callable[..., Probed]) -> None:
@@ -330,9 +342,8 @@ def test_each_collected_test_gets_its_file_and_function_lines(
         """,
     )
     tests = probe(files=["calc.py"]).records[0]["tests"]
-    assert tests == {
-        "test_calc.py::test_decorated[1]": {"path": os.path.realpath(pytester.path / "test_calc.py"), "span": [4, 6]}
-    }
+    path = os.path.realpath(pytester.path / "test_calc.py")
+    assert tests == {"test_calc.py::test_decorated[1]": {"path": path, "defined": path, "span": [4, 6]}}
 
 
 def test_a_pytest_started_by_a_test_writes_no_record(pytester: pytest.Pytester, probe: Callable[..., Probed]) -> None:
