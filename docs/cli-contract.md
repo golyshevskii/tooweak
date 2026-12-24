@@ -57,7 +57,8 @@ fast-mode = false  # default: true; false starts a new pytest process for every 
 A logging call is `debug`, `info`, `warning`, `error`, `exception`, `critical` or `log` on
 `logging`, `log` or `logger` (any case, optional leading underscore) or on `getLogger(...)`.
 `# !TWK004` at the end of a line, or alone on the line above, switches `TWK004` off for that line;
-`# !TWK004 !TWK005` switches off both.
+`# !TWK004 !TWK005` switches off both. A reason may follow the last one:
+`# !TWK004: zero is fine`.
 
 ## Verdicts and exit codes
 
