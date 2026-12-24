@@ -95,6 +95,8 @@ executed the changed lines. A new process verifies the forks:
   that noticed something. If either disagrees, the check starts again without fast mode.
 - It checks changes to lines that ran before the first test, code edited in memory and suspended
   generators.
+- It runs every test once more at the end, so a test that is skipped outside a fork, by its process id
+  for one, counts as lost: set `fast-mode = false`.
 
 Fast mode is off with `--jobs` above 1 and, with the reason on stderr, under `pytest-xdist`, with a
 thread running or a file or socket open after the collection, and when the first run fails or prints
