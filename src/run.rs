@@ -406,6 +406,9 @@ fn collect(out: &Path) -> io::Result<Ran> {
     let mut ran = Ran::default();
     for entry in fs::read_dir(out)? {
         let path = entry?.path();
+        if path.extension().is_none_or(|extension| extension != "json") {
+            continue;
+        }
         let record = match serde_json::from_slice::<Record>(&fs::read(&path)?) {
             Ok(record) => record,
             Err(error) => {

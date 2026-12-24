@@ -4,7 +4,8 @@ Serves tooweak's mutated copy of one file to every interpreter that inherits the
 `TOOWEAK_TARGET` names the real file, `TOOWEAK_PATCH` the mutated text, and `TOOWEAK_MARKS` the
 directory where each process that compiled the mutated text leaves a file named by its PID. The
 target's bytecode cache is neither read nor written. With `TOOWEAK_SERVE` instead, a fork installs
-the copy later, on its own. Where pytest rewrites the target's asserts, as
+the copy later, on its own, and its child interpreters find the same three in the file `TOOWEAK_FORK`
+names, separated by NUL. Where pytest rewrites the target's asserts, as
 for a plugin, it rewrites the mutated text, in memory. `linecache`, and with it `inspect` and
 `traceback`, reads the mutated text too. A test may mock `open` or `os.path.realpath` while it loads
 the target, so the text is read and both are looked up here. A process compiled the mutated text when
@@ -150,8 +151,11 @@ def _chain() -> None:
 
 if os.environ.get("TOOWEAK_TARGET"):
     _install(os.environ["TOOWEAK_TARGET"], os.environ["TOOWEAK_PATCH"], os.environ["TOOWEAK_MARKS"])
-elif os.environ.get("TOOWEAK_SERVE"):
+elif os.environ.get("TOOWEAK_SERVE") and not os.path.exists(os.path.join(os.environ["TOOWEAK_OUT"], "claimed")):
     import _tooweak_fork
 
     _tooweak_fork.server = _tooweak_fork.Server(_install)
+elif os.path.isfile(os.environ.get("TOOWEAK_FORK", "")):
+    with open(os.environ["TOOWEAK_FORK"], "rb") as forked:
+        _install(*map(os.fsdecode, forked.read().split(b"\0")))
 _chain()

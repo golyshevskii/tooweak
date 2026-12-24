@@ -1,0 +1,6 @@
+# The module copies the environment when it is imported and the tests compare it: a fork must not add
+# a variable of its own, or every change looks noticed.
+src/limits.py:7 TWK005 noticed
+src/limits.py:7 TWK001 missed
+src/limits.py:11 TWK005 noticed
+src/limits.py:11 TWK001 missed

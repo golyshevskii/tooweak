@@ -95,6 +95,7 @@ class Server:
     def __init__(self, install: Callable[[str, str, str], None]) -> None:
         self.install = install
         self.socket = os.environ["TOOWEAK_SERVE"]
+        self.forked = os.environ["TOOWEAK_FORK"]
         with open(os.environ["TOOWEAK_FILES"], encoding="utf-8") as file:
             self.files = set(file.read().split("\n"))
         self.real: dict[str, str] = {}
@@ -204,6 +205,8 @@ class Server:
             with contextlib.suppress(OSError):
                 os.killpg(pid, signal.SIGKILL)
             _, status = reaped or os.waitpid(pid, 0)
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(self.forked)
             if not known:
                 os.close(stream)
                 return
@@ -227,8 +230,9 @@ class Server:
         """
         Run the text of `patch` in place of `target`; return whether loaded code was changed.
 
-        Every function made from the changed lines gets its new code. Later imports, reloads and
-        child interpreters get the text as in a new process.
+        Every function made from the changed lines gets its new code. Later imports and reloads get
+        the text as in a new process, and so do child interpreters, from the file `TOOWEAK_FORK`
+        names until the fork ends: the environment stays as the project saw it before.
         """
         first, last = span
         ran = self.ran.get(target)
@@ -236,7 +240,8 @@ class Server:
             raise Refused("the line ran before the first test")
         if ran:
             self._swap(target, patch, first, last)
-        os.environ.update(TOOWEAK_TARGET=target, TOOWEAK_PATCH=patch, TOOWEAK_MARKS=marks)
+        with open(self.forked, "wb") as file:
+            file.write(b"\0".join(map(os.fsencode, (target, patch, marks))))
         self.install(target, patch, marks)
         return bool(ran)
 
