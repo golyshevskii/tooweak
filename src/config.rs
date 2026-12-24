@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Config {
     pub(crate) pytest: Vec<String>,
+    /// Canonical once [`load`] returned them.
     pub(crate) exclude: Vec<PathBuf>,
     pub(crate) fast_mode: bool,
 }
@@ -27,14 +28,32 @@ impl Default for Config {
 ///
 /// # Errors
 ///
-/// A message naming the file and the offending key when the file or the table is malformed.
+/// A message naming the file and the offending key when the file or the table is malformed, or an
+/// `exclude` entry that does not exist: a mistyped one would protect nothing.
 pub(crate) fn load(dir: &Path) -> Result<Config, String> {
     let path = dir.join("pyproject.toml");
     match std::fs::read_to_string(&path) {
-        Ok(text) => parse(&text).map_err(|error| format!("{}: {error}", path.display())),
+        Ok(text) => parse(&text)
+            .and_then(|config| resolved(dir, config))
+            .map_err(|error| format!("{}: {error}", path.display())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
         Err(error) => Err(format!("cannot read {}: {error}", path.display())),
     }
+}
+
+/// `config` with canonical `exclude` paths. The path is looked up as written first: macOS resolves
+/// `file.py/..`, which does not exist.
+fn resolved(dir: &Path, mut config: Config) -> Result<Config, String> {
+    for entry in &mut config.exclude {
+        let path = dir.join(&*entry);
+        let real = match path.metadata() {
+            _ if entry.as_os_str().is_empty() => Err("an empty path".into()),
+            Ok(_) => path.canonicalize().map_err(|error| error.to_string()),
+            Err(error) => Err(error.to_string()),
+        };
+        *entry = real.map_err(|error| format!("`exclude`: `{}`: {error}", entry.display()))?;
+    }
+    Ok(config)
 }
 
 fn parse(text: &str) -> Result<Config, String> {

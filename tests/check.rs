@@ -550,24 +550,38 @@ fn an_unknown_setting_is_named() {
 /// A mistyped entry would let the code it protects run changed.
 #[test]
 fn an_exclude_entry_that_does_not_exist_stops_before_any_test() {
-    for entry in ["src/shop/cartt.py", "src/*.py"] {
-        let project = project();
-        let dir = project.path();
+    for entry in [
+        "src/shop/cartt.py",
+        "src/shop/*.py",
+        "",
+        "src/shop/cart.py/..",
+    ] {
+        let repo = repository();
+        let dir = repo.path();
         let config = fs::read_to_string(dir.join("pyproject.toml")).expect("readable");
         write(
             dir,
             "pyproject.toml",
             &format!("{config}\n[tool.tooweak]\nexclude = [\"src/shop/cart.py\", \"{entry}\"]\n"),
         );
-        write(dir, "tests/test_ran.py", "open(\"ran\", \"w\").close()\n");
-        let out = tooweak(dir, &["check"]);
-        assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
-        assert!(
-            text(&out.stderr).contains(&format!("`exclude`: {entry}: ")),
-            "{}",
-            text(&out.stderr)
-        );
-        assert!(!dir.join("ran").exists(), "tests ran");
+        for args in [&["check"][..], &["check", "--diff", "main"]] {
+            let out = tooweak(dir, args);
+            assert_eq!(
+                out.status.code(),
+                Some(2),
+                "{entry} {args:?}: {}",
+                text(&out.stdout)
+            );
+            assert!(
+                text(&out.stderr).contains(&format!("`exclude`: `{entry}`: ")),
+                "{}",
+                text(&out.stderr)
+            );
+            assert!(
+                !dir.join(".pytest_cache").exists() && out.stdout.is_empty(),
+                "tests ran"
+            );
+        }
     }
 }
 

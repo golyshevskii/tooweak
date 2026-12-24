@@ -94,7 +94,7 @@ set it in `pyproject.toml`:
 ```toml
 [tool.tooweak]
 pytest = ["uv", "run", "pytest"]
-exclude = ["src/generated"]
+exclude = ["src/generated"]  # paths that exist, never changed
 ```
 
 The details are in the [rules](docs/cli-contract.md#rules) and the [limits](docs/cli-contract.md#limits).
