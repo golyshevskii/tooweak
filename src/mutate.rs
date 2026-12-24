@@ -179,13 +179,21 @@ fn suppressed(source: &str, tokens: &Tokens, index: &LineIndex) -> HashMap<u32, 
             .trim()
             .is_empty();
         let target = if alone { line + 1 } else { line };
-        for word in source[token.range()].split(|c: char| c.is_whitespace() || c == '#' || c == ',')
-        {
-            let code = word
-                .strip_prefix('!')
-                .and_then(|rest| rest.split(|c: char| !c.is_alphanumeric()).next());
-            if let Some(rule) = code.and_then(Rule::from_code) {
-                off.entry(target).or_default().push(rule);
+        for comment in source[token.range()].split('#') {
+            for word in comment.split(|c: char| c.is_whitespace() || c == ',') {
+                let Some(code) = word.strip_prefix('!') else {
+                    continue;
+                };
+                let (code, reason) = match code.split_once([':', ';', '(']) {
+                    Some((code, _)) => (code, true),
+                    None => (code, false),
+                };
+                if let Some(rule) = Rule::from_code(code) {
+                    off.entry(target).or_default().push(rule);
+                    if reason {
+                        break;
+                    }
+                }
             }
         }
     }
@@ -706,16 +714,25 @@ mod tests {
             ": zero is fine",
             ":zero",
             "; zero",
-            ". Zero",
+            ": unlike !TWK003, zero is fine",
+            ": zero !TWK003:",
             " - zero",
             "(zero)",
         ] {
             let source = format!("x = a or b  # !TWK004{reason}\n");
-            assert_eq!(rules(&source), rules("x = a or b  # !TWK004\n"), "{reason}");
+            assert_eq!(rules(&source), [Rule::Logic], "{reason}");
         }
-        for other in ["`!TWK004`", "TWK004", "!TWK0041", "!TWK004x"] {
+        for other in [
+            "`!TWK004`",
+            "TWK004",
+            "!TWK0041",
+            "!TWK004x",
+            "!TWK004_old",
+            "!TWK004/1",
+            "!TWK004-1",
+        ] {
             let source = format!("x = a or b  # {other}\n");
-            assert_eq!(rules(&source), rules("x = a or b\n"), "{other}");
+            assert_eq!(rules(&source), [Rule::Fallback, Rule::Logic], "{other}");
         }
     }
 
