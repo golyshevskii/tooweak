@@ -149,8 +149,19 @@ pub(crate) enum Outcome {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct TestInfo {
+    /// The file pytest collected the test from.
     pub(crate) path: PathBuf,
+    /// The file that holds its function: another one for an inherited or an imported test.
+    pub(crate) defined: PathBuf,
+    /// The lines of the function in `defined`.
     pub(crate) span: Option<(u32, u32)>,
+}
+
+impl TestInfo {
+    /// Whether `path` holds the test or its function.
+    pub(crate) fn lies_in(&self, path: &Path) -> bool {
+        self.path == path || self.defined == path
+    }
 }
 
 /// One process's `<pid>.json`.

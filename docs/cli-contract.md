@@ -15,7 +15,7 @@ Needs pytest on Python 3.12 or newer, macOS or Linux, and `git` for `--diff`.
 ## Scope
 
 Without `PATH`, every Python file under the current directory that the tests execute. Never changed:
-test files (`test_*.py`, `*_test.py` and any file with a test function pytest collects),
+test files (`test_*.py`, `*_test.py` and any file with a test function pytest collects or inherits),
 `conftest.py`, anything under `tests/`, `test/` or pytest's `testpaths`, hidden directories,
 `node_modules` and virtual environments, conda's too. A module whose only tests are doctests is
 checked. When no passing test executes any other file, as with a project installed into
@@ -25,9 +25,11 @@ does not parse is skipped with a warning on stderr.
 With `--diff <rev>`, only lines changed since the merge base of `<rev>` and `HEAD`, and lines that
 changed or new tests execute. The working tree counts, with untracked files git does not ignore. A
 change inside a test function, its decorators included, changes that test, elsewhere in a test file
-every test in it. The blank lines around a new test do not count. Changes to `conftest.py` and to
-doctests are not tracked. Without any Python change, no test runs. A shallow clone lacks the merge
-base: in GitHub Actions, set `fetch-depth: 0` for `actions/checkout`.
+every test in it. The blank lines around a new test do not count. A change inside a function of a
+helper, another file of the test directories, changes the tests that run it, elsewhere in a helper
+every test that runs any of its functions. Changes to `conftest.py` and to doctests are not tracked,
+nor is what a deleted test used to run. Without any Python change, no test runs. A shallow clone
+lacks the merge base: in GitHub Actions, set `fetch-depth: 0` for `actions/checkout`.
 
 ## Settings
 

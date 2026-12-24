@@ -8,6 +8,26 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The changed Python files of a repository.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Changes {
+    /// The files that still exist, by canonical path.
+    pub(crate) files: BTreeMap<PathBuf, FileChanges>,
+    /// Whether a file was deleted.
+    deleted: bool,
+}
+
+impl Changes {
+    /// Why there is nothing to check, if so.
+    pub(crate) fn nothing(&self) -> Option<&'static str> {
+        match (self.files.is_empty(), self.deleted) {
+            (false, _) => None,
+            (true, false) => Some("no Python file changed"),
+            (true, true) => Some("Python files were only deleted"),
+        }
+    }
+}
+
 /// The changes of one file, in the new version's 1-based lines.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct FileChanges {
@@ -16,6 +36,8 @@ pub(crate) struct FileChanges {
     pub(crate) lines: Vec<(u32, u32)>,
     /// Lines after which lines were deleted; `0` means before the first line.
     pub(crate) deleted_after: Vec<u32>,
+    /// Lines from which on the first function lost a decorator.
+    pub(crate) undecorated: Vec<u32>,
 }
 
 impl FileChanges {
@@ -30,14 +52,29 @@ impl FileChanges {
                     .iter()
                     .any(|&line| span.0 <= line.max(1) && line.max(1) <= span.1))
     }
+
+    /// The changed ranges and, as one line each, the places of deletions.
+    pub(crate) fn ranges(&self) -> impl Iterator<Item = (u32, u32)> {
+        let deleted = self.deleted_after.iter().map(|&line| line.max(1));
+        self.lines
+            .iter()
+            .copied()
+            .chain(deleted.map(|line| (line, line)))
+    }
+
+    /// Whether a change lies in none of the inclusive line ranges `spans`.
+    pub(crate) fn outside(&self, spans: &[(u32, u32)]) -> bool {
+        self.ranges()
+            .any(|(first, last)| !spans.iter().any(|span| span.0 <= first && last <= span.1))
+    }
 }
 
-/// The changed `.py` files, keyed by canonical path.
+/// The changed `.py` files.
 ///
 /// # Errors
 ///
 /// A message when `dir` is not in a git repository, `rev` is unknown, or git fails.
-pub(crate) fn changes(dir: &Path, rev: &str) -> Result<BTreeMap<PathBuf, FileChanges>, String> {
+pub(crate) fn changes(dir: &Path, rev: &str) -> Result<Changes, String> {
     let top = PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?.trim_end());
     let base = git(dir, &["merge-base", rev, "HEAD"]).map_err(|error| {
         match git(dir, &["rev-parse", "--is-shallow-repository"]) {
@@ -66,8 +103,9 @@ pub(crate) fn changes(dir: &Path, rev: &str) -> Result<BTreeMap<PathBuf, FileCha
             "*.py",
         ],
     )?;
+    let (changed, deleted) = parse(&diff);
     let mut found = BTreeMap::new();
-    for (name, file) in parse(&diff) {
+    for (name, file) in changed {
         if let Ok(path) = top.join(name).canonicalize() {
             found.insert(path, file);
         }
@@ -89,12 +127,15 @@ pub(crate) fn changes(dir: &Path, rev: &str) -> Result<BTreeMap<PathBuf, FileCha
                 path,
                 FileChanges {
                     lines: vec![(1, u32::MAX)],
-                    deleted_after: Vec::new(),
+                    ..FileChanges::default()
                 },
             );
         }
     }
-    Ok(found)
+    Ok(Changes {
+        files: found,
+        deleted,
+    })
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
@@ -114,13 +155,15 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Each file of a `git diff -U0` with its changes, by the path after `b/`.
-fn parse(diff: &str) -> Vec<(String, FileChanges)> {
+/// Each file of a `git diff -U0` with its changes, by the path after `b/`, and whether it deletes one.
+fn parse(diff: &str) -> (Vec<(String, FileChanges)>, bool) {
     let mut files: Vec<(String, FileChanges)> = Vec::new();
+    let mut deleted = false;
     let mut current = false;
     let mut header = false;
     let mut inserted = None;
     let mut blank = false;
+    let mut after = 0;
     for line in diff.lines() {
         if line.starts_with("diff --git ") {
             header = true;
@@ -128,6 +171,17 @@ fn parse(diff: &str) -> Vec<(String, FileChanges)> {
             inserted = None;
         } else if line.starts_with("@@ ") {
             header = false;
+        }
+        deleted |= header && line.starts_with("deleted file mode ");
+        if let (false, true, Some(text)) = (header, current, line.strip_prefix('-')) {
+            let word = text.split_whitespace().next().unwrap_or_default();
+            if let Some((_, file)) = files.last_mut() {
+                if matches!(word, "def" | "async" | "class") {
+                    file.undecorated.retain(|&line| line != after);
+                } else if word.starts_with('@') && !file.undecorated.contains(&after) {
+                    file.undecorated.push(after);
+                }
+            }
         }
         if let (true, Some(name)) = (header, line.strip_prefix("+++ ")) {
             current = name.starts_with("b/");
@@ -147,6 +201,7 @@ fn parse(diff: &str) -> Vec<(String, FileChanges)> {
             let removed = side('-').is_none_or(|(_, count)| count > 0);
             inserted = (!removed).then_some(start);
             blank = true;
+            after = start + count.max(1);
             if let Some((_, file)) = files.last_mut() {
                 if count == 0 {
                     file.deleted_after.push(start);
@@ -165,7 +220,7 @@ fn parse(diff: &str) -> Vec<(String, FileChanges)> {
             }
         }
     }
-    files
+    (files, deleted)
 }
 
 /// `start[,count]` of one side of a hunk header; the count defaults to one.
@@ -229,14 +284,17 @@ deleted file mode 100644
 
     #[test]
     fn hunks_become_line_ranges_and_deletion_points() {
+        let (files, deleted) = parse(DIFF);
+        assert!(deleted, "old.py");
         assert_eq!(
-            parse(DIFF),
+            files,
             [
                 (
                     "src/cart.py".to_owned(),
                     FileChanges {
                         lines: vec![(9, 9), (21, 21), (22, 22), (23, 23)],
                         deleted_after: vec![],
+                        undecorated: vec![],
                     }
                 ),
                 (
@@ -244,6 +302,7 @@ deleted file mode 100644
                     FileChanges {
                         lines: vec![],
                         deleted_after: vec![11, 0],
+                        undecorated: vec![],
                     }
                 ),
                 (
@@ -251,6 +310,7 @@ deleted file mode 100644
                     FileChanges {
                         lines: vec![(3, 3)],
                         deleted_after: vec![],
+                        undecorated: vec![],
                     }
                 ),
                 (
@@ -258,6 +318,7 @@ deleted file mode 100644
                     FileChanges {
                         lines: vec![(12, 12), (14, 14), (26, 26), (36, 37)],
                         deleted_after: vec![],
+                        undecorated: vec![],
                     }
                 ),
             ]
@@ -265,10 +326,29 @@ deleted file mode 100644
     }
 
     #[test]
+    fn a_removed_decorator_belongs_to_the_function_below_the_hunk() {
+        let undecorated = |hunk: &str| {
+            let diff = format!("diff --git a/t.py b/t.py\n--- a/t.py\n+++ b/t.py\n{hunk}");
+            parse(&diff).0.remove(0).1.undecorated
+        };
+        assert_eq!(undecorated("@@ -8 +7,0 @@\n-    @skip\n"), [8]);
+        assert_eq!(
+            undecorated("@@ -8,2 +8 @@\n-    x\n-    @skip(\n+    y\n"),
+            [9]
+        );
+        assert_eq!(
+            undecorated("@@ -8,3 +7,0 @@\n-@skip\n-def test_x():\n-    pass\n"),
+            [0; 0]
+        );
+        assert_eq!(undecorated("@@ -8 +8 @@\n-x\n+@skip\n"), [0; 0]);
+    }
+
+    #[test]
     fn a_span_is_touched_by_overlap_or_by_a_deletion_inside_it() {
         let file = FileChanges {
             lines: vec![(9, 9)],
             deleted_after: vec![14, 0],
+            ..FileChanges::default()
         };
         assert!(file.touches((5, 9), false));
         assert!(!file.touches((10, 13), true));
