@@ -172,8 +172,14 @@ class Probe:
                 current.setdefault(path, set()).add(line)
         return sys.monitoring.DISABLE
 
-    @pytest.hookimpl(trylast=True)
-    def pytest_collection_modifyitems(self, config: pytest.Config, items: list[pytest.Item]) -> None:
+    @pytest.hookimpl(wrapper=True, tryfirst=True)
+    def pytest_collection_modifyitems(self, config: pytest.Config, items: list[pytest.Item]) -> object:
+        """Record and choose the tests once every other plugin has chosen its own."""
+        result = yield
+        self._choose(config, items)
+        return result
+
+    def _choose(self, config: pytest.Config, items: list[pytest.Item]) -> None:
         if self.files is not None:
             for item in items:
                 if hasattr(item, "function"):

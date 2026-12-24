@@ -75,9 +75,9 @@ A logging call is `debug`, `info`, `warning`, `error`, `exception`, `critical` o
 | `1` | At least one change was not noticed |
 | `2` | No change got a reliable answer, the tests fail or are missing without any change, before the check or after it, a setting is wrong, or the run was interrupted; stderr says why |
 
-When a change was noticed, every test runs once more without one at the end, and as many must pass as
-before the check: a change that broke what the tests need, such as a database file, would make every
-later one look noticed.
+When a change was noticed, every test runs once more without one at the end, and each must pass again,
+of a parametrized test as many as before the check: a change that broke what the tests need, such as a
+database file, would make every later one look noticed.
 
 Ctrl-C, `SIGTERM` or `SIGHUP` kills the running tests and exits `2`; `SIGKILL` leaves them running.
 Processes the tests leave running in pytest's process group are killed when it ends. A finding is

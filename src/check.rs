@@ -231,8 +231,8 @@ fn run(
     exit_code(noticed, missed, unknown)
 }
 
-/// Runs every test once more without a mutation when one was noticed: if one mutation, or anything else, broke what the
-/// tests need, they notice every later mutation, whatever they check.
+/// Runs every test once more without a mutation when one was noticed: if one mutation, or anything
+/// else, broke what the tests need, they notice every later mutation, whatever they check.
 ///
 /// # Errors
 ///
@@ -257,23 +257,39 @@ fn last_control(
     none_lost(passed, &after)
 }
 
-/// Whether as many tests pass `after` mutations ran as `before`: one that is skipped or no longer
-/// collected fails nothing. The numbers decide, as an id may hold a value that is new in every run.
+/// Whether as many tests of each function pass `after` mutations ran as `before`: one that is
+/// skipped or no longer collected fails nothing. The parameters are only counted, as an id may hold
+/// a value that is new in every run.
 ///
 /// # Errors
 ///
 /// A message that names the lost tests.
 fn none_lost(before: &BTreeSet<String>, after: &BTreeSet<String>) -> Result<(), String> {
-    if after.len() >= before.len() {
+    let mut left: BTreeMap<&str, usize> = BTreeMap::new();
+    for test in after {
+        *left.entry(function(test)).or_default() += 1;
+    }
+    let mut lost = Vec::new();
+    for test in before.intersection(after).chain(before.difference(after)) {
+        match left.get_mut(function(test)) {
+            Some(count) if *count > 0 => *count -= 1,
+            _ => lost.push(test.as_str()),
+        }
+    }
+    if lost.is_empty() {
         return Ok(());
     }
-    let lost: Vec<&str> = before.difference(after).map(String::as_str).collect();
     Err(format!(
         "{} tests passed before the check but not after it, so no verdict counts; not run or \
          skipped: {}",
         lost.len(),
         first_five(&lost)
     ))
+}
+
+/// The node id of the function of `test`, without its parameters.
+fn function(test: &str) -> &str {
+    test.split_once('[').map_or(test, |(function, _)| function)
 }
 
 fn first_five(tests: &[&str]) -> String {
@@ -1298,6 +1314,24 @@ mod tests {
         assert_eq!(exit_code(9, 0, 1), Ok(0));
         assert!(exit_code(0, 0, 3).is_err());
         assert_eq!(exit_code(0, 0, 0), Ok(0));
+    }
+
+    #[test]
+    fn a_test_is_lost_when_fewer_parameters_of_its_function_pass() {
+        let tests = |names: &[&str]| names.iter().map(ToString::to_string).collect();
+        let lost = |before: &[&str], after: &[&str]| {
+            none_lost(&tests(before), &tests(after))
+                .err()
+                .and_then(|error| Some(error.split_once("skipped: ")?.1.to_owned()))
+        };
+        assert_eq!(lost(&["a", "b[1]"], &["a", "b[1]", "c"]), None);
+        assert_eq!(lost(&["a", "b[0.1]"], &["a", "b[0.7]"]), None);
+        assert_eq!(lost(&["a", "b[1]"], &["a", "c"]), Some("b[1]".into()));
+        assert_eq!(
+            lost(&["b[0.1]", "b[x]", "z"], &["b[0.7]", "b[x]"]),
+            Some("z".into())
+        );
+        assert_eq!(lost(&["b[1]", "b[2]"], &["b[2]"]), Some("b[1]".into()));
     }
 
     #[test]

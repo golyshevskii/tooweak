@@ -1187,6 +1187,7 @@ fn a_mutation_that_breaks_a_test_it_never_meets_is_not_a_green_check() {
         let dir = project.path();
         let out = tooweak(dir, &["check", "--jobs", jobs, "src"]);
         assert!(!dir.join("ready").exists(), "the mutation did not run");
+        assert_eq!(in_forks(&out) > 0, fast, "{}", summary(&out));
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -1207,7 +1208,9 @@ fn a_test_that_is_gone_after_the_check_is_not_a_green_check() {
         let project = lost_file(
             "import glob\n\nimport pytest\nfrom lazy import clean\n\n\n\
              @pytest.mark.parametrize(\"name\", glob.glob(\"ready\"))\ndef test_clean(name):\n    \
-             assert clean(True) == 1\n\n\ndef test_other():\n    pass\n",
+             assert clean(True) == 1\n\n\n\
+             @pytest.mark.skipif(bool(glob.glob(\"ready\")), reason=\"needs a clean directory\")\n\
+             def test_other():\n    pass\n",
             fast,
         );
         let out = tooweak(project.path(), &["check", "src"]);
