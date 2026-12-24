@@ -1274,15 +1274,6 @@ fn shown(dir: &Path, path: &Path) -> String {
 ///
 /// A message naming a path that does not exist.
 fn candidates(dir: &Path, paths: &[PathBuf], config: &Config) -> Result<Vec<PathBuf>, String> {
-    let exclude: Vec<PathBuf> = config
-        .exclude
-        .iter()
-        .map(|path| {
-            dir.join(path)
-                .canonicalize()
-                .unwrap_or_else(|_| dir.join(path))
-        })
-        .collect();
     let roots = if paths.is_empty() {
         vec![dir.to_path_buf()]
     } else {
@@ -1301,7 +1292,12 @@ fn candidates(dir: &Path, paths: &[PathBuf], config: &Config) -> Result<Vec<Path
     }
     Ok(found
         .into_iter()
-        .filter(|file| !exclude.iter().any(|excluded| file.starts_with(excluded)))
+        .filter(|file| {
+            !config
+                .exclude
+                .iter()
+                .any(|excluded| file.starts_with(excluded))
+        })
         .filter(|file| !is_test_file(file.strip_prefix(dir).unwrap_or(file)))
         .collect())
 }
@@ -1528,11 +1524,11 @@ mod tests {
             fs::write(path, "").expect("written");
         }
         fs::write(dir.join("venv/pyvenv.cfg"), "").expect("written");
+        let dir = dir.canonicalize().expect("canonical");
         let config = Config {
-            exclude: vec!["src/gen".into()],
+            exclude: vec![dir.join("src/gen")],
             ..Config::default()
         };
-        let dir = dir.canonicalize().expect("canonical");
         let found = candidates(&dir, &[], &config).expect("walked");
         assert_eq!(found, [dir.join("src/a.py")]);
         assert_eq!(

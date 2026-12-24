@@ -547,6 +547,44 @@ fn an_unknown_setting_is_named() {
     );
 }
 
+/// A mistyped entry would let the code it protects run changed.
+#[test]
+fn an_exclude_entry_that_does_not_exist_stops_before_any_test() {
+    for entry in [
+        "src/shop/cartt.py",
+        "src/shop/*.py",
+        "",
+        "src/shop/cart.py/..",
+    ] {
+        let repo = repository();
+        let dir = repo.path();
+        let config = fs::read_to_string(dir.join("pyproject.toml")).expect("readable");
+        write(
+            dir,
+            "pyproject.toml",
+            &format!("{config}\n[tool.tooweak]\nexclude = [\"src/shop/cart.py\", \"{entry}\"]\n"),
+        );
+        for args in [&["check"][..], &["check", "--diff", "main"]] {
+            let out = tooweak(dir, args);
+            assert_eq!(
+                out.status.code(),
+                Some(2),
+                "{entry} {args:?}: {}",
+                text(&out.stdout)
+            );
+            assert!(
+                text(&out.stderr).contains(&format!("`exclude`: `{entry}`: ")),
+                "{}",
+                text(&out.stderr)
+            );
+            assert!(
+                !dir.join(".pytest_cache").exists() && out.stdout.is_empty(),
+                "tests ran"
+            );
+        }
+    }
+}
+
 #[test]
 fn python_below_3_12_is_refused_with_the_reason() {
     let project = project();
