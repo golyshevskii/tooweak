@@ -106,7 +106,7 @@ pub(crate) fn changes(dir: &Path, rev: &str) -> Result<Changes, String> {
     let (changed, deleted) = parse(&diff);
     let mut found = BTreeMap::new();
     for (name, file) in changed {
-        if let Ok(path) = top.join(name).canonicalize() {
+        if let Some(path) = regular(&top.join(name)) {
             found.insert(path, file);
         }
     }
@@ -122,7 +122,7 @@ pub(crate) fn changes(dir: &Path, rev: &str) -> Result<Changes, String> {
         ],
     )?;
     for name in untracked.split('\0').filter(|name| !name.is_empty()) {
-        if let Ok(path) = top.join(name).canonicalize() {
+        if let Some(path) = regular(&top.join(name)) {
             found.insert(
                 path,
                 FileChanges {
@@ -138,6 +138,14 @@ pub(crate) fn changes(dir: &Path, rev: &str) -> Result<Changes, String> {
     })
 }
 
+/// The canonical `path`, unless it is a link: git compares the name it holds, not the file behind it.
+fn regular(path: &Path) -> Option<PathBuf> {
+    if path.is_symlink() {
+        return None;
+    }
+    path.canonicalize().ok()
+}
+
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")
         .args(args)
@@ -146,7 +154,6 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         .env_remove("GIT_LITERAL_PATHSPECS")
         .env_remove("GIT_GLOB_PATHSPECS")
         .env_remove("GIT_NOGLOB_PATHSPECS")
-        .env_remove("GIT_ICASE_PATHSPECS")
         .output()
         .map_err(|error| format!("cannot run git: {error}"))?;
     if !out.status.success() {

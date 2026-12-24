@@ -1132,17 +1132,42 @@ fn diff_finds_every_changed_file_whatever_git_makes_of_its_path() {
     ]);
     let dir = project.path();
     edit(dir, "src/a\"b/odd.py", "x + 0", "x + 1");
-    for variable in ["", "LITERAL", "GLOB", "NOGLOB"] {
+    for variable in [
+        "DIFF_OPTS",
+        "LITERAL_PATHSPECS",
+        "GLOB_PATHSPECS",
+        "NOGLOB_PATHSPECS",
+    ] {
+        let value = if variable == "DIFF_OPTS" { "-U0" } else { "1" };
         let out = command(dir, python313(), &["check", "--diff", "main"])
-            .envs([(format!("GIT_{variable}_PATHSPECS"), "1")])
+            .envs([(format!("GIT_{variable}"), value)])
             .output()
             .expect("tooweak runs");
         assert_eq!(
-            findings(&out),
-            ["src/a\"b/odd.py:2: TWK006"],
+            out.status.code(),
+            Some(1),
             "{variable}: {}",
-            text(&out.stdout)
+            text(&out.stderr)
         );
+        assert_eq!(checked(&out), "checked 2 mutations", "{variable}");
+        assert_eq!(findings(&out), ["src/a\"b/odd.py:2: TWK006"], "{variable}");
+    }
+}
+
+/// Git lists a link as a file of one line, the name it points to.
+#[test]
+fn diff_keeps_the_changes_of_a_file_that_a_new_link_points_to() {
+    let tests =
+        "from lib import fee, tax\n\n\ndef test_lib():\n    assert fee(2)\n    assert tax(2)\n";
+    let project = library(&[("tests/test_lib.py", tests)]);
+    let dir = project.path();
+    edit(dir, "src/lib.py", "x + 1", "x + 3");
+    std::os::unix::fs::symlink("lib.py", dir.join("src/zlink.py")).expect("linked");
+    for state in ["untracked", "tracked"] {
+        let out = tooweak(dir, &["check", "--diff", "main"]);
+        assert_eq!(checked(&out), "checked 2 mutations", "{state}");
+        assert_eq!(findings(&out), ["src/lib.py:2: TWK006"], "{state}");
+        git(dir, &["add", "."]);
     }
 }
 
