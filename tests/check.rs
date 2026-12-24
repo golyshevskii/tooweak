@@ -1121,6 +1121,56 @@ fn diff_counts_a_test_that_lost_a_decorator_right_below_another_test() {
     );
 }
 
+/// Git treats a pattern as `GIT_*_PATHSPECS` says, and quotes a path that holds a quote.
+#[test]
+fn diff_finds_every_changed_file_whatever_git_makes_of_its_path() {
+    let tests = "import sys\n\nsys.path.insert(0, 'src/a\"b')\nfrom odd import two\n\n\n\
+                 def test_two():\n    assert two(2)\n";
+    let project = library(&[
+        ("src/a\"b/odd.py", "def two(x):\n    return x + 0\n"),
+        ("tests/test_odd.py", tests),
+    ]);
+    let dir = project.path();
+    edit(dir, "src/a\"b/odd.py", "x + 0", "x + 1");
+    for variable in [
+        "DIFF_OPTS",
+        "LITERAL_PATHSPECS",
+        "GLOB_PATHSPECS",
+        "NOGLOB_PATHSPECS",
+    ] {
+        let value = if variable == "DIFF_OPTS" { "-U0" } else { "1" };
+        let out = command(dir, python313(), &["check", "--diff", "main"])
+            .envs([(format!("GIT_{variable}"), value)])
+            .output()
+            .expect("tooweak runs");
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{variable}: {}",
+            text(&out.stderr)
+        );
+        assert_eq!(checked(&out), "checked 2 mutations", "{variable}");
+        assert_eq!(findings(&out), ["src/a\"b/odd.py:2: TWK006"], "{variable}");
+    }
+}
+
+/// Git lists a link as a file of one line, the name it points to.
+#[test]
+fn diff_keeps_the_changes_of_a_file_that_a_new_link_points_to() {
+    let tests =
+        "from lib import fee, tax\n\n\ndef test_lib():\n    assert fee(2)\n    assert tax(2)\n";
+    let project = library(&[("tests/test_lib.py", tests)]);
+    let dir = project.path();
+    edit(dir, "src/lib.py", "x + 1", "x + 3");
+    std::os::unix::fs::symlink("lib.py", dir.join("src/zlink.py")).expect("linked");
+    for state in ["untracked", "tracked"] {
+        let out = tooweak(dir, &["check", "--diff", "main"]);
+        assert_eq!(checked(&out), "checked 2 mutations", "{state}");
+        assert_eq!(findings(&out), ["src/lib.py:2: TWK006"], "{state}");
+        git(dir, &["add", "."]);
+    }
+}
+
 /// How many mutations of `library(files)` a check chooses after `edits` (file, from, to), and what the
 /// tests miss: `fee` is on line 2 of `src/lib.py`, `tax` on line 5.
 fn diffed(files: &[(&str, &str)], edits: &[(&str, &str, &str)]) -> (String, Vec<String>) {
