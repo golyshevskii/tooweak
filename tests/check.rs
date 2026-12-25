@@ -1991,9 +1991,345 @@ fn diff_says_how_many_mutations_the_changed_lines_hold_and_names_no_unchecked_fi
     assert!(
         stderr.starts_with(
             "checking 4 mutations, 2 of them on changed lines; one run of the tests took "
-        ) && stderr.lines().count() == 1,
+        ) && !stderr.contains(UNCHECKED),
         "{stderr}"
     );
+}
+
+/// `z.py` before `--diff`; [`changed_code`] changes each line that returns.
+const Z: &str = "\
+def fee(x):
+    return x + 1
+
+
+def spare(x):
+    return x * 1
+
+
+def ready(x):
+    return x == 1
+";
+
+/// Notices nothing about `fee`, skips without `ready`, and is the only file to run `tax`.
+const WIDE_TEST: &str = "\
+import pytest
+
+from a import tax
+from z import fee, ready
+
+
+def test_wide():
+    fee(1)
+    assert tax(1)
+
+
+def test_ready():
+    if not ready(7):
+        pytest.skip()
+";
+
+/// A repository whose `z.py` changed and whose new test also executes the unchanged `a.py`.
+fn changed_code(conftest: &str) -> TempDir {
+    let project = library(&[
+        ("src/a.py", "def tax(x):\n    return x + 2\n"),
+        ("src/z.py", Z),
+        ("tests/conftest.py", conftest),
+    ]);
+    let dir = project.path();
+    write(dir, "src/z.py", &Z.replace('1', "7"));
+    write(dir, "tests/test_wide.py", WIDE_TEST);
+    project
+}
+
+/// The exit code and verdicts file of `check --diff main`, and stdout and stderr as one text in the
+/// order they were written, each line cut before the first time in it.
+fn in_order(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let own = tempfile::tempdir().expect("a temp dir");
+    let verdicts = own.path().join("verdicts");
+    let log = fs::File::create(own.path().join("log")).expect("created");
+    let status = command(dir, python313(), &["check", "--diff", "main"])
+        .args(args)
+        .env("TOOWEAK_VERDICTS", &verdicts)
+        .stdout(log.try_clone().expect("cloned"))
+        .stderr(log)
+        .status()
+        .expect("tooweak runs");
+    let printed = fs::read_to_string(own.path().join("log")).expect("readable");
+    let mut cut = String::new();
+    for line in printed.lines() {
+        let ends = ["; one run", "; baseline", " did not pass or run"];
+        let end = ends.iter().filter_map(|end| line.find(end)).min();
+        cut.push_str(&line[..end.unwrap_or(line.len())]);
+        cut.push('\n');
+    }
+    let verdicts = fs::read_to_string(verdicts).unwrap_or_default();
+    (status.code(), cut, verdicts)
+}
+
+const CHANGED_FIRST: &str = "\
+checking 6 mutations, 4 of them on changed lines
+src/z.py:2: TWK005, TWK006 the tests passed with each change
+  - return x + 7
+  + return None
+  + return x - 7
+  executed by: tests/test_wide.py::test_wide
+src/z.py:10: TWK005 no reliable answer: 1 expected tests
+  - return x == 7
+  + return None
+src/z.py:10: TWK002 no reliable answer: 1 expected tests
+  - return x == 7
+  + return x != 7
+changed lines done: 4 checked, 2 not noticed
+";
+
+const OTHERS_AFTER: &str = "\
+src/a.py:2: TWK006 the tests passed with this change
+  - return x + 2
+  + return x - 2
+  executed by: tests/test_wide.py::test_wide
+checked 6 mutations: 1 noticed by the tests, 3 not noticed, 2 without a reliable answer; \
+2 not executed by any test
+";
+
+const CHANGED_FIRST_VERDICTS: &str = "\
+src/z.py:2:12 TWK005 missed
+src/z.py:2:14 TWK006 missed
+src/z.py:6:12 TWK005 unexecuted
+src/z.py:6:14 TWK006 unexecuted
+src/z.py:10:12 TWK005 unknown not-run
+src/z.py:10:14 TWK002 unknown not-run
+src/a.py:2:12 TWK005 noticed
+src/a.py:2:14 TWK006 missed
+";
+
+#[test]
+fn diff_checks_and_reports_the_changed_lines_before_the_rest() {
+    let expected = format!("{CHANGED_FIRST}{OTHERS_AFTER}");
+    for (jobs, fast) in [("1", true), ("1", false), ("4", true)] {
+        let project = changed_code("");
+        set_forks(project.path(), fast);
+        let (code, printed, verdicts) = in_order(project.path(), &["--jobs", jobs]);
+        assert_eq!(printed, expected, "--jobs {jobs}, fast mode {fast}");
+        assert_eq!(verdicts, CHANGED_FIRST_VERDICTS);
+        assert_eq!(code, Some(1));
+    }
+}
+
+/// Fails every test of a session that starts while another one runs.
+const ONE_AT_A_TIME: &str = "\
+import pathlib
+
+import pytest
+
+LOCK = pathlib.Path('lock')
+
+
+def pytest_sessionstart(session):
+    session.alone = not LOCK.exists()
+    LOCK.touch()
+
+
+def pytest_sessionfinish(session):
+    if session.alone:
+        LOCK.unlink()
+
+
+@pytest.fixture(autouse=True)
+def alone(request):
+    assert request.session.alone
+";
+
+/// `x - 7` makes the values equal, which only a run of both tests in one session notices.
+const TAKEN: &str = "\
+from z import fee
+
+TAKEN = set()
+
+
+def take(value):
+    assert value not in TAKEN
+    TAKEN.add(value)
+
+
+def test_fee():
+    take(fee(1))
+
+
+def test_other():
+    take(-6)
+";
+
+/// Three runs of `test_wide` in one process or its forks empty the directory: the first run and two
+/// mutations of `tax`. The last fork finds nothing left.
+const TICKETS: &str = "\
+import atexit
+import pathlib
+import shutil
+import tempfile
+
+import pytest
+
+LEFT = pathlib.Path(tempfile.mkdtemp())
+atexit.register(shutil.rmtree, LEFT)
+for number in range(3):
+    (LEFT / str(number)).touch()
+
+
+@pytest.fixture(autouse=True)
+def ticket(request):
+    if request.node.name == 'test_wide':
+        next(LEFT.iterdir()).unlink()
+";
+
+/// Only the process the forks come from ends without having run a test.
+const NO_TEST: &str = "\
+ran = []
+
+
+def pytest_runtest_call():
+    ran.append(1)
+
+
+def pytest_sessionfinish():
+    if not ran:
+        raise RuntimeError('no test')
+";
+
+#[test]
+fn diff_keeps_the_answers_on_changed_lines_when_the_forks_do_not_count() {
+    for (conftest, reason) in [
+        (TICKETS, "the tests fail in the last fork"),
+        (
+            NO_TEST,
+            "the process that forks did not end its session well",
+        ),
+    ] {
+        let project = changed_code(conftest);
+        let (code, printed, verdicts) = in_order(project.path(), &[]);
+        assert_eq!(
+            printed,
+            format!("{CHANGED_FIRST}fast mode is off: {reason}\n{OTHERS_AFTER}")
+        );
+        assert_eq!(verdicts, CHANGED_FIRST_VERDICTS);
+        assert_eq!(code, Some(1));
+    }
+}
+
+#[test]
+fn diff_counts_the_run_that_starts_the_forks_after_the_changed_lines() {
+    let project = changed_code("");
+    let out = tooweak(project.path(), &["check", "--diff", "main"]);
+    assert!(
+        summary(&out).contains(", 7 confirmation runs "),
+        "{}",
+        summary(&out)
+    );
+}
+
+#[test]
+fn diff_answers_about_a_changed_line_as_a_run_of_every_test_would() {
+    let project = library(&[("src/z.py", Z), ("tests/conftest.py", ONE_AT_A_TIME)]);
+    let dir = project.path();
+    edit(dir, "src/z.py", "x + 1", "x + 7");
+    write(dir, "tests/test_z.py", TAKEN);
+    let (code, printed, verdicts) = in_order(dir, &[]);
+    assert_eq!(
+        verdicts, "src/z.py:2:12 TWK005 missed\nsrc/z.py:2:14 TWK006 noticed\n",
+        "{printed}"
+    );
+    assert_eq!(code, Some(1));
+}
+
+#[test]
+fn diff_with_only_tests_changed_has_no_changed_lines_to_finish() {
+    let project = changed_code("");
+    let dir = project.path();
+    git(dir, &["checkout", "--quiet", "src/z.py"]);
+    write(
+        dir,
+        "tests/test_wide.py",
+        &WIDE_TEST.replace("ready(7)", "ready(1)"),
+    );
+    let (_, printed, _) = in_order(dir, &[]);
+    assert!(
+        printed.starts_with("checking 6 mutations, 0 of them on changed lines\nsrc/a.py:2: ")
+            && !printed.contains("changed lines done"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn diff_reports_a_line_once_when_a_change_touches_only_some_of_its_mutations() {
+    let project = library(&[(
+        "src/sums.py",
+        "def total(a, b, c):\n    return (a + b +\n            c * 1)\n",
+    )]);
+    let dir = project.path();
+    edit(dir, "src/sums.py", "c * 1", "c * 7");
+    write(
+        dir,
+        "tests/test_sums.py",
+        "from sums import total\n\n\ndef test_total():\n    total(1, 2, 3)\n",
+    );
+    let out = tooweak(dir, &["check", "--diff", "main"]);
+    assert_eq!(
+        findings(&out),
+        ["src/sums.py:2: TWK005, TWK006", "src/sums.py:3: TWK006"]
+    );
+    assert!(
+        text(&out.stderr).ends_with("\nchanged lines done: 4 checked, 4 not noticed\n"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn an_interrupt_on_the_changed_lines_kills_their_tests() {
+    let project = repository();
+    let dir = project.path();
+    write(dir, "src/shop/wait.py", HANG);
+    write(dir, "tests/test_wait.py", HANG_TEST);
+    let conftest = fs::read_to_string(dir.join("tests/conftest.py")).expect("readable");
+    let own = "import os\n\nopen(os.path.join(os.environ[\"SHOP_PIDS\"], str(os.getpid())), \"w\").close()\n";
+    write(dir, "tests/conftest.py", &format!("{own}{conftest}"));
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "--quiet", "-m", "wait"]);
+    edit(dir, "src/shop/wait.py", "while not", "while  not");
+    let outside = tempfile::tempdir().expect("a temp dir");
+    let pid_dir = outside.path().join("pids");
+    let verdicts = outside.path().join("verdicts");
+    fs::create_dir(&pid_dir).expect("created");
+    let child = command(dir, python313(), &["check", "--diff", "main"])
+        .env("SHOP_PIDS", &pid_dir)
+        .env("TOOWEAK_VERDICTS", &verdicts)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("tooweak starts");
+    let started = Instant::now();
+    while pids(&pid_dir).len() < 4 {
+        assert!(
+            started.elapsed() < Duration::from_secs(9),
+            "the first run, the run of the changed line and a child of each did not all start"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    let sent = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(sent.success());
+    let out = child.wait_with_output().expect("tooweak ends");
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
+    assert!(
+        !text(&out.stderr).contains("changed lines done"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!verdicts.exists() && !verdicts.with_extension("partial").exists());
+    for pid in pids(&pid_dir) {
+        assert_dead(&pid);
+    }
 }
 
 const NOTHING_RAN: &str = "warning: no passing test ran any of the Python files to check";
@@ -2288,8 +2624,8 @@ fn a_survivor_imported_only_by_its_mapped_test_is_still_a_finding() {
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     assert_eq!(findings(&out), ["src/lazy.py:2: TWK004, TWK005, TWK003"]);
     assert!(
-        summary(&out).contains(", 3 confirmation runs "),
-        "{}",
+        summary(&out).contains(", 4 confirmation runs "),
+        "one per survivor and the last fork: {}",
         summary(&out)
     );
 }

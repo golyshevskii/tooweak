@@ -58,8 +58,8 @@ pub(crate) struct Server<'a> {
 }
 
 impl<'a> Runner<'a> {
-    /// The baseline, in a fork of a process that stays, or without a server in the process itself.
-    /// A fork that prints nothing for `silence` hangs and is killed.
+    /// The baseline, in a fork of a process that stays, or without a server in the process itself. The
+    /// fork runs only the tests of `select`, if given, and then does not record the lines. A fork that prints nothing for `silence` hangs and is killed.
     ///
     /// # Errors
     ///
@@ -67,6 +67,7 @@ impl<'a> Runner<'a> {
     pub(crate) fn serve(
         &'a self,
         files: &[PathBuf],
+        select: Option<&[String]>,
         silence: Duration,
     ) -> Result<(Ran, Option<Server<'a>>), Stop> {
         let failed = |error: io::Error| Stop::Failed(error.to_string());
@@ -119,7 +120,7 @@ impl<'a> Runner<'a> {
             ended: false,
             silence,
         };
-        if let Some(mut ran) = server.ask(None, None, None)? {
+        if let Some(mut ran) = server.ask(None, select, None)? {
             ran.elapsed = started.elapsed();
             return Ok((ran, Some(server)));
         }
@@ -307,7 +308,7 @@ stream.recv(1)
                 interrupted: Arc::new(AtomicBool::new(false)),
             };
             let (ran, server) = runner
-                .serve(&[], Duration::from_millis(600))
+                .serve(&[], None, Duration::from_millis(600))
                 .expect("the run ends");
             assert_eq!(ran.ended, Some(ended), "{}", ran.output);
             server.expect("the server answered").finish();

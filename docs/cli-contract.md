@@ -23,7 +23,8 @@ checked. When no passing test executes any other file, as with a project install
 does not parse is skipped with a warning on stderr.
 
 With `--diff <rev>`, only lines changed since the merge base of `<rev>` and `HEAD`, and lines that
-changed or new tests execute. The working tree counts, with untracked files git does not ignore. A
+changed or new tests execute. The changed lines are checked and reported first, so your own lines have
+their answer long before the rest. The working tree counts, with untracked files git does not ignore. A
 change inside a test function, its decorators included, changes that test, elsewhere in a test file
 every test in it. The blank lines around a new test do not count. A change inside a function of a
 helper, another file of the test directories, changes the tests that run it, elsewhere in a helper
@@ -93,7 +94,11 @@ Findings and the last line go to stdout, everything else to stderr:
 
 - Before the first change, unless there is nothing to check: `checking 183 mutations; one run of the
   tests took 4.2s`, with `--diff` `checking 183 mutations, 9 of them on changed lines; one run …`.
-  An expression of several lines counts when any of them changed.
+  An expression of several lines counts when any of them changed, with the other mutations that start on
+  its line.
+- With `--diff`, once every mutation on the changed lines has an answer: `changed lines done: 9 checked,
+  1 not noticed`. Their findings are above it, those in other code below. Without such a mutation, as
+  when only tests changed, there is no such line.
 - On a terminal only, `[n/m] path:line: rule` for each change, once, when it gets its first answer. A
   check that starts again without fast mode counts again too.
 - `path:line: rule no reliable answer: <reason>`, and below it the line before and after the change.
@@ -104,12 +109,16 @@ Findings and the last line go to stdout, everything else to stderr:
 ## Fast mode
 
 One pytest process collects the tests once; each change gets a fork of it, which runs the tests that
-executed the changed lines. A new process verifies the forks:
+executed the changed code. With `--diff`, the changed lines come before that: new processes check them,
+each survivor against every test, and only then does the process start that forks, with one more run of
+the tests. A new process verifies the forks:
 
 - It runs every test with each change no test noticed; without a clear answer, the change is checked
-  as with `fast-mode = false`. So the first finding is printed after a fork has tried every change.
+  as with `fast-mode = false`. So outside the changed lines of `--diff`, a finding is printed only
+  after a fork has tried every change.
 - It repeats the first noticed change of each file, and a last fork without a change runs the tests
-  that noticed something. If either disagrees, the check starts again without fast mode.
+  that noticed something. If either disagrees, no answer of a fork counts: the check starts again
+  without fast mode, or goes on without it when the changed lines are done.
 - It checks changes to lines that ran before the first test, code edited in memory and suspended
   generators.
 - It runs every test once more at the end, so a test that is skipped outside a fork, by its process id
