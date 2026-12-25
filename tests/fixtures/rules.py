@@ -66,3 +66,7 @@ def falsy(a: bool, b: bool) -> object:
     if a is b:
         return {}
     return ""
+
+
+def quantifiers(items: list[int]) -> None:
+    print(any(items), all(item > 1 for item in items))

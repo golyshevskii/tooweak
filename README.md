@@ -79,6 +79,7 @@ no change got a reliable answer. With `0`, stderr names the changes that got non
 | `TWK007` | a call on its own line → `pass`, except logging |
 | `TWK008` | `True` ↔ `False` as an argument, except of logging |
 | `TWK009` | `if x` → `if not x` for a simple condition |
+| `TWK010` | `any(x)` ↔ `all(x)` |
 
 Some changes are not worth a test. Switch a rule off for one line with a marker at its end, or alone on
 the line above:

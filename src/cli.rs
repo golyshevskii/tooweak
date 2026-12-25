@@ -24,7 +24,7 @@ Settings: [tool.tooweak] in ./pyproject.toml
   exclude    files and directories that are never changed; each must exist
   fast-mode  start pytest once and check each change in a copy of it (default: true)
 
-A line ending in `# !TWK00N`, or below a comment line holding it, is not changed by rule TWK00N.
+A line ending in `# !TWK0NN`, or below a comment line holding it, is not changed by rule TWK0NN.
 
 Exit codes: 0 no change went unnoticed, 1 at least one did,
 2 the check failed or no change got a reliable answer (the reason is on stderr).";
@@ -188,7 +188,7 @@ mod tests {
         for option in OPTIONS {
             assert!(USAGE.contains(option), "{option}");
         }
-        for key in ["pytest", "exclude", "# !TWK00N"] {
+        for key in ["pytest", "exclude", "# !TWK0NN"] {
             assert!(USAGE.contains(key), "{key}");
         }
     }
