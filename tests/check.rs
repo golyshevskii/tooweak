@@ -229,10 +229,11 @@ fn reports_only_the_mutation_no_test_notices() {
          src/shop/tax.py:2:23 TWK006 noticed\n",
         "one line per mutation in the report's order; two TWK006 on one line differ by column"
     );
-    assert_eq!(
-        text(&out.stderr),
-        "",
-        "the verdicts file adds nothing to stderr"
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.starts_with("checking 11 mutations; one run of the tests took ")
+            && stderr.lines().count() == 1,
+        "only the size of the check: {stderr}"
     );
     let stdout = text(&out.stdout);
     assert_eq!(findings(&out), ["src/shop/config.py:5: TWK004"], "{stdout}");
@@ -615,8 +616,8 @@ fn a_busy_monitoring_tool_id_is_skipped_and_none_free_is_an_error() {
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     assert_eq!(findings(&out), ["src/shop/config.py:5: TWK004"]);
     assert_eq!(
-        text(&out.stderr),
-        "fast mode is off: the tests pass only without it\n",
+        text(&out.stderr).lines().next(),
+        Some("fast mode is off: the tests pass only without it"),
         "the process forks come from holds an id the project takes"
     );
 
@@ -1735,6 +1736,238 @@ fn the_project_sitecustomize_stays_importable() {
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
 }
 
+/// A project of `files` alone, whose modules lie in its root.
+fn modules(files: &[(&str, &str)]) -> TempDir {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    write(
+        dir.path(),
+        "pyproject.toml",
+        "[tool.pytest.ini_options]\npythonpath = [\".\"]\ntestpaths = [\"tests\"]\n",
+    );
+    for (name, text) in files {
+        write(dir.path(), name, text);
+    }
+    dir
+}
+
+/// With `+` for its `-`, the test hangs; with `-` for its `+`, it fails.
+const SPARE: &str = "\
+def left(total, used, spare):
+    return total - used + spare  # !TWK005
+";
+
+const SPARE_TEST: &str = "\
+from spare import left
+
+
+def test_left():
+    assert left(0, 0, 1) == 1
+    total = 2
+    while total > 0:
+        total = left(total, 1, 0)
+";
+
+#[test]
+fn a_check_says_its_size_before_the_first_change_and_shows_the_change_without_an_answer() {
+    let dir = modules(&[("spare.py", SPARE), ("tests/test_spare.py", SPARE_TEST)]);
+    let log = tempfile::NamedTempFile::new().expect("a temp file");
+    let mut child = command(dir.path(), python313(), &["check"])
+        .stdout(Stdio::null())
+        .stderr(log.reopen().expect("opened"))
+        .spawn()
+        .expect("tooweak starts");
+    let read = || fs::read_to_string(log.path()).expect("readable");
+    let size = "checking 2 mutations; one run of the tests took ";
+    let started = Instant::now();
+    while !read().contains(size) {
+        assert!(
+            started.elapsed() < Duration::from_secs(9),
+            "nothing said while a change hangs: {}",
+            read()
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(child.try_wait().expect("asked").is_none(), "{}", read());
+    assert_eq!(child.wait().expect("tooweak ends").code(), Some(0));
+    let stderr = read();
+    let (first, rest) = stderr.split_once('\n').expect("two messages");
+    let time = first
+        .strip_prefix(size)
+        .and_then(|time| time.strip_suffix('s'));
+    assert!(
+        time.is_some_and(|time| time.parse::<f64>().is_ok()),
+        "{stderr}"
+    );
+    assert_eq!(
+        rest,
+        "spare.py:2: TWK006 no reliable answer: timed out, the test processes were killed\n  \
+         - return total - used + spare  # !TWK005\n  \
+         + return total + used + spare  # !TWK005\n",
+        "and a file gets no counter"
+    );
+}
+
+/// Runs its arguments but the first on a terminal and creates that file at the first `[1/`.
+const TERMINAL: &str = "
+import os, pathlib, pty, sys
+seen = b''
+def read(terminal):
+    global seen
+    data = os.read(terminal, 1024)
+    seen += data
+    if b'[1/' in seen:
+        pathlib.Path(sys.argv[1]).touch()
+    return data
+sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[2:], read)))
+";
+
+/// Under a change of `second`, the test passes only once the file `NAMED` exists.
+const STEPS_TEST: &str = "\
+import os
+import time
+
+from steps import first, second
+
+
+def test_first():
+    assert first()
+
+
+def test_second():
+    end = time.monotonic() + 5
+    while not second() and not os.path.exists(os.environ['NAMED']):
+        assert time.monotonic() < end
+        time.sleep(0.01)
+";
+
+#[test]
+fn a_terminal_names_each_place_once_as_soon_as_it_has_an_answer() {
+    for jobs in ["1", "2"] {
+        let dir = modules(&[
+            (
+                "steps.py",
+                "def first():\n    return 1\n\n\ndef second():\n    return 2\n",
+            ),
+            ("tests/test_steps.py", STEPS_TEST),
+        ]);
+        let named = dir.path().join("named");
+        let out = Command::new(python313().join("python"))
+            .args(["-c", TERMINAL])
+            .arg(&named)
+            .arg(env!("CARGO_BIN_EXE_tooweak"))
+            .args(["check", "--jobs", jobs])
+            .current_dir(dir.path())
+            .env("PATH", path_with(python313()))
+            .env("NAMED", &named)
+            .env_remove("PYTHONPATH")
+            .env_remove("PYTEST_ADDOPTS")
+            .stdin(Stdio::null())
+            .output()
+            .expect("python runs");
+        let screen = text(&out.stdout);
+        let counter: Vec<&str> = screen
+            .lines()
+            .map(str::trim_end)
+            .filter(|line| line.starts_with('['))
+            .collect();
+        assert_eq!(
+            counter,
+            ["[1/2] steps.py:2: TWK005", "[2/2] steps.py:6: TWK005"],
+            "--jobs {jobs}: {screen}"
+        );
+        assert!(
+            screen.contains("steps.py:6: TWK005 the tests passed with this change"),
+            "--jobs {jobs}: the first place was named after the second was tried: {screen}"
+        );
+        assert_eq!(out.status.code(), Some(1), "{screen}");
+    }
+}
+
+/// Its function runs only in a child process of the test.
+const CHILD: &str = "def double(n):\n    return n * 2\n";
+
+const CHILD_TEST: &str = "\
+import subprocess
+import sys
+
+
+def test_child():
+    code = 'import child; assert child.double(2) == 4'
+    subprocess.run([sys.executable, '-c', code], check=True)
+";
+
+const UNCHECKED: &str = "no passing test executed a mutation site in the pytest process";
+
+#[test]
+fn a_file_in_which_nothing_was_checked_is_named() {
+    let dir = modules(&[
+        ("child.py", CHILD),
+        ("tests/test_child.py", CHILD_TEST),
+        ("limits.py", "DAY = 24 * 60 * 60\n"),
+        ("empty.py", "def nothing():\n    pass\n"),
+        (
+            "half.py",
+            "def used(n):\n    return n\n\n\ndef unused(n):\n    return n\n",
+        ),
+        (
+            "tests/test_half.py",
+            "from half import used\nfrom limits import DAY\n\n\ndef test_used():\n    assert used(DAY)\n",
+        ),
+    ]);
+    let named = |out: &Output| {
+        text(&out.stderr)
+            .lines()
+            .filter(|line| line.contains(UNCHECKED))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let out = tooweak(dir.path(), &["check"]);
+    assert_eq!(
+        named(&out),
+        [format!("warning: nothing checked in child.py: {UNCHECKED}")]
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(checked(&out), "checked 1 mutations", "{}", summary(&out));
+
+    for number in 1..=6 {
+        write(dir.path(), &format!("child{number}.py"), CHILD);
+    }
+    let out = tooweak(dir.path(), &["check"]);
+    assert_eq!(
+        named(&out),
+        [format!(
+            "warning: nothing checked in child.py, child1.py, child2.py, child3.py, child4.py and 2 more: {UNCHECKED}"
+        )]
+    );
+
+    let out = tooweak(dir.path(), &["check", "limits.py"]);
+    let stderr = text(&out.stderr);
+    assert!(
+        !stderr.contains("checking") && !stderr.contains(UNCHECKED),
+        "no size without mutations, no warning about a constant: {stderr}"
+    );
+}
+
+#[test]
+fn diff_says_how_many_mutations_the_changed_lines_hold_and_names_no_unchecked_file() {
+    let project = library(&[("child.py", CHILD), ("tests/test_child.py", CHILD_TEST)]);
+    let dir = project.path();
+    edit(dir, "src/lib.py", "x + 1", "x + 3");
+    write(
+        dir,
+        "tests/test_lib.py",
+        "from lib import fee, tax\n\n\ndef test_both():\n    assert (fee(1), tax(1)) == (4, 3)\n",
+    );
+    let out = tooweak(dir, &["check", "--diff", "main"]);
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.starts_with(
+            "checking 4 mutations, 2 of them on changed lines; one run of the tests took "
+        ) && stderr.lines().count() == 1,
+        "{stderr}"
+    );
+}
+
 const NOTHING_RAN: &str = "warning: no passing test ran any of the Python files to check";
 
 #[test]
@@ -2638,8 +2871,8 @@ fn a_file_a_late_plugin_opened_turns_fast_mode_off() {
     .expect("tooweak runs");
     assert_eq!(findings(&out), ["src/shop/config.py:5: TWK004"]);
     assert_eq!(
-        text(&out.stderr),
-        "fast mode is off: a file or a socket is open\n"
+        text(&out.stderr).lines().next(),
+        Some("fast mode is off: a file or a socket is open")
     );
 }
 

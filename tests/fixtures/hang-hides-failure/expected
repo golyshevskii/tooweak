@@ -1,0 +1,3 @@
+# Under the mutation the fastest test hangs and a slower one would fail: the run waits for the
+# first until its limit, so the failure is never seen.
+src/stock.py:2 TWK006 unknown timeout want noticed
