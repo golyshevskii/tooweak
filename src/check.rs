@@ -6,6 +6,7 @@
 //! some test process, is reported. With `--jobs`, several mutations are judged at once, each in
 //! its own workspace; the report keeps the order of the places.
 
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
@@ -69,6 +70,8 @@ struct Place {
     source: Arc<str>,
     mutation: Mutation,
     tests: Vec<String>,
+    /// Whether `--diff` found a changed line in the mutation's span.
+    changed: bool,
 }
 
 impl Place {
@@ -98,9 +101,16 @@ impl Spent {
     }
 }
 
-/// The verdicts file's line of each chosen mutation no test executed, with its position among
-/// the chosen mutations.
-type Unexecuted = Vec<(usize, String)>;
+/// What [`choose`] found in the code files.
+struct Chosen {
+    places: Vec<Place>,
+    /// The verdicts file's line of each chosen mutation no test executed, with its position among
+    /// the chosen mutations.
+    unexecuted: Vec<(usize, String)>,
+    /// The files with a mutation in a function, none of whose mutations a test executed; empty with
+    /// `--diff`.
+    unchecked: Vec<String>,
+}
 
 /// The passing tests of the baseline and the lines each executed, by file.
 type Coverage<'a> = BTreeMap<&'a Path, Vec<(&'a String, &'a BTreeSet<u32>)>>;
@@ -168,7 +178,12 @@ fn run(
     if let Some(before) = before {
         none_lost(before, &passed)?;
     }
-    let (places, unexecuted) = choose(&dir, &files, &baseline, &passed, changes.as_ref(), err)?;
+    let Chosen {
+        places,
+        unexecuted,
+        unchecked,
+    } = choose(&dir, &files, &baseline, &passed, changes.as_ref(), err)?;
+    say_size(err, &places, changes.is_some(), baseline.elapsed);
     let jobs = args
         .jobs
         .map_or(1, NonZeroUsize::get)
@@ -188,23 +203,17 @@ fn run(
         timeout: timeout(baseline.elapsed),
         forked: Mutex::new(BTreeMap::new()),
     };
+    let mut counter = Counter::new(&dir, places.len());
     if let Some(server) = server
-        && !forked(&shared, server, &runner, err)?
+        && !forked(&shared, server, &runner, &mut counter, err)?
     {
         drop(verdicts);
         return run(args, Some(&passed), interrupted, out, err);
     }
     let spaces: Vec<&Workspace> = std::iter::once(&workspace).chain(&extra).collect();
-    let mut tally = judge_all(
-        &shared,
-        &spaces,
-        &config.pytest,
-        &dir,
-        interrupted,
-        out,
-        err,
-    )?;
+    let mut tally = judge_all(&shared, &spaces, &runner, &mut counter, out, err)?;
     let control = last_control(&runner, &passed, shared.timeout, &mut tally);
+    name_unchecked(err, &unchecked);
     let summary = tally.summary(
         places.len(),
         unexecuted.len(),
@@ -293,8 +302,76 @@ fn function(test: &str) -> &str {
     test.split_once('[').map_or(test, |(function, _)| function)
 }
 
-fn first_five(tests: &[&str]) -> String {
-    tests[..tests.len().min(5)].join(", ")
+fn first_five(names: &[impl Borrow<str>]) -> String {
+    names[..names.len().min(5)].join(", ")
+}
+
+/// Says how much there is to check, if anything, and what one run of the tests takes.
+fn say_size(err: &mut impl Write, places: &[Place], diff: bool, baseline: Duration) {
+    if places.is_empty() {
+        return;
+    }
+    let changed = if diff {
+        let count = places.iter().filter(|place| place.changed).count();
+        format!(", {count} of them on changed lines")
+    } else {
+        String::new()
+    };
+    let _ = writeln!(
+        err,
+        "checking {} mutations{changed}; one run of the tests took {:.1}s",
+        places.len(),
+        baseline.as_secs_f64()
+    );
+}
+
+/// Warns once about the files of [`Chosen::unchecked`].
+fn name_unchecked(err: &mut impl Write, files: &[String]) {
+    if files.is_empty() {
+        return;
+    }
+    let more = match files.len().saturating_sub(5) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    let _ = writeln!(
+        err,
+        "warning: nothing checked in {}{more}: no passing test executed a mutation site in the \
+         pytest process",
+        first_five(files)
+    );
+}
+
+/// The counter on a terminal: names each place when it gets its first answer.
+struct Counter<'a> {
+    dir: &'a Path,
+    shown: bool,
+    named: BTreeSet<usize>,
+    places: usize,
+}
+
+impl<'a> Counter<'a> {
+    fn new(dir: &'a Path, places: usize) -> Counter<'a> {
+        Counter {
+            dir,
+            shown: std::io::stderr().is_terminal(),
+            named: BTreeSet::new(),
+            places,
+        }
+    }
+
+    fn name(&mut self, index: usize, place: &Place, err: &mut impl Write) {
+        if self.shown && self.named.insert(index) {
+            let (count, label) = (self.named.len(), label(self.dir, place));
+            let _ = writeln!(err, "[{count}/{}] {label}", self.places);
+        }
+    }
+}
+
+/// `path:line: RULE`, what the messages about one mutation start with.
+fn label(dir: &Path, place: &Place) -> String {
+    let path = shown(dir, &place.path);
+    format!("{path}:{}: {}", place.mutation.line, place.mutation.rule)
 }
 
 /// How long the baseline may print nothing in a fork. A test that hangs only there must not stop the
@@ -433,12 +510,13 @@ fn forked(
     shared: &Shared<'_>,
     mut server: Server<'_>,
     runner: &Runner<'_>,
+    counter: &mut Counter<'_>,
     err: &mut impl Write,
 ) -> Result<bool, String> {
     let asked = if shared.places.is_empty() {
         Ok(())
     } else {
-        ask_forks(shared, &mut server, runner)?
+        ask_forks(shared, &mut server, runner, counter, err)?
     };
     let ended = server.finish();
     if !ended {
@@ -463,6 +541,8 @@ fn ask_forks(
     shared: &Shared<'_>,
     server: &mut Server<'_>,
     runner: &Runner<'_>,
+    counter: &mut Counter<'_>,
+    err: &mut impl Write,
 ) -> Result<Result<(), &'static str>, String> {
     let mut answers = BTreeMap::new();
     let mut repeated = BTreeSet::new();
@@ -482,22 +562,25 @@ fn ask_forks(
             continue;
         }
         let mut judged = Judged::mapped(&ran, place);
-        match judged.verdict {
-            Verdict::Noticed if repeated.insert(&place.path) => {
-                let again = runner
-                    .run(
-                        &mutant(&place.path, &text, Select::Only(&ordered)),
-                        Some(shared.timeout),
-                    )
-                    .map_err(stopped)?;
-                judged.spent.confirmations = 1;
-                judged.spent.confirmation_time = again.elapsed;
-                if verdict(&again, &place.tests) != Verdict::Noticed {
-                    return Ok(Err("a new process does not confirm what a fork noticed"));
-                }
+        if !matches!(
+            judged.verdict,
+            Verdict::Noticed | Verdict::Survived | Verdict::Unknown(Reason::Timeout, _)
+        ) {
+            continue;
+        }
+        counter.name(index, place, err);
+        if judged.verdict == Verdict::Noticed && repeated.insert(&place.path) {
+            let again = runner
+                .run(
+                    &mutant(&place.path, &text, Select::Only(&ordered)),
+                    Some(shared.timeout),
+                )
+                .map_err(stopped)?;
+            judged.spent.confirmations = 1;
+            judged.spent.confirmation_time = again.elapsed;
+            if verdict(&again, &place.tests) != Verdict::Noticed {
+                return Ok(Err("a new process does not confirm what a fork noticed"));
             }
-            Verdict::Noticed | Verdict::Survived | Verdict::Unknown(Reason::Timeout, _) => {}
-            _ => continue,
         }
         judged.spent.forks = usize::from(judged.verdict != Verdict::Survived);
         shared.remember(place, &judged.killed_by);
@@ -632,13 +715,12 @@ impl Tally {
 fn judge_all(
     shared: &Shared<'_>,
     spaces: &[&Workspace],
-    command: &[String],
-    dir: &Path,
-    interrupted: &Arc<AtomicBool>,
+    runner: &Runner<'_>,
+    counter: &mut Counter<'_>,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> Result<Tally, String> {
-    let progress = std::io::stderr().is_terminal();
+    let dir = runner.dir;
     let mut tally = Tally::default();
     let mut failure = None;
     let mut line: Vec<&Place> = Vec::new();
@@ -646,10 +728,9 @@ fn judge_all(
     thread::scope(|scope| -> Result<(), String> {
         for space in spaces {
             let runner = Runner {
-                command,
-                dir,
                 workspace: space,
-                interrupted: Arc::clone(interrupted),
+                interrupted: Arc::clone(&runner.interrupted),
+                ..*runner
             };
             let sender = sender.clone();
             scope.spawn(move || work(shared, &runner, &sender));
@@ -659,7 +740,10 @@ fn judge_all(
         let mut reported = 0;
         for (index, judged) in receiver {
             match judged {
-                Ok(judged) => done[index] = Some(judged),
+                Ok(judged) => {
+                    counter.name(index, &shared.places[index], err);
+                    done[index] = Some(judged);
+                }
                 Err(message) => {
                     shared.stop.store(true, Ordering::Relaxed);
                     failure.get_or_insert(message);
@@ -670,15 +754,6 @@ fn judge_all(
                 reported += 1;
                 if line.first().is_some_and(|first| !first.shares_line(place)) {
                     print_finding(out, dir, &mut line)?;
-                }
-                let label = format!(
-                    "{}:{}: {}",
-                    shown(dir, &place.path),
-                    place.mutation.line,
-                    place.mutation.rule
-                );
-                if progress {
-                    let _ = writeln!(err, "[{reported}/{}] {label}", shared.places.len());
                 }
                 tally.spent.add(judged.spent);
                 tally.verdicts.push(format!(
@@ -698,7 +773,13 @@ fn judge_all(
                     }
                     Verdict::Unknown(_, reason) => {
                         tally.unknown += 1;
-                        let _ = writeln!(err, "{label} no reliable answer: {reason}");
+                        let label = label(dir, place);
+                        let _ = writeln!(
+                            err,
+                            "{label} no reliable answer: {reason}\n  - {}\n  + {}",
+                            nth(&place.source, place.mutation.line),
+                            nth(&place.mutation.apply(&place.source), place.mutation.line)
+                        );
                     }
                 }
             }
@@ -866,7 +947,8 @@ fn watched(files: &[PathBuf], changes: Option<&BTreeMap<PathBuf, FileChanges>>) 
     all.into_iter().cloned().collect()
 }
 
-/// The mutations to check, with the tests that executed each, and those no test executed.
+/// The mutations to check, with the tests that executed each, those no test executed, and the files
+/// without any to check.
 ///
 /// With `changes`, only a mutation on a changed line or executed by a changed test is chosen.
 fn choose(
@@ -876,7 +958,7 @@ fn choose(
     passed: &BTreeSet<String>,
     changes: Option<&BTreeMap<PathBuf, FileChanges>>,
     err: &mut impl Write,
-) -> Result<(Vec<Place>, Unexecuted), String> {
+) -> Result<Chosen, String> {
     let tests_changed = changes.map(|changes| changed_tests(dir, baseline, changes));
     let mut coverage: Coverage<'_> = BTreeMap::new();
     for (test, files) in baseline
@@ -890,6 +972,7 @@ fn choose(
     }
     let mut places = Vec::new();
     let mut unexecuted = Vec::new();
+    let mut unchecked = Vec::new();
     let code_files: Vec<&PathBuf> = files
         .iter()
         .filter(|file| {
@@ -933,17 +1016,17 @@ fn choose(
                 continue;
             }
         };
+        let lines: Vec<u32> = found.iter().map(|mutation| mutation.line).collect();
+        let checked = places.len();
         for mutation in found {
             let tests = covering(executed, mutation.span);
-            let chosen = match (changes, &tests_changed) {
-                (Some(changes), Some(tests_changed)) => {
-                    changes
-                        .get(path)
-                        .is_some_and(|file| file.touches(mutation.span, false))
-                        || tests.iter().any(|test| tests_changed.contains(test))
-                }
-                _ => true,
-            };
+            let edited = changes
+                .and_then(|changes| changes.get(path))
+                .is_some_and(|file| file.touches(mutation.span, false));
+            let chosen = edited
+                || tests_changed
+                    .as_ref()
+                    .is_none_or(|changed| tests.iter().any(|test| changed.contains(test)));
             if chosen && tests.is_empty() {
                 let line = format!("{} unexecuted\n", key(dir, path, &mutation));
                 unexecuted.push((places.len() + unexecuted.len(), line));
@@ -953,11 +1036,26 @@ fn choose(
                     source: Arc::clone(&source),
                     mutation,
                     tests,
+                    changed: edited,
                 });
             }
         }
+        if changes.is_none() && places.len() == checked {
+            let functions = mutate::functions(&source);
+            let inside = |line: &u32| {
+                let mut bodies = functions.iter().map(|function| function.body);
+                bodies.any(|(first, last)| (first..=last).contains(line))
+            };
+            if lines.iter().any(inside) {
+                unchecked.push(shown(dir, path));
+            }
+        }
     }
-    Ok((places, unexecuted))
+    Ok(Chosen {
+        places,
+        unexecuted,
+        unchecked,
+    })
 }
 
 /// The order to run `tests` in: those that noticed an earlier mutation of the file, latest first,
@@ -1220,10 +1318,6 @@ fn verdict(ran: &Ran, expected: &[String]) -> Verdict {
 /// One finding: the unnoticed mutations of one line of `path`, each with its own changed line.
 fn finding(path: &str, line: &[&Place]) -> String {
     let number = line[0].mutation.line;
-    let nth = |text: &str| {
-        let found = text.lines().nth(number as usize - 1);
-        found.unwrap_or_default().trim().to_owned()
-    };
     let (mut rules, mut tests) = (Vec::new(), Vec::new());
     let mut seen = BTreeSet::new();
     let mut changes = String::new();
@@ -1232,7 +1326,11 @@ fn finding(path: &str, line: &[&Place]) -> String {
         if !rules.contains(&rule) {
             rules.push(rule);
         }
-        let _ = writeln!(changes, "  + {}", nth(&place.mutation.apply(&place.source)));
+        let _ = writeln!(
+            changes,
+            "  + {}",
+            nth(&place.mutation.apply(&place.source), number)
+        );
         for test in &place.tests {
             if seen.insert(test) {
                 tests.push(test.as_str());
@@ -1243,7 +1341,7 @@ fn finding(path: &str, line: &[&Place]) -> String {
     let mut text = format!(
         "{path}:{number}: {} the tests passed with {change} change\n  - {}\n{changes}",
         rules.join(", "),
-        nth(&line[0].source)
+        nth(&line[0].source, number)
     );
     let shown = tests.len().min(3);
     let _ = write!(text, "  executed by: {}", tests[..shown].join(", "));
@@ -1251,6 +1349,12 @@ fn finding(path: &str, line: &[&Place]) -> String {
         let _ = write!(text, " and {} more", tests.len() - shown);
     }
     text
+}
+
+/// Line `number` of `text`, as findings show it.
+fn nth(text: &str, number: u32) -> String {
+    let found = text.lines().nth(number as usize - 1);
+    found.unwrap_or_default().trim().to_owned()
 }
 
 /// `path:line:column RULE`, the key of a mutation in the verdicts file.
@@ -1369,6 +1473,7 @@ mod tests {
             source: "x = a or b\n".into(),
             mutation: mutate::mutations("x = a or b\n").expect("parses").remove(0),
             tests: ["t1", "t2", "t3", "t4", "t5"].map(String::from).to_vec(),
+            changed: false,
         };
         assert_eq!(
             finding("a.py", &[&place]),

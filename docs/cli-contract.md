@@ -87,6 +87,20 @@ Processes the tests leave running in pytest's process group are killed when it e
 one line of code: its rules, the line before and after each change, and up to three tests that
 executed it. The last line of stdout has the counts and times of the whole check.
 
+## Messages
+
+Findings and the last line go to stdout, everything else to stderr:
+
+- Before the first change, unless there is nothing to check: `checking 183 mutations; one run of the
+  tests took 4.2s`, with `--diff` `checking 183 mutations, 9 of them on changed lines; one run …`.
+  An expression of several lines counts when any of them changed.
+- On a terminal only, `[n/m] path:line: rule` for each change, once, when it gets its first answer. A
+  check that starts again without fast mode counts again too.
+- `path:line: rule no reliable answer: <reason>`, and below it the line before and after the change.
+- At the end, without `--diff`: `warning: nothing checked in src/child.py: no passing test executed a
+  mutation site in the pytest process`. It names files with something to change inside a `def`,
+  such as a module only a child process runs: five at most, then `and <n> more`.
+
 ## Fast mode
 
 One pytest process collects the tests once; each change gets a fork of it, which runs the tests that
@@ -101,9 +115,11 @@ executed the changed lines. A new process verifies the forks:
 - It runs every test once more at the end, so a test that is skipped outside a fork, by its process id
   for one, counts as lost: set `fast-mode = false`.
 
-Fast mode is off with `--jobs` above 1 and, with the reason on stderr, under `pytest-xdist`, with a
-thread running or a file or socket open after the collection, and when the first run fails or prints
-nothing for five minutes only in a fork. Hooks such as `pytest_sessionfinish` do not run in a fork.
+Fast mode is off with `--jobs` above 1 and, with the reason on stderr, without a Unix socket in the
+temporary directory, as in a strict sandbox or when the path is too long for one, under
+`pytest-xdist`, with a thread running or a file or socket open after the collection, and when the
+first run fails or prints nothing for five minutes only in a fork. Hooks such as
+`pytest_sessionfinish` do not run in a fork.
 
 ## Limits
 
