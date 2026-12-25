@@ -1770,6 +1770,7 @@ def test_left():
 #[test]
 fn a_check_says_its_size_before_the_first_change_and_shows_the_change_without_an_answer() {
     let dir = modules(&[("spare.py", SPARE), ("tests/test_spare.py", SPARE_TEST)]);
+    set_forks(dir.path(), false);
     let log = tempfile::NamedTempFile::new().expect("a temp file");
     let mut child = command(dir.path(), python313(), &["check"])
         .stdout(Stdio::null())
@@ -1821,28 +1822,45 @@ def read(terminal):
 sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[2:], read)))
 ";
 
-/// Under a change of `second`, the test passes only once the file `NAMED` exists.
+/// Under a change of the function that `WAITS` names, its test passes once the file `NAMED` exists. The
+/// other test then fails; when it goes first, a new process repeats that only once the file exists, as
+/// the place must be named before its answer is confirmed. A fork's PID differs from `STARTED`.
 const STEPS_TEST: &str = "\
 import os
 import time
 
 from steps import first, second
 
+STARTED = os.getpid()
+
+
+def named():
+    end = time.monotonic() + 5
+    while not os.path.exists(os.environ['NAMED']) and time.monotonic() < end:
+        time.sleep(0.01)
+    return os.path.exists(os.environ['NAMED'])
+
+
+def check(function):
+    if not function():
+        if function.__name__ == os.environ['WAITS']:
+            assert named()
+        else:
+            confirms = os.getpid() == STARTED and os.environ['WAITS'] == 'second'
+            assert confirms and not named()
+
 
 def test_first():
-    assert first()
+    check(first)
 
 
 def test_second():
-    end = time.monotonic() + 5
-    while not second() and not os.path.exists(os.environ['NAMED']):
-        assert time.monotonic() < end
-        time.sleep(0.01)
+    check(second)
 ";
 
 #[test]
 fn a_terminal_names_each_place_once_as_soon_as_it_has_an_answer() {
-    for jobs in ["1", "2"] {
+    for (jobs, waits, order) in [("1", "second", [2, 6]), ("2", "first", [6, 2])] {
         let dir = modules(&[
             (
                 "steps.py",
@@ -1859,6 +1877,7 @@ fn a_terminal_names_each_place_once_as_soon_as_it_has_an_answer() {
             .current_dir(dir.path())
             .env("PATH", path_with(python313()))
             .env("NAMED", &named)
+            .env("WAITS", waits)
             .env_remove("PYTHONPATH")
             .env_remove("PYTEST_ADDOPTS")
             .stdin(Stdio::null())
@@ -1872,13 +1891,20 @@ fn a_terminal_names_each_place_once_as_soon_as_it_has_an_answer() {
             .collect();
         assert_eq!(
             counter,
-            ["[1/2] steps.py:2: TWK005", "[2/2] steps.py:6: TWK005"],
+            [
+                format!("[1/2] steps.py:{}: TWK005", order[0]),
+                format!("[2/2] steps.py:{}: TWK005", order[1])
+            ],
             "--jobs {jobs}: {screen}"
         );
         assert!(
-            screen.contains("steps.py:6: TWK005 the tests passed with this change"),
-            "--jobs {jobs}: the first place was named after the second was tried: {screen}"
+            screen.contains(&format!(
+                "steps.py:{}: TWK005 the tests passed with this change",
+                order[1]
+            )),
+            "--jobs {jobs}: the other place was not named at its first answer: {screen}"
         );
+        assert!(!screen.contains("fast mode is off"), "{screen}");
         assert_eq!(out.status.code(), Some(1), "{screen}");
     }
 }
@@ -1952,7 +1978,9 @@ fn a_file_in_which_nothing_was_checked_is_named() {
 fn diff_says_how_many_mutations_the_changed_lines_hold_and_names_no_unchecked_file() {
     let project = library(&[("child.py", CHILD), ("tests/test_child.py", CHILD_TEST)]);
     let dir = project.path();
+    set_forks(dir, false);
     edit(dir, "src/lib.py", "x + 1", "x + 3");
+    edit(dir, "child.py", "n * 2", "2 * n");
     write(
         dir,
         "tests/test_lib.py",

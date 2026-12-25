@@ -6,6 +6,7 @@
 //! some test process, is reported. With `--jobs`, several mutations are judged at once, each in
 //! its own workspace; the report keeps the order of the places.
 
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
@@ -301,7 +302,7 @@ fn function(test: &str) -> &str {
     test.split_once('[').map_or(test, |(function, _)| function)
 }
 
-fn first_five(names: &[&str]) -> String {
+fn first_five(names: &[impl Borrow<str>]) -> String {
     names[..names.len().min(5)].join(", ")
 }
 
@@ -329,7 +330,6 @@ fn name_unchecked(err: &mut impl Write, files: &[String]) {
     if files.is_empty() {
         return;
     }
-    let names: Vec<&str> = files.iter().map(String::as_str).collect();
     let more = match files.len().saturating_sub(5) {
         0 => String::new(),
         more => format!(" and {more} more"),
@@ -338,7 +338,7 @@ fn name_unchecked(err: &mut impl Write, files: &[String]) {
         err,
         "warning: nothing checked in {}{more}: no passing test executed a mutation site in the \
          pytest process",
-        first_five(&names)
+        first_five(files)
     );
 }
 
@@ -562,25 +562,27 @@ fn ask_forks(
             continue;
         }
         let mut judged = Judged::mapped(&ran, place);
-        match judged.verdict {
-            Verdict::Noticed if repeated.insert(&place.path) => {
-                let again = runner
-                    .run(
-                        &mutant(&place.path, &text, Select::Only(&ordered)),
-                        Some(shared.timeout),
-                    )
-                    .map_err(stopped)?;
-                judged.spent.confirmations = 1;
-                judged.spent.confirmation_time = again.elapsed;
-                if verdict(&again, &place.tests) != Verdict::Noticed {
-                    return Ok(Err("a new process does not confirm what a fork noticed"));
-                }
+        if !matches!(
+            judged.verdict,
+            Verdict::Noticed | Verdict::Survived | Verdict::Unknown(Reason::Timeout, _)
+        ) {
+            continue;
+        }
+        counter.name(index, place, err);
+        if judged.verdict == Verdict::Noticed && repeated.insert(&place.path) {
+            let again = runner
+                .run(
+                    &mutant(&place.path, &text, Select::Only(&ordered)),
+                    Some(shared.timeout),
+                )
+                .map_err(stopped)?;
+            judged.spent.confirmations = 1;
+            judged.spent.confirmation_time = again.elapsed;
+            if verdict(&again, &place.tests) != Verdict::Noticed {
+                return Ok(Err("a new process does not confirm what a fork noticed"));
             }
-            Verdict::Noticed | Verdict::Survived | Verdict::Unknown(Reason::Timeout, _) => {}
-            _ => continue,
         }
         judged.spent.forks = usize::from(judged.verdict != Verdict::Survived);
-        counter.name(index, place, err);
         shared.remember(place, &judged.killed_by);
         answers.insert(index, judged);
     }

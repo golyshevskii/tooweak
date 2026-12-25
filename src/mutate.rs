@@ -126,6 +126,8 @@ pub(crate) fn functions(source: &str) -> Vec<Function> {
             }
             walk_stmt(self, stmt);
         }
+
+        fn visit_expr(&mut self, _: &'a Expr) {}
     }
     fn body(stmt: &Stmt) -> &[Stmt] {
         match stmt {
@@ -477,6 +479,8 @@ mod tests {
             ]
         );
         assert!(functions("def f(:\n").is_empty());
+        let deep = format!("def f(x: {}a): pass\n", "a | ".repeat(3000));
+        assert_eq!(functions(&deep), [function((1, 1), (1, 1))]);
     }
 
     #[test]

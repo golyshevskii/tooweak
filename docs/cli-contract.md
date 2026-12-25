@@ -93,10 +93,12 @@ Findings and the last line go to stdout, everything else to stderr:
 
 - Before the first change, unless there is nothing to check: `checking 183 mutations; one run of the
   tests took 4.2s`, with `--diff` `checking 183 mutations, 9 of them on changed lines; one run …`.
-- On a terminal only, `[n/m] path:line: rule` for each change, once, when it gets its first answer.
+  An expression of several lines counts when any of them changed.
+- On a terminal only, `[n/m] path:line: rule` for each change, once, when it gets its first answer. A
+  check that starts again without fast mode counts again too.
 - `path:line: rule no reliable answer: <reason>`, and below it the line before and after the change.
 - At the end, without `--diff`: `warning: nothing checked in src/child.py: no passing test executed a
-  mutation site in the pytest process`. It names files with something to change inside a function,
+  mutation site in the pytest process`. It names files with something to change inside a `def`,
   such as a module only a child process runs: five at most, then `and <n> more`.
 
 ## Fast mode
