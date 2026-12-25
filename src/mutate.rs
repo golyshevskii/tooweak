@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use ruff_python_ast::token::{TokenKind, Tokens};
-use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
+use ruff_python_ast::visitor::{Visitor, walk_except_handler, walk_expr, walk_pattern, walk_stmt};
 use ruff_python_ast::{self as ast, BoolOp, CmpOp, Expr, Operator, Stmt, UnaryOp};
 use ruff_python_parser::parse_module;
 use ruff_source_file::LineIndex;
@@ -238,17 +238,12 @@ struct Finder<'a> {
     quantifiers: bool,
 }
 
-/// Whether anything in the file binds the name `any` or `all`.
+/// Whether anything in the file binds the name `any` or `all`, or may do so by `import *`.
 fn binds_a_quantifier(body: &[Stmt]) -> bool {
     struct Binds(bool);
     impl Binds {
         fn name(&mut self, name: &str) {
             self.0 |= matches!(name, "any" | "all");
-        }
-        fn aliases(&mut self, aliases: &[ast::Alias]) {
-            for alias in aliases {
-                self.name(alias.asname.as_ref().unwrap_or(&alias.name));
-            }
         }
     }
     impl<'a> Visitor<'a> for Binds {
@@ -256,12 +251,13 @@ fn binds_a_quantifier(body: &[Stmt]) -> bool {
             match stmt {
                 Stmt::FunctionDef(node) => self.name(&node.name),
                 Stmt::ClassDef(node) => self.name(&node.name),
-                Stmt::Import(node) => self.aliases(&node.names),
-                Stmt::ImportFrom(node) => self.aliases(&node.names),
                 _ => {}
             }
             walk_stmt(self, stmt);
         }
+
+        fn visit_annotation(&mut self, _: &'a Expr) {}
+
         fn visit_expr(&mut self, expr: &'a Expr) {
             if let Expr::Name(name) = expr
                 && !name.ctx.is_load()
@@ -270,8 +266,36 @@ fn binds_a_quantifier(body: &[Stmt]) -> bool {
             }
             walk_expr(self, expr);
         }
+
         fn visit_parameter(&mut self, parameter: &'a ast::Parameter) {
             self.name(&parameter.name);
+        }
+
+        fn visit_alias(&mut self, alias: &'a ast::Alias) {
+            let name = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
+            self.0 |= name == "*";
+            self.name(name.split('.').next().unwrap_or(name));
+        }
+
+        fn visit_except_handler(&mut self, handler: &'a ast::ExceptHandler) {
+            let ast::ExceptHandler::ExceptHandler(node) = handler;
+            self.name(node.name.as_deref().unwrap_or_default());
+            walk_except_handler(self, handler);
+        }
+
+        fn visit_type_param(&mut self, parameter: &'a ast::TypeParam) {
+            self.name(parameter.name());
+        }
+
+        fn visit_pattern(&mut self, pattern: &'a ast::Pattern) {
+            let name = match pattern {
+                ast::Pattern::MatchAs(node) => &node.name,
+                ast::Pattern::MatchStar(node) => &node.name,
+                ast::Pattern::MatchMapping(node) => &node.rest,
+                _ => &None,
+            };
+            self.name(name.as_deref().unwrap_or_default());
+            walk_pattern(self, pattern);
         }
     }
     let mut binds = Binds(false);
@@ -553,9 +577,21 @@ mod tests {
             "def all(): pass\nx = any(a)\n",
             "class any: pass\nx = any(a)\n",
             "def f(all):\n    x = any(a)\n",
+            "def f(a, any): return any(a)\n",
+            "def f(a): return any(a)\nall = bool\n",
+            "from m import *\nx = any(a)\n",
+            "import all.support\nx = any(a)\n",
+            "try: pass\nexcept E as all: x = any(a)\n",
+            "def f[all](a): return any(a)\n",
+            "match m:\n    case all: x = any(a)\n",
+            "match m:\n    case [*all]: x = any(a)\n",
+            "match m:\n    case {**all}: x = any(a)\n",
+            "match m:\n    case {'k': [all]}: x = any(a)\n",
         ] {
             assert_eq!(swapped(untouched), [""; 0], "{untouched}");
         }
+        let several = mutations("x = any(\n    a\n)\n").expect("parses");
+        assert_eq!(several[0].span, (1, 3), "any line of the call executes it");
     }
 
     #[test]
