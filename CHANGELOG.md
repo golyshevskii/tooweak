@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0](https://github.com/golyshevskii/tooweak/compare/v0.7.1...v0.8.0) - 2026-12-26
+
+### Added
+
+- *(mutate)* [**breaking**] swap any and all ([#20](https://github.com/golyshevskii/tooweak/pull/20))
+- *(diff)* answer about the changed lines first ([#19](https://github.com/golyshevskii/tooweak/pull/19))
+- *(check)* say what a check does and what it left out ([#18](https://github.com/golyshevskii/tooweak/pull/18))
+
 ## [0.7.1](https://github.com/golyshevskii/tooweak/compare/v0.7.0...v0.7.1) - 2026-12-24
 
 ### Fixed
