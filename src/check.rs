@@ -7,6 +7,7 @@
 //! its own workspace; the report keeps the order of the places.
 
 use std::borrow::Borrow;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
@@ -109,9 +110,9 @@ struct Chosen {
     /// The verdicts file's line of each chosen mutation no test executed, with its position among
     /// the chosen mutations.
     unexecuted: Vec<(usize, String)>,
-    /// The files with a mutation in a function, none of whose mutations a test executed; empty with
-    /// `--diff`.
-    unchecked: Vec<String>,
+    /// The files most of whose mutations in functions no passing test executed: the number of these and
+    /// the file with both numbers; empty with `--diff`.
+    unchecked: Vec<(usize, String)>,
 }
 
 /// The passing tests of the baseline and the lines each executed, by file.
@@ -184,7 +185,7 @@ fn run(
     let Chosen {
         places,
         unexecuted,
-        unchecked,
+        mut unchecked,
     } = choose(&dir, &files, &baseline, &passed, changes.as_ref(), err)?;
     say_size(err, &places, changes.is_some(), baseline.elapsed);
     let extra = more_workspaces(args.jobs, places.len())?;
@@ -216,7 +217,7 @@ fn run(
     }
     judge_all(&shared, rest, &runners, &mut counter, &mut tally, out, err)?;
     let control = last_control(&runner, &passed, shared.timeout, &mut tally);
-    name_unchecked(err, &unchecked);
+    name_unchecked(err, &mut unchecked);
     let summary = tally.summary(
         places.len(),
         unexecuted.len(),
@@ -297,10 +298,11 @@ fn judge_changed(
     let first = changed.count();
     if first > 0 {
         judge_all(shared, 0..first, runners, counter, tally, out, err)?;
-        let missed = tally.missed;
+        let (missed, unknown) = (tally.missed, tally.unknown);
         let _ = writeln!(
             err,
-            "changed lines done: {first} checked, {missed} not noticed"
+            "changed lines done: {first} checked, {missed} not noticed, {unknown} without a \
+             reliable answer"
         );
     }
     Ok(first)
@@ -423,8 +425,8 @@ fn say_size(err: &mut impl Write, places: &[Place], diff: bool, baseline: Durati
     );
 }
 
-/// Warns once about the files of [`Chosen::unchecked`].
-fn name_unchecked(err: &mut impl Write, files: &[String]) {
+/// Warns once about the files of [`Chosen::unchecked`], those with the most to check first.
+fn name_unchecked(err: &mut impl Write, files: &mut [(usize, String)]) {
     if files.is_empty() {
         return;
     }
@@ -432,20 +434,25 @@ fn name_unchecked(err: &mut impl Write, files: &[String]) {
         0 => String::new(),
         more => format!(" and {more} more"),
     };
+    files.sort_by_key(|(unexecuted, _)| Reverse(*unexecuted));
+    let named: Vec<&str> = files.iter().map(|(_, file)| file.as_str()).collect();
     let _ = writeln!(
         err,
-        "warning: nothing checked in {}{more}: no passing test executed a mutation site in the \
-         pytest process",
-        first_five(files)
+        "warning: most mutations in functions not checked, no passing test executed them in the \
+         pytest process: {}{more}",
+        first_five(&named)
     );
 }
 
-/// The counter on a terminal: names each place when it gets its first answer.
+/// The progress: a terminal gets the name of each place with its first answer, a file at most a line a
+/// minute. A fork's answer may not count in the end, see [`forked`].
 struct Counter<'a> {
     dir: &'a Path,
     shown: bool,
     named: BTreeSet<usize>,
     places: usize,
+    /// The start, then the time of the last line that a file got instead.
+    said: Instant,
 }
 
 impl<'a> Counter<'a> {
@@ -455,13 +462,20 @@ impl<'a> Counter<'a> {
             shown: std::io::stderr().is_terminal(),
             named: BTreeSet::new(),
             places,
+            said: Instant::now(),
         }
     }
 
-    fn name(&mut self, index: usize, place: &Place, err: &mut impl Write) {
-        if self.shown && self.named.insert(index) {
-            let (count, label) = (self.named.len(), label(self.dir, place));
-            let _ = writeln!(err, "[{count}/{}] {label}", self.places);
+    fn name(&mut self, index: usize, place: &Place, now: Instant, err: &mut impl Write) {
+        if !self.named.insert(index) {
+            return;
+        }
+        let (count, places) = (self.named.len(), self.places);
+        if self.shown {
+            let _ = writeln!(err, "[{count}/{places}] {}", label(self.dir, place));
+        } else if now.duration_since(self.said) >= Duration::from_secs(60) {
+            self.said = now;
+            let _ = writeln!(err, "answered {count} of {places} mutations");
         }
     }
 }
@@ -598,7 +612,7 @@ struct Shared<'a> {
 }
 
 /// Asks forks about the places of `part`, ends their process and says on `err` why their answers do not
-/// count. Returns whether they do; if not, none is kept.
+/// count. Returns whether they do; if not, none is kept and `counter` starts over for these places.
 ///
 /// # Errors
 ///
@@ -611,6 +625,7 @@ fn forked(
     counter: &mut Counter<'_>,
     err: &mut impl Write,
 ) -> Result<bool, String> {
+    let first = part.start;
     let asked = if part.is_empty() {
         Ok(())
     } else {
@@ -628,6 +643,7 @@ fn forked(
         answers.unwrap_or_else(PoisonError::into_inner).clear();
         let killers = shared.killers.lock();
         killers.unwrap_or_else(PoisonError::into_inner).clear();
+        counter.named.retain(|&index| index < first);
     }
     Ok(count)
 }
@@ -675,7 +691,7 @@ fn ask_forks(
         ) {
             continue;
         }
-        counter.name(index, place, err);
+        counter.name(index, place, Instant::now(), err);
         if judged.verdict == Verdict::Noticed && repeated.insert(&place.path) {
             let again = runner
                 .run(
@@ -846,7 +862,7 @@ fn judge_all(
         for (index, judged) in receiver {
             match judged {
                 Ok(judged) => {
-                    counter.name(index, &shared.places[index], err);
+                    counter.name(index, &shared.places[index], Instant::now(), err);
                     done[index] = Some(judged);
                 }
                 Err(message) => {
@@ -1160,16 +1176,12 @@ fn choose(
                 });
             }
         }
-        let here = &found[earlier..];
-        if changes.is_none() && here.iter().all(|place| place.tests.is_empty()) {
-            let functions = mutate::functions(&source);
-            let inside = |place: &Place| {
-                let mut bodies = functions.iter().map(|function| function.body);
-                bodies.any(|(first, last)| (first..=last).contains(&place.mutation.line))
-            };
-            if here.iter().any(inside) {
-                unchecked.push(shown(dir, path));
-            }
+        if changes.is_none() {
+            unchecked.extend(mostly_unexecuted(
+                &shown(dir, path),
+                &source,
+                &found[earlier..],
+            ));
         }
     }
     changed_first(&mut found);
@@ -1179,6 +1191,22 @@ fn choose(
         unexecuted,
         unchecked,
     })
+}
+
+/// The entry of [`Chosen::unchecked`] for a file with these `places`, if it is one.
+fn mostly_unexecuted(file: &str, source: &str, places: &[Place]) -> Option<(usize, String)> {
+    let functions = mutate::functions(source);
+    let inside = |place: &&Place| {
+        let mut bodies = functions.iter().map(|function| function.body);
+        bodies.any(|(first, last)| (first..=last).contains(&place.mutation.line))
+    };
+    let (executed, unexecuted): (Vec<&Place>, Vec<&Place>) = places
+        .iter()
+        .filter(inside)
+        .partition(|place| !place.tests.is_empty());
+    let (executed, unexecuted) = (executed.len(), unexecuted.len());
+    let all = executed + unexecuted;
+    (unexecuted > executed).then(|| (unexecuted, format!("{file} ({unexecuted} of {all})")))
 }
 
 /// The places a test executed, and the verdicts file's line of each other with its position in `found`.
@@ -1628,6 +1656,34 @@ mod tests {
             finding("a.py", &[&place]),
             "a.py:1: TWK004 the tests passed with this change\n  - x = a or b\n  + x = b\n  executed by: t1, t2, t3 and 2 more"
         );
+    }
+
+    #[test]
+    fn a_file_gets_a_line_with_the_first_answer_after_each_minute() {
+        let place = Place {
+            path: PathBuf::from("a.py"),
+            source: "x = a or b\n".into(),
+            mutation: mutate::mutations("x = a or b\n").expect("parses").remove(0),
+            tests: Vec::new(),
+            changed: false,
+        };
+        let said = |shown: bool, answers: &[(usize, u64)]| {
+            let mut counter = Counter::new(Path::new(""), 9);
+            counter.shown = shown;
+            let start = counter.said;
+            let mut err = Vec::new();
+            for &(index, seconds) in answers {
+                let now = start + Duration::from_secs(seconds);
+                counter.name(index, &place, now, &mut err);
+            }
+            String::from_utf8(err).expect("UTF-8")
+        };
+        assert_eq!(
+            said(false, &[(0, 1), (1, 59), (2, 60), (3, 119), (4, 121)]),
+            "answered 3 of 9 mutations\nanswered 5 of 9 mutations\n"
+        );
+        assert_eq!(said(false, &[(0, 1), (0, 70)]), "", "no new answer");
+        assert_eq!(said(true, &[(0, 70)]), "[1/9] a.py:1: TWK004\n");
     }
 
     #[test]
