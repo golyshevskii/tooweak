@@ -66,18 +66,19 @@ impl Verdict {
 }
 
 /// A mutation chosen for checking, with the tests that executed its span.
-struct Place {
+struct Place<'a> {
     path: PathBuf,
     /// The text the mutation's offsets refer to, shared by the places of one file.
     source: Arc<str>,
     mutation: Mutation,
-    tests: Vec<String>,
+    /// Borrowed: a suite of thousands of tests can execute thousands of places.
+    tests: Vec<&'a String>,
     /// Whether `--diff` found a changed line in the span of a mutation of this one's line.
     changed: bool,
 }
 
-impl Place {
-    fn shares_line(&self, other: &Place) -> bool {
+impl Place<'_> {
+    fn shares_line(&self, other: &Place<'_>) -> bool {
         self.path == other.path && self.mutation.line == other.mutation.line
     }
 }
@@ -104,9 +105,9 @@ impl Spent {
 }
 
 /// What [`choose`] found in the code files.
-struct Chosen {
+struct Chosen<'a> {
     /// In the order of the report: with `--diff`, the lines with a changed place come first.
-    places: Vec<Place>,
+    places: Vec<Place<'a>>,
     /// The verdicts file's line of each chosen mutation no test executed, with its position among
     /// the chosen mutations.
     unexecuted: Vec<(usize, String)>,
@@ -407,7 +408,7 @@ fn first_five(names: &[impl Borrow<str>]) -> String {
 }
 
 /// Says how much there is to check, if anything, and what one run of the tests takes.
-fn say_size(err: &mut impl Write, places: &[Place], diff: bool, baseline: Duration) {
+fn say_size(err: &mut impl Write, places: &[Place<'_>], diff: bool, baseline: Duration) {
     if places.is_empty() {
         return;
     }
@@ -466,7 +467,7 @@ impl<'a> Counter<'a> {
         }
     }
 
-    fn name(&mut self, index: usize, place: &Place, now: Instant, err: &mut impl Write) {
+    fn name(&mut self, index: usize, place: &Place<'_>, now: Instant, err: &mut impl Write) {
         if !self.named.insert(index) {
             return;
         }
@@ -481,7 +482,7 @@ impl<'a> Counter<'a> {
 }
 
 /// `path:line: RULE`, what the messages about one mutation start with.
-fn label(dir: &Path, place: &Place) -> String {
+fn label(dir: &Path, place: &Place<'_>) -> String {
     let path = shown(dir, &place.path);
     format!("{path}:{}: {}", place.mutation.line, place.mutation.rule)
 }
@@ -594,13 +595,13 @@ type Control = OnceLock<Result<bool, String>>;
 
 /// What the threads that judge mutations share.
 struct Shared<'a> {
-    places: &'a [Place],
+    places: &'a [Place<'a>],
     /// Whether the check is in fast mode.
     forks: bool,
     /// Set when a run failed: no thread takes another place.
     stop: AtomicBool,
     /// The tests that noticed an earlier mutation, by file, latest first.
-    killers: Mutex<BTreeMap<&'a Path, Vec<String>>>,
+    killers: Mutex<BTreeMap<&'a Path, Vec<&'a String>>>,
     /// Whether the control run of a file, without its mutation, collected and ran tests; one per
     /// file, which the other threads wait for.
     controls: Mutex<BTreeMap<&'a Path, Arc<Control>>>,
@@ -608,7 +609,7 @@ struct Shared<'a> {
     passed: &'a BTreeSet<String>,
     timeout: Duration,
     /// What forks answered, by the index of the place.
-    forked: Mutex<BTreeMap<usize, Judged>>,
+    forked: Mutex<BTreeMap<usize, Judged<'a>>>,
 }
 
 /// Asks forks about the places of `part`, ends their process and says on `err` why their answers do not
@@ -668,6 +669,7 @@ fn ask_forks(
 ) -> Result<Result<(), &'static str>, String> {
     let mut answers = BTreeMap::new();
     let mut repeated = BTreeSet::new();
+    let mut failed = BTreeSet::new();
     for index in part {
         let place = &shared.places[index];
         let ordered = shared.ordered(place);
@@ -707,10 +709,10 @@ fn ask_forks(
         }
         judged.spent.forks = usize::from(judged.verdict != Verdict::Survived);
         shared.remember(place, &judged.killed_by);
+        failed.extend(failures(&ran).cloned());
         answers.insert(index, judged);
     }
-    let failed: BTreeSet<&String> = answers.values().flat_map(|one| &one.killed_by).collect();
-    let failed: Vec<String> = failed.into_iter().cloned().collect();
+    let failed: Vec<String> = failed.into_iter().collect();
     let Some(control) = server.control(&failed, shared.timeout).map_err(stopped)? else {
         return Ok(Err(fork::BROKEN));
     };
@@ -727,7 +729,7 @@ fn ask_forks(
 
 impl<'a> Shared<'a> {
     /// The tests of `place` in the order to run them.
-    fn ordered(&self, place: &Place) -> Vec<String> {
+    fn ordered(&self, place: &Place<'_>) -> Vec<String> {
         let killers = self.killers.lock().unwrap_or_else(PoisonError::into_inner);
         let file = killers
             .get(place.path.as_path())
@@ -736,24 +738,24 @@ impl<'a> Shared<'a> {
     }
 
     /// Puts the tests that noticed a mutation of the file first for its next one.
-    fn remember(&self, place: &'a Place, killed_by: &[String]) {
+    fn remember(&self, place: &'a Place<'a>, killed_by: &[&'a String]) {
         let mut killers = self.killers.lock().unwrap_or_else(PoisonError::into_inner);
         let file = killers.entry(&place.path).or_default();
         for test in killed_by {
             file.retain(|killer| killer != test);
-            file.insert(0, test.clone());
+            file.insert(0, test);
         }
     }
 }
 
 /// Judges the places from `next` to `end` one at a time until none is left or another thread failed,
 /// sending each result with its place's index.
-fn work(
-    shared: &Shared<'_>,
+fn work<'a>(
+    shared: &Shared<'a>,
     next: &AtomicUsize,
     end: usize,
     runner: &Runner<'_>,
-    sender: &mpsc::Sender<(usize, Result<Judged, String>)>,
+    sender: &mpsc::Sender<(usize, Result<Judged<'a>, String>)>,
 ) {
     while !shared.stop.load(Ordering::Relaxed) {
         let index = next.fetch_add(1, Ordering::Relaxed);
@@ -849,7 +851,7 @@ fn judge_all(
     let dir = counter.dir;
     let next = AtomicUsize::new(part.start);
     let mut failure = None;
-    let mut line: Vec<&Place> = Vec::new();
+    let mut line: Vec<&Place<'_>> = Vec::new();
     let (sender, receiver) = mpsc::channel();
     thread::scope(|scope| -> Result<(), String> {
         for runner in runners {
@@ -857,7 +859,7 @@ fn judge_all(
             scope.spawn(move || work(shared, next, part.end, runner, &sender));
         }
         drop(sender);
-        let mut done: Vec<Option<Judged>> = shared.places.iter().map(|_| None).collect();
+        let mut done: Vec<Option<Judged<'_>>> = shared.places.iter().map(|_| None).collect();
         let mut reported = part.start;
         for (index, judged) in receiver {
             match judged {
@@ -911,7 +913,11 @@ fn judge_all(
 }
 
 /// Prints the unnoticed mutations of one line as one finding and forgets them.
-fn print_finding(out: &mut impl Write, dir: &Path, line: &mut Vec<&Place>) -> Result<(), String> {
+fn print_finding(
+    out: &mut impl Write,
+    dir: &Path,
+    line: &mut Vec<&Place<'_>>,
+) -> Result<(), String> {
     let Some(first) = line.first() else {
         return Ok(());
     };
@@ -920,24 +926,31 @@ fn print_finding(out: &mut impl Write, dir: &Path, line: &mut Vec<&Place>) -> Re
     writeln!(out, "{text}").map_err(|error| error.to_string())
 }
 
+/// The names under which `ran` reported a failure: a hook of the project can make one differ from the
+/// test's node id.
+fn failures(ran: &Ran) -> impl Iterator<Item = &String> {
+    ran.outcomes
+        .iter()
+        .filter(|(_, outcome)| **outcome == Outcome::Failed)
+        .map(|(name, _)| name)
+}
+
 /// What judging one mutation found, and the runs it took.
-struct Judged {
+struct Judged<'a> {
     verdict: Verdict,
     /// The mapped tests that failed.
-    killed_by: Vec<String>,
+    killed_by: Vec<&'a String>,
     spent: Spent,
 }
 
-impl Judged {
+impl<'a> Judged<'a> {
     /// What a run of the mapped tests of `place` says.
-    fn mapped(ran: &Ran, place: &Place) -> Judged {
+    fn mapped(ran: &Ran, place: &Place<'a>) -> Judged<'a> {
         Judged {
             verdict: verdict(ran, &place.tests),
-            killed_by: ran
-                .outcomes
-                .iter()
-                .filter(|(_, outcome)| **outcome == Outcome::Failed)
-                .map(|(test, _)| test.clone())
+            killed_by: failures(ran)
+                .filter_map(|test| place.tests.binary_search(&test).ok())
+                .map(|at| place.tests[at])
                 .collect(),
             spent: Spent {
                 mapped: 1,
@@ -953,11 +966,11 @@ impl Judged {
 fn judge_survivor<'a>(
     runner: &Runner<'_>,
     shared: &Shared<'a>,
-    place: &'a Place,
+    place: &'a Place<'a>,
     text: &str,
     ordered: &[String],
-    mut judged: Judged,
-) -> Result<Judged, String> {
+    mut judged: Judged<'a>,
+) -> Result<Judged<'a>, String> {
     if !ask_every_test(runner, shared, place, text, &mut judged)? {
         let spent = judged.spent;
         judged = judge(runner, shared, place, text, ordered)?;
@@ -971,9 +984,9 @@ fn judge_survivor<'a>(
 fn ask_every_test(
     runner: &Runner<'_>,
     shared: &Shared<'_>,
-    place: &Place,
+    place: &Place<'_>,
     text: &str,
-    judged: &mut Judged,
+    judged: &mut Judged<'_>,
 ) -> Result<bool, String> {
     let ran = runner
         .run(
@@ -983,7 +996,7 @@ fn ask_every_test(
         .map_err(stopped)?;
     judged.spent.confirmations += 1;
     judged.spent.confirmation_time += ran.elapsed;
-    let expected: Vec<String> = shared.passed.iter().cloned().collect();
+    let expected: Vec<&String> = shared.passed.iter().collect();
     let found = verdict(&ran, &expected);
     let clear = !matches!(found, Verdict::Unknown(..));
     if clear {
@@ -1006,10 +1019,10 @@ fn ask_every_test(
 fn judge<'a>(
     runner: &Runner<'_>,
     shared: &Shared<'a>,
-    place: &'a Place,
+    place: &'a Place<'a>,
     text: &str,
     ordered: &[String],
-) -> Result<Judged, String> {
+) -> Result<Judged<'a>, String> {
     let mapped = runner
         .run(
             &mutant(&place.path, text, Select::Only(ordered)),
@@ -1053,12 +1066,11 @@ fn judge<'a>(
     if shared.forks && place.changed && ask_every_test(runner, shared, place, text, &mut judged)? {
         return Ok(judged);
     }
-    let mapped_tests: BTreeSet<&String> = place.tests.iter().collect();
-    let expected: Vec<String> = shared
+    let mapped_tests: BTreeSet<&String> = place.tests.iter().copied().collect();
+    let expected: Vec<&String> = shared
         .passed
         .iter()
         .filter(|test| !mapped_tests.contains(test))
-        .cloned()
         .collect();
     if expected.is_empty() && mapped.left_out == 0 {
         return Ok(judged);
@@ -1092,14 +1104,14 @@ fn watched(files: &[PathBuf], changes: Option<&BTreeMap<PathBuf, FileChanges>>) 
 /// with few to check.
 ///
 /// With `changes`, only a mutation on a changed line or executed by a changed test is chosen.
-fn choose(
+fn choose<'a>(
     dir: &Path,
     files: &[PathBuf],
-    baseline: &Ran,
+    baseline: &'a Ran,
     passed: &BTreeSet<String>,
     changes: Option<&BTreeMap<PathBuf, FileChanges>>,
     err: &mut impl Write,
-) -> Result<Chosen, String> {
+) -> Result<Chosen<'a>, String> {
     let tests_changed = changes.map(|changes| changed_tests(dir, baseline, changes));
     let mut coverage: Coverage<'_> = BTreeMap::new();
     for (test, files) in baseline
@@ -1111,7 +1123,7 @@ fn choose(
             coverage.entry(path).or_default().push((test, lines));
         }
     }
-    let mut found: Vec<Place> = Vec::new();
+    let mut found: Vec<Place<'_>> = Vec::new();
     let mut unchecked = Vec::new();
     let code_files: Vec<&PathBuf> = files
         .iter()
@@ -1165,7 +1177,7 @@ fn choose(
             let chosen = edited
                 || tests_changed
                     .as_ref()
-                    .is_none_or(|changed| tests.iter().any(|test| changed.contains(test)));
+                    .is_none_or(|changed| tests.iter().any(|test| changed.contains(*test)));
             if chosen {
                 found.push(Place {
                     path: path.clone(),
@@ -1190,7 +1202,7 @@ fn choose(
 }
 
 /// The entry of [`Chosen::unchecked`] for a file with these `places`, if it is one.
-fn mostly_unexecuted(file: &str, places: &[Place]) -> Option<(usize, String)> {
+fn mostly_unexecuted(file: &str, places: &[Place<'_>]) -> Option<(usize, String)> {
     let (mut all, mut unexecuted) = (0, 0);
     for place in places.iter().filter(|place| place.mutation.in_function) {
         all += 1;
@@ -1200,7 +1212,7 @@ fn mostly_unexecuted(file: &str, places: &[Place]) -> Option<(usize, String)> {
 }
 
 /// The places a test executed, and the verdicts file's line of each other with its position in `found`.
-fn executed_apart(dir: &Path, found: Vec<Place>) -> (Vec<Place>, Vec<(usize, String)>) {
+fn executed_apart<'a>(dir: &Path, found: Vec<Place<'a>>) -> (Vec<Place<'a>>, Vec<(usize, String)>) {
     let mut places = Vec::new();
     let mut unexecuted = Vec::new();
     for (position, place) in found.into_iter().enumerate() {
@@ -1215,7 +1227,7 @@ fn executed_apart(dir: &Path, found: Vec<Place>) -> (Vec<Place>, Vec<(usize, Str
 }
 
 /// Moves each line with a changed place, all its places together, before the others.
-fn changed_first(places: &mut [Place]) {
+fn changed_first(places: &mut [Place<'_>]) {
     for line in places.chunk_by_mut(Place::shares_line) {
         let changed = line.iter().any(|place| place.changed);
         for place in line {
@@ -1227,8 +1239,8 @@ fn changed_first(places: &mut [Place]) {
 
 /// The order to run `tests` in: those that noticed an earlier mutation of the file, latest first,
 /// then the rest by their baseline time, fastest first.
-fn order(tests: &[String], killers: &[String], durations: &BTreeMap<String, f64>) -> Vec<String> {
-    let rank = |test: &String| killers.iter().position(|killer| killer == test);
+fn order(tests: &[&String], killers: &[&String], durations: &BTreeMap<String, f64>) -> Vec<String> {
+    let rank = |test: &String| killers.iter().position(|killer| *killer == test);
     let mut ordered = tests.to_vec();
     ordered.sort_by(|a, b| match (rank(a), rank(b)) {
         (Some(a), Some(b)) => a.cmp(&b),
@@ -1239,7 +1251,7 @@ fn order(tests: &[String], killers: &[String], durations: &BTreeMap<String, f64>
             time(a).total_cmp(&time(b))
         }
     });
-    ordered
+    ordered.into_iter().cloned().collect()
 }
 
 /// The limit on one mutant run: ten seconds plus twice the baseline.
@@ -1329,11 +1341,11 @@ fn baseline_tests(baseline: &Ran) -> Result<BTreeSet<String>, String> {
 }
 
 /// The tests in `executed` that ran a line of `span`, in node id order.
-fn covering(executed: &[(&String, &BTreeSet<u32>)], span: (u32, u32)) -> Vec<String> {
+fn covering<'a>(executed: &[(&'a String, &BTreeSet<u32>)], span: (u32, u32)) -> Vec<&'a String> {
     executed
         .iter()
         .filter(|(_, lines)| lines.range(span.0..=span.1).next().is_some())
-        .map(|(test, _)| (*test).clone())
+        .map(|(test, _)| *test)
         .collect()
 }
 
@@ -1428,7 +1440,7 @@ fn changed_calls(
 }
 
 /// The verdict of one run that expected every test in `expected` to run.
-fn verdict(ran: &Ran, expected: &[String]) -> Verdict {
+fn verdict(ran: &Ran, expected: &[&String]) -> Verdict {
     if ran.ended == Some(Ended::TimedOut) {
         return Verdict::Unknown(
             Reason::Timeout,
@@ -1464,7 +1476,7 @@ fn verdict(ran: &Ran, expected: &[String]) -> Verdict {
     }
     let missing = expected
         .iter()
-        .filter(|test| ran.outcomes.get(*test) != Some(&Outcome::Passed))
+        .filter(|test| ran.outcomes.get(**test) != Some(&Outcome::Passed))
         .count();
     if missing > 0 {
         let last = ran.output.lines().last().unwrap_or_default();
@@ -1483,7 +1495,7 @@ fn verdict(ran: &Ran, expected: &[String]) -> Verdict {
 }
 
 /// One finding: the unnoticed mutations of one line of `path`, each with its own changed line.
-fn finding(path: &str, line: &[&Place]) -> String {
+fn finding(path: &str, line: &[&Place<'_>]) -> String {
     let number = line[0].mutation.line;
     let (mut rules, mut tests) = (Vec::new(), Vec::new());
     let mut seen = BTreeSet::new();
@@ -1633,15 +1645,20 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_finding_names_three_tests_and_counts_the_rest() {
-        let place = Place {
+    fn place(names: &[String]) -> Place<'_> {
+        Place {
             path: PathBuf::from("a.py"),
             source: "x = a or b\n".into(),
             mutation: mutate::mutations("x = a or b\n").expect("parses").remove(0),
-            tests: ["t1", "t2", "t3", "t4", "t5"].map(String::from).to_vec(),
+            tests: names.iter().collect(),
             changed: false,
-        };
+        }
+    }
+
+    #[test]
+    fn a_finding_names_three_tests_and_counts_the_rest() {
+        let names = ["t1", "t2", "t3", "t4", "t5"].map(String::from);
+        let place = place(&names);
         assert_eq!(
             finding("a.py", &[&place]),
             "a.py:1: TWK004 the tests passed with this change\n  - x = a or b\n  + x = b\n  executed by: t1, t2, t3 and 2 more"
@@ -1703,16 +1720,35 @@ mod tests {
     }
 
     #[test]
+    fn the_places_share_the_names_of_their_tests() {
+        let (name, lines) = ("t".to_owned(), BTreeSet::from([1]));
+        let tests = covering(&[(&name, &lines)], (1, 1));
+        assert_eq!(tests[0].as_ptr(), name.as_ptr(), "a copy for every place");
+
+        let names = ["a", "b"].map(String::from);
+        let outcomes = [("a", Outcome::Passed), ("b", Outcome::Failed)];
+        let ran = ran(&outcomes, true, Ended::Exited(Some(1)));
+        let killers = Judged::mapped(&ran, &place(&names)).killed_by;
+        assert_eq!(killers.len(), 1);
+        assert_eq!(
+            killers[0].as_ptr(),
+            names[1].as_ptr(),
+            "a copy for every answer"
+        );
+    }
+
+    #[test]
     fn mapped_tests_run_earlier_killers_first_then_the_fastest_first() {
-        let tests = ["a", "b", "c", "d"].map(String::from);
+        let names = ["a", "b", "c", "d"].map(String::from);
+        let tests: Vec<&String> = names.iter().collect();
         let durations = BTreeMap::from([
             ("a".to_owned(), 3.0),
             ("b".to_owned(), 1.0),
             ("c".to_owned(), 2.0),
         ]);
-        let killers = ["x", "c"].map(String::from);
+        let killers = [&"x".to_owned(), &names[2]];
         assert_eq!(order(&tests, &killers, &durations), ["c", "d", "b", "a"]);
-        assert_eq!(order(&tests, &[], &BTreeMap::new()), tests);
+        assert_eq!(order(&tests, &[], &BTreeMap::new()), names);
     }
 
     #[test]
@@ -1722,7 +1758,7 @@ mod tests {
 
     #[test]
     fn verdicts_follow_the_outcomes() {
-        let expected = ["a".to_owned(), "b".to_owned()];
+        let expected = [&"a".to_owned(), &"b".to_owned()];
         let exited = Ended::Exited(Some(1));
         let pass = Outcome::Passed;
         assert_eq!(
