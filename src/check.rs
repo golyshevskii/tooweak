@@ -475,7 +475,7 @@ impl<'a> Counter<'a> {
             let _ = writeln!(err, "[{count}/{places}] {}", label(self.dir, place));
         } else if now.duration_since(self.said) >= Duration::from_secs(60) {
             self.said = now;
-            let _ = writeln!(err, "answered {count} of {places} mutations");
+            let _ = writeln!(err, "tried {count} of {places} mutations");
         }
     }
 }
@@ -1680,7 +1680,7 @@ mod tests {
         };
         assert_eq!(
             said(false, &[(0, 1), (1, 59), (2, 60), (3, 119), (4, 121)]),
-            "answered 3 of 9 mutations\nanswered 5 of 9 mutations\n"
+            "tried 3 of 9 mutations\ntried 5 of 9 mutations\n"
         );
         assert_eq!(said(false, &[(0, 1), (0, 70)]), "", "no new answer");
         assert_eq!(said(true, &[(0, 70)]), "[1/9] a.py:1: TWK004\n");
