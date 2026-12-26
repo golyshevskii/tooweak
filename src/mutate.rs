@@ -48,6 +48,8 @@ pub(crate) struct Mutation {
     pub(crate) column: u32,
     /// The 1-based first and last lines of the node a test must execute.
     pub(crate) span: (u32, u32),
+    /// Whether it is in the body of a function or a lambda, which runs only when called.
+    pub(crate) in_function: bool,
 }
 
 impl Mutation {
@@ -324,7 +326,15 @@ impl Finder<'_> {
                 line_of(&self.index, node.start()),
                 line_of(&self.index, node.end()),
             ),
+            in_function: false,
         });
+    }
+
+    /// Marks the mutations found from `first` on that lie in the body that starts at `body`.
+    fn mark_body(&mut self, first: usize, body: TextSize) {
+        for mutation in &mut self.found[first..] {
+            mutation.in_function |= mutation.start >= body.to_usize();
+        }
     }
 
     /// The operator tokens between two operands, without parentheses and comments.
@@ -487,6 +497,7 @@ fn is_false_zero_or_empty_dict(value: &Expr) -> bool {
 
 impl<'a> Visitor<'a> for Finder<'_> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        let first = self.found.len();
         match stmt {
             Stmt::Return(ast::StmtReturn {
                 value: Some(value),
@@ -515,11 +526,17 @@ impl<'a> Visitor<'a> for Finder<'_> {
             _ => {}
         }
         walk_stmt(self, stmt);
+        if let Stmt::FunctionDef(function) = stmt
+            && let Some(body) = function.body.first()
+        {
+            self.mark_body(first, body.start());
+        }
     }
 
     fn visit_annotation(&mut self, _: &'a Expr) {}
 
     fn visit_expr(&mut self, expr: &'a Expr) {
+        let first = self.found.len();
         match expr {
             Expr::BoolOp(node) => self.bool_op(node),
             Expr::Compare(node) => self.compare(node),
@@ -540,6 +557,9 @@ impl<'a> Visitor<'a> for Finder<'_> {
             _ => {}
         }
         walk_expr(self, expr);
+        if let Expr::Lambda(lambda) = expr {
+            self.mark_body(first, lambda.body.start());
+        }
     }
 }
 

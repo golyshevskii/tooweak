@@ -1941,11 +1941,11 @@ fn files_most_of_whose_mutations_no_passing_test_executed_are_named_the_most_fir
         ("empty.py", "def nothing():\n    pass\n"),
         (
             "half.py",
-            "def used(n):\n    return n\n\n\ndef unused(n):\n    return n\n",
+            "def used(n):\n    return n + n\n\n\ndef unused(n):\n    return n + n\n",
         ),
         (
             "tests/test_half.py",
-            "from half import used\nfrom limits import DAY\n\n\ndef test_used():\n    assert used(DAY)\n",
+            "from half import used\nfrom limits import DAY\n\n\ndef test_used():\n    assert used(DAY) == DAY * 2\n",
         ),
     ]);
     let named = |out: &Output| {
@@ -1962,7 +1962,7 @@ fn files_most_of_whose_mutations_no_passing_test_executed_are_named_the_most_fir
         "half of the mutations of half.py were executed"
     );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(checked(&out), "checked 1 mutations", "{}", summary(&out));
+    assert_eq!(checked(&out), "checked 2 mutations", "{}", summary(&out));
 
     for number in 1..=6 {
         write(dir.path(), &format!("child{number}.py"), CHILD);
@@ -1970,13 +1970,13 @@ fn files_most_of_whose_mutations_no_passing_test_executed_are_named_the_most_fir
     write(
         dir.path(),
         "half.py",
-        "def used(n):\n    return n\n\n\ndef unused(n):\n    return n + n + n\n",
+        "def used(n):\n    return n * 2\n\n\ndef unused(n):\n    return n + n + n\n",
     );
     let out = tooweak(dir.path(), &["check"]);
     assert_eq!(
         named(&out),
         [format!(
-            "{UNCHECKED}half.py (3 of 4), child.py (2 of 2), child1.py (2 of 2), child2.py (2 of 2), \
+            "{UNCHECKED}half.py (3 of 5), child.py (2 of 2), child1.py (2 of 2), child2.py (2 of 2), \
              child3.py (2 of 2) and 3 more"
         )]
     );
@@ -1987,6 +1987,23 @@ fn files_most_of_whose_mutations_no_passing_test_executed_are_named_the_most_fir
         !stderr.contains("checking") && !stderr.contains(UNCHECKED),
         "no size without mutations, no warning about a constant: {stderr}"
     );
+}
+
+#[test]
+fn a_lambda_counts_as_a_function_and_a_default_value_does_not() {
+    let ops = "plus = lambda x: x + 1\nminus = lambda x: x - 1\n\n\ndef same(x):\n    return x\n";
+    let one_line = "def used(x):\n    return x\n\n\ndef spare(t=60 * 60): return t\n";
+    for (code, test, warning) in [
+        (ops, "assert (ops.plus(1), ops.minus(1)) == (2, 0)", None),
+        (ops, "assert ops.same(1) == 1", Some("ops.py (2 of 3)")),
+        (one_line, "assert ops.used(1) == 1", None),
+    ] {
+        let test = format!("import ops\n\n\ndef test_ops():\n    {test}\n");
+        let dir = modules(&[("ops.py", code), ("tests/test_ops.py", &test)]);
+        let stderr = text(&tooweak(dir.path(), &["check"]).stderr);
+        let named = stderr.lines().find_map(|line| line.strip_prefix(UNCHECKED));
+        assert_eq!(named, warning, "{code}{stderr}");
+    }
 }
 
 #[test]
@@ -2025,7 +2042,10 @@ fn diff_says_how_many_mutations_the_changed_lines_hold_and_names_no_unchecked_fi
     assert!(
         stderr.starts_with(
             "checking 4 mutations, 2 of them on changed lines; one run of the tests took "
-        ) && !stderr.contains(UNCHECKED),
+        ) && !stderr.contains(UNCHECKED)
+            && stderr.ends_with(
+                "changed lines done: 2 checked, 0 not noticed, 0 without a reliable answer\n"
+            ),
         "{stderr}"
     );
 }

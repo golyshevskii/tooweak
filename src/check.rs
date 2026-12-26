@@ -1089,7 +1089,7 @@ fn watched(files: &[PathBuf], changes: Option<&BTreeMap<PathBuf, FileChanges>>) 
 }
 
 /// The mutations to check, with the tests that executed each, those no test executed, and the files
-/// without any to check.
+/// with few to check.
 ///
 /// With `changes`, only a mutation on a changed line or executed by a changed test is chosen.
 fn choose(
@@ -1177,11 +1177,7 @@ fn choose(
             }
         }
         if changes.is_none() {
-            unchecked.extend(mostly_unexecuted(
-                &shown(dir, path),
-                &source,
-                &found[earlier..],
-            ));
+            unchecked.extend(mostly_unexecuted(&shown(dir, path), &found[earlier..]));
         }
     }
     changed_first(&mut found);
@@ -1194,19 +1190,13 @@ fn choose(
 }
 
 /// The entry of [`Chosen::unchecked`] for a file with these `places`, if it is one.
-fn mostly_unexecuted(file: &str, source: &str, places: &[Place]) -> Option<(usize, String)> {
-    let functions = mutate::functions(source);
-    let inside = |place: &&Place| {
-        let mut bodies = functions.iter().map(|function| function.body);
-        bodies.any(|(first, last)| (first..=last).contains(&place.mutation.line))
-    };
-    let (executed, unexecuted): (Vec<&Place>, Vec<&Place>) = places
-        .iter()
-        .filter(inside)
-        .partition(|place| !place.tests.is_empty());
-    let (executed, unexecuted) = (executed.len(), unexecuted.len());
-    let all = executed + unexecuted;
-    (unexecuted > executed).then(|| (unexecuted, format!("{file} ({unexecuted} of {all})")))
+fn mostly_unexecuted(file: &str, places: &[Place]) -> Option<(usize, String)> {
+    let (mut all, mut unexecuted) = (0, 0);
+    for place in places.iter().filter(|place| place.mutation.in_function) {
+        all += 1;
+        unexecuted += usize::from(place.tests.is_empty());
+    }
+    (unexecuted > all / 2).then(|| (unexecuted, format!("{file} ({unexecuted} of {all})")))
 }
 
 /// The places a test executed, and the verdicts file's line of each other with its position in `found`.
