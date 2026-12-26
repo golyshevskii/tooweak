@@ -27,7 +27,6 @@ use crate::fork::{self, Mutant, Server};
 use crate::mutate::{self, Function, Mutation};
 use crate::run::{Ended, Mode, Outcome, Ran, Runner, Select, Stop, TestInfo, Workspace};
 
-/// The verdict on one mutation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Verdict {
     Noticed,
@@ -39,7 +38,6 @@ enum Verdict {
     Unknown(Reason, String),
 }
 
-/// Why a mutation got no reliable answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reason {
     Timeout,
@@ -83,7 +81,6 @@ impl Place<'_> {
     }
 }
 
-/// The runs made for the verdicts and the time they took, summed.
 #[derive(Debug, Default, Clone, Copy)]
 struct Spent {
     mapped: usize,
@@ -104,7 +101,6 @@ impl Spent {
     }
 }
 
-/// What [`choose`] found in the code files.
 struct Chosen<'a> {
     /// In the order of the report: with `--diff`, the lines with a changed place come first.
     places: Vec<Place<'a>>,
@@ -119,7 +115,6 @@ struct Chosen<'a> {
 /// The passing tests of the baseline and the lines each executed, by file.
 type Coverage<'a> = BTreeMap<&'a Path, Vec<(&'a String, &'a BTreeSet<u32>)>>;
 
-/// Runs the command and returns the exit code: `0`, `1` or `2`.
 pub(crate) fn check(
     args: &cli::Check,
     interrupted: &Arc<AtomicBool>,
@@ -257,7 +252,6 @@ fn more_workspaces(jobs: Option<NonZeroUsize>, places: usize) -> Result<Vec<Work
         .map_err(|error| no_workspace(&error))
 }
 
-/// A runner for `first`'s workspace and each of `extra`.
 fn runners<'a>(first: &Runner<'a>, extra: &'a [Workspace]) -> Vec<Runner<'a>> {
     std::iter::once(first.workspace)
         .chain(extra)
@@ -284,10 +278,6 @@ fn touched(files: &[PathBuf], changes: Option<&BTreeMap<PathBuf, FileChanges>>) 
 }
 
 /// Judges the places on changed lines, says so on `err` and returns their number.
-///
-/// # Errors
-///
-/// Those of [`judge_all`].
 fn judge_changed(
     shared: &Shared<'_>,
     runners: &[Runner<'_>],
@@ -311,10 +301,6 @@ fn judge_changed(
 }
 
 /// The process to fork from after the changed lines, if every test of the baseline passes in its fork.
-///
-/// # Errors
-///
-/// The run that failed or was interrupted.
 fn later_server<'a>(
     runner: &'a Runner<'a>,
     files: &[PathBuf],
@@ -342,11 +328,6 @@ fn later_server<'a>(
     Ok(None)
 }
 
-/// Runs every test once more without a mutation when one was noticed.
-///
-/// # Errors
-///
-/// A message when the tests no longer pass, or the run that failed or was interrupted.
 fn last_control(
     runner: &Runner<'_>,
     passed: &BTreeSet<String>,
@@ -371,10 +352,6 @@ fn last_control(
 
 /// Whether as many tests of each function pass `after` mutations ran as `before`: one that is
 /// skipped or no longer collected fails nothing.
-///
-/// # Errors
-///
-/// A message that names the lost tests.
 fn none_lost(before: &BTreeSet<String>, after: &BTreeSet<String>) -> Result<(), String> {
     // Parameters are only counted, as an id may hold a value that is new in every run.
     let mut left: BTreeMap<&str, usize> = BTreeMap::new();
@@ -408,7 +385,6 @@ fn first_five(names: &[impl Borrow<str>]) -> String {
     names[..names.len().min(5)].join(", ")
 }
 
-/// Says how much there is to check, if anything, and what one run of the tests takes.
 fn say_size(err: &mut impl Write, places: &[Place<'_>], diff: bool, baseline: Duration) {
     if places.is_empty() {
         return;
@@ -427,7 +403,6 @@ fn say_size(err: &mut impl Write, places: &[Place<'_>], diff: bool, baseline: Du
     );
 }
 
-/// Warns once about the files of [`Chosen::unchecked`], those with the most to check first.
 fn name_unchecked(err: &mut impl Write, files: &mut [(usize, String)]) {
     if files.is_empty() {
         return;
@@ -533,7 +508,6 @@ struct Verdicts {
 }
 
 impl Verdicts {
-    /// Writes the whole file and puts it at its path.
     fn write(mut self, text: &str) -> Result<(), String> {
         if let Some(file) = &mut self.file {
             file.write_all(text.as_bytes())
@@ -554,11 +528,6 @@ impl Drop for Verdicts {
 }
 
 /// The file `TOOWEAK_VERDICTS` names, with the verdicts of an earlier run removed.
-///
-/// # Errors
-///
-/// A message naming the path when the earlier file cannot be removed or the partial file cannot
-/// be created.
 fn verdicts_file() -> Result<Option<Verdicts>, String> {
     let Some(path) = std::env::var_os("TOOWEAK_VERDICTS").map(PathBuf::from) else {
         return Ok(None);
@@ -584,7 +553,6 @@ fn cannot_write(path: &Path, error: &std::io::Error) -> String {
     format!("cannot write the verdicts file {}: {error}", path.display())
 }
 
-/// `1` with a finding, `0` without; an error when every checked mutation went without an answer.
 fn exit_code(noticed: usize, missed: usize, unknown: usize) -> Result<u8, String> {
     if unknown > 0 && noticed + missed == 0 {
         return Err("no checked mutation got a reliable answer".into());
@@ -595,7 +563,6 @@ fn exit_code(noticed: usize, missed: usize, unknown: usize) -> Result<u8, String
 /// Whether a file's control run collected and ran tests, set once by the first thread to need it.
 type Control = OnceLock<Result<bool, String>>;
 
-/// What the threads that judge mutations share.
 struct Shared<'a> {
     places: &'a [Place<'a>],
     /// Whether the check is in fast mode.
@@ -604,8 +571,6 @@ struct Shared<'a> {
     stop: AtomicBool,
     /// The tests that noticed an earlier mutation, by file, latest first.
     killers: Mutex<BTreeMap<&'a Path, Vec<&'a String>>>,
-    /// Whether the control run of a file, without its mutation, collected and ran tests; one per
-    /// file, which the other threads wait for.
     controls: Mutex<BTreeMap<&'a Path, Arc<Control>>>,
     durations: &'a BTreeMap<String, f64>,
     passed: &'a BTreeSet<String>,
@@ -616,10 +581,6 @@ struct Shared<'a> {
 
 /// Asks forks about the places of `part`, ends their process and says on `err` why their answers do not
 /// count. Returns whether they do; if not, none is kept and `counter` starts over for these places.
-///
-/// # Errors
-///
-/// The run that failed or was interrupted.
 fn forked(
     shared: &Shared<'_>,
     part: Range<usize>,
@@ -657,10 +618,6 @@ fn forked(
 /// A new process repeats the first noticed mutation of each file, and a last fork runs the tests
 /// that noticed anything without a mutation. Only then do the answers reach [`Shared::forked`]; the
 /// inner error says why they do not.
-///
-/// # Errors
-///
-/// The run that failed or was interrupted.
 fn ask_forks(
     shared: &Shared<'_>,
     part: Range<usize>,
@@ -730,7 +687,6 @@ fn ask_forks(
 }
 
 impl<'a> Shared<'a> {
-    /// The tests of `place` in the order to run them.
     fn ordered(&self, place: &Place<'_>) -> Vec<String> {
         let killers = self.killers.lock().unwrap_or_else(PoisonError::into_inner);
         let file = killers
@@ -739,7 +695,6 @@ impl<'a> Shared<'a> {
         order(&place.tests, file, self.durations)
     }
 
-    /// Puts the tests that noticed a mutation of the file first for its next one.
     fn remember(&self, place: &'a Place<'a>, killed_by: &[&'a String]) {
         let mut killers = self.killers.lock().unwrap_or_else(PoisonError::into_inner);
         let file = killers.entry(&place.path).or_default();
@@ -790,7 +745,6 @@ fn work<'a>(
     }
 }
 
-/// The verdicts reported so far and the runs they took.
 #[derive(Default)]
 struct Tally {
     noticed: usize,
@@ -929,7 +883,6 @@ fn print_finding(
     writeln!(out, "{text}").map_err(|error| error.to_string())
 }
 
-/// The names under which `ran` reported a failure.
 fn failures(ran: &Ran) -> impl Iterator<Item = &String> {
     // A hook of the project can make a name differ from the test's node id.
     ran.outcomes
@@ -938,7 +891,6 @@ fn failures(ran: &Ran) -> impl Iterator<Item = &String> {
         .map(|(name, _)| name)
 }
 
-/// What judging one mutation found, and the runs it took.
 struct Judged<'a> {
     verdict: Verdict,
     /// The mapped tests that failed.
@@ -947,7 +899,6 @@ struct Judged<'a> {
 }
 
 impl<'a> Judged<'a> {
-    /// What a run of the mapped tests of `place` says.
     fn mapped(ran: &Ran, place: &Place<'a>) -> Judged<'a> {
         Judged {
             verdict: verdict(ran, &place.tests),
@@ -1258,7 +1209,6 @@ fn order(tests: &[&String], killers: &[&String], durations: &BTreeMap<String, f6
     ordered.into_iter().cloned().collect()
 }
 
-/// The limit on one mutant run: ten seconds plus twice the baseline.
 fn timeout(baseline: Duration) -> Duration {
     Duration::from_secs(10) + baseline * 2
 }
@@ -1283,10 +1233,6 @@ fn stopped(stop: Stop) -> String {
 }
 
 /// The tests that passed without any mutation.
-///
-/// # Errors
-///
-/// A message with the reason and the command's last output lines when the baseline is not green.
 fn baseline_tests(baseline: &Ran) -> Result<BTreeSet<String>, String> {
     let ended = match baseline.ended {
         Some(Ended::Exited(Some(code))) => format!("exit code {code}"),
@@ -1443,7 +1389,6 @@ fn changed_calls(
     found
 }
 
-/// The verdict of one run that expected every test in `expected` to run.
 fn verdict(ran: &Ran, expected: &[&String]) -> Verdict {
     if ran.ended == Some(Ended::TimedOut) {
         return Verdict::Unknown(
@@ -1534,7 +1479,6 @@ fn finding(path: &str, line: &[&Place<'_>]) -> String {
     text
 }
 
-/// Line `number` of `text`, as findings show it.
 fn nth(text: &str, number: u32) -> String {
     let found = text.lines().nth(number as usize - 1);
     found.unwrap_or_default().trim().to_owned()
@@ -1556,10 +1500,6 @@ fn shown(dir: &Path, path: &Path) -> String {
 }
 
 /// The Python files under `paths` that may be mutated, canonical and sorted.
-///
-/// # Errors
-///
-/// A message naming a path that does not exist.
 fn candidates(dir: &Path, paths: &[PathBuf], config: &Config) -> Result<Vec<PathBuf>, String> {
     let roots = if paths.is_empty() {
         vec![dir.to_path_buf()]
@@ -1619,7 +1559,6 @@ fn walk(path: &Path, found: &mut BTreeSet<PathBuf>, root: bool) {
     }
 }
 
-/// `conftest.py`, pytest's default test file names, and anything under `tests/` or `test/`.
 fn is_test_file(relative: &Path) -> bool {
     let name = relative.file_name().unwrap_or_default().to_string_lossy();
     name == "conftest.py"

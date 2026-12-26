@@ -71,7 +71,6 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-/// A fresh copy of the fixture project.
 fn project() -> TempDir {
     let dir = tempfile::tempdir().expect("a temp dir");
     copy(Path::new(FIXTURE), dir.path());
@@ -137,7 +136,6 @@ fn checked(out: &Output) -> String {
         .to_owned()
 }
 
-/// Every file of the project but caches, with its content.
 fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     fn walk(dir: &Path, found: &mut BTreeMap<PathBuf, Vec<u8>>) {
         for entry in fs::read_dir(dir).expect("readable").flatten() {
@@ -1185,7 +1183,6 @@ fn diffed(files: &[(&str, &str)], edits: &[(&str, &str, &str)]) -> (String, Vec<
     (checked(&out), findings(&out))
 }
 
-/// Only `fee` is chosen and one of its two mutations is missed.
 fn only_fee() -> (String, Vec<String>) {
     (
         "checked 2 mutations".into(),
@@ -1736,7 +1733,6 @@ fn the_project_sitecustomize_stays_importable() {
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
 }
 
-/// A project of `files` alone, whose modules lie in its root.
 fn modules(files: &[(&str, &str)]) -> TempDir {
     let dir = tempfile::tempdir().expect("a temp dir");
     write(
@@ -1822,7 +1818,6 @@ def read(terminal):
 sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[2:], read)))
 ";
 
-/// `tooweak` with `args` on a [`TERMINAL`], which creates the file `NAMED`.
 fn on_a_terminal(dir: &Path, args: &[&str]) -> Command {
     let named = dir.join("named");
     let mut command = Command::new(python313().join("python"));
@@ -2966,7 +2961,6 @@ fn a_pytest_session_started_by_a_test_keeps_its_own_failure_limit() {
     );
 }
 
-/// A minimal project: `src/lazy.py` and the tests in `tests`, each `(file name, text)`.
 fn lazy_project(tests: &[(&str, &str)]) -> TempDir {
     let dir = tempfile::tempdir().expect("a temp dir");
     write(
@@ -3358,7 +3352,6 @@ fn an_interrupted_check_still_prints_the_line_it_found_last() {
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 
-/// The most mutations one case may check.
 const CASE_LIMIT: usize = 12;
 
 /// What the verdicts `got` break in the `expected` file of `case`, one message per problem.
@@ -3435,7 +3428,6 @@ fn case_errors(case: &str, expected: &str, got: &str) -> Vec<String> {
     errors
 }
 
-// Every directory of `tests/fixtures` with an `expected` file, checked at once.
 #[test]
 fn verdict_cases() {
     let mut cases: Vec<PathBuf> = fs::read_dir(FIXTURES)
@@ -3510,7 +3502,6 @@ fn set_forks(dir: &Path, on: bool) {
     set(dir, "fast-mode", on);
 }
 
-/// Sets `key` of `[tool.tooweak]` in the `pyproject.toml` of `dir`.
 fn set(dir: &Path, key: &str, on: bool) {
     let settings = fs::read_to_string(dir.join("pyproject.toml")).unwrap_or_default();
     let table = "[tool.tooweak]\n";
@@ -3769,7 +3760,6 @@ fn a_mutation_python_cannot_compile_is_no_answer() {
     );
 }
 
-// The test starts a process that outlives it: no run leaves it behind.
 #[test]
 fn forks_leave_no_process_and_few_directories() {
     let project = lazy_project(&[(

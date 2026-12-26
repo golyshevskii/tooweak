@@ -18,10 +18,8 @@ use crate::run::{Dirs, Ended, Mode, Ran, Runner, Stop, kill_group};
 /// How long the server may take to end its session, or to report a fork that was killed.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// Why no fork answers when the socket closes or stays silent.
 pub(crate) const BROKEN: &str = "the process that forks broke down or hangs";
 
-/// What one fork must do.
 #[derive(Serialize)]
 struct Request<'a> {
     out: &'a Path,
@@ -59,10 +57,6 @@ pub(crate) struct Server<'a> {
 impl<'a> Runner<'a> {
     /// The baseline, in a fork of a process that stays, or without a server in the process itself. The
     /// fork runs only the tests of `select`, if given, and then does not record the lines. A fork that prints nothing for `silence` hangs and is killed.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Runner::run`].
     pub(crate) fn serve(
         &'a self,
         files: &[PathBuf],
@@ -132,10 +126,6 @@ impl<'a> Runner<'a> {
 
 impl Server<'_> {
     /// The run of `mutant` in a fork, killed after `timeout`; `None` when the server broke down.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Runner::run`].
     pub(crate) fn mutant(
         &mut self,
         mutant: &Mutant<'_>,
@@ -145,10 +135,6 @@ impl Server<'_> {
     }
 
     /// The run of `select` in a fork without a mutation, in pytest's order.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Runner::run`].
     pub(crate) fn control(
         &mut self,
         select: &[String],

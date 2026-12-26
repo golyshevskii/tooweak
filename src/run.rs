@@ -32,11 +32,6 @@ pub(crate) struct Workspace {
 }
 
 impl Workspace {
-    /// Creates the directory and writes the Python files into it.
-    ///
-    /// # Errors
-    ///
-    /// The I/O error that stopped it.
     pub(crate) fn new() -> io::Result<Workspace> {
         static CREATED: AtomicUsize = AtomicUsize::new(0);
         let nanos = SystemTime::now()
@@ -83,7 +78,6 @@ impl Drop for Workspace {
     }
 }
 
-/// Where one run leaves its records, its marks, pytest's cache and its output.
 pub(crate) struct Dirs {
     pub(crate) out: PathBuf,
     pub(crate) marks: PathBuf,
@@ -92,7 +86,6 @@ pub(crate) struct Dirs {
 }
 
 impl Dirs {
-    /// The run that left them.
     pub(crate) fn ran(&self, ended: Ended, elapsed: Duration) -> io::Result<Ran> {
         let mut ran = collect(&self.out)?;
         ran.ended = Some(ended);
@@ -112,7 +105,6 @@ pub(crate) enum Select<'a> {
     Without(&'a [String]),
 }
 
-/// What one run is for.
 pub(crate) enum Mode<'a> {
     /// The baseline: record which lines of `files` each test executes.
     Map { files: &'a [PathBuf] },
@@ -124,7 +116,6 @@ pub(crate) enum Mode<'a> {
     },
 }
 
-/// How the test command ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ended {
     Exited(Option<i32>),
@@ -158,7 +149,6 @@ pub(crate) struct TestInfo {
 }
 
 impl TestInfo {
-    /// Whether `path` holds the test or its function.
     pub(crate) fn lies_in(&self, path: &Path) -> bool {
         self.path == path || self.defined == path
     }
@@ -217,14 +207,12 @@ impl Ran {
         matches!(self.ended, Some(Ended::Exited(Some(0 | 1))))
     }
 
-    /// Whether pytest ended on its own and each of `tests` passed.
     pub(crate) fn passed(&self, tests: &[String]) -> bool {
         let passes = |test| self.outcomes.get(test) == Some(&Outcome::Passed);
         self.completed() && tests.iter().all(passes)
     }
 }
 
-/// Runs the project's test command.
 pub(crate) struct Runner<'a> {
     pub(crate) command: &'a [String],
     pub(crate) dir: &'a Path,
@@ -250,7 +238,6 @@ impl Runner<'_> {
             .map_err(|error| Stop::Failed(error.to_string()))
     }
 
-    /// The command of one run in `mode`, with its environment, and the directories it uses.
     pub(crate) fn command(&self, mode: &Mode<'_>, kind: &str) -> Result<(Command, Dirs), Stop> {
         let failed = |error: io::Error| Stop::Failed(error.to_string());
         let dirs = self.workspace.dirs(kind).map_err(failed)?;
@@ -362,7 +349,6 @@ impl Runner<'_> {
     }
 }
 
-/// `SIGKILL` to every process in the group led by `group`.
 pub(crate) fn kill_group(group: u32) {
     // The shell's built-in `kill`: a slim image may have no executable, and `PATH` may not reach one.
     let _ = Command::new("/bin/sh")
@@ -396,7 +382,6 @@ fn lines<'a>(items: impl Iterator<Item = impl AsRef<str> + 'a>) -> String {
     })
 }
 
-/// The last `count` lines within the last 64 KiB of the file at `path`.
 fn tail(path: &Path, count: usize) -> io::Result<String> {
     let mut file = fs::File::open(path)?;
     let length = file.metadata()?.len();
@@ -451,7 +436,6 @@ mod tests {
         vec!["sh".into(), "-c".into(), script.into()]
     }
 
-    /// Whether `pid` still exists two seconds on.
     fn alive(pid: &str) -> bool {
         // A killed orphan stays a zombie until init reaps it.
         let started = Instant::now();

@@ -35,7 +35,6 @@ impl fmt::Display for Rule {
     }
 }
 
-/// One change to one file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Mutation {
     pub(crate) rule: Rule,
@@ -82,10 +81,6 @@ impl Mutation {
 }
 
 /// Every mutation of `source`, ordered by position and then by rule.
-///
-/// # Errors
-///
-/// The parser's message when `source` is not valid Python.
 pub(crate) fn mutations(source: &str) -> Result<Vec<Mutation>, String> {
     let parsed = parse_module(source).map_err(|error| error.to_string())?;
     let mut finder = Finder {
@@ -331,14 +326,12 @@ impl Finder<'_> {
         });
     }
 
-    /// Marks the mutations found from `first` on that lie in the body that starts at `body`.
     fn mark_body(&mut self, first: usize, body: TextSize) {
         for mutation in &mut self.found[first..] {
             mutation.in_function |= mutation.start >= body.to_usize();
         }
     }
 
-    /// The operator tokens between two operands, without parentheses and comments.
     fn operator(&self, left: TextSize, right: TextSize) -> Option<TextRange> {
         let mut inside = self
             .tokens
@@ -353,7 +346,6 @@ impl Finder<'_> {
         Some(first.cover(last))
     }
 
-    /// The start of the first token after `offset` that is not trivia.
     fn next_token(&self, offset: TextSize) -> TextSize {
         self.tokens
             .after(offset)
@@ -429,7 +421,6 @@ impl Finder<'_> {
         }
     }
 
-    /// `any(x)` and `all(x)` with one plain argument.
     fn quantifier(&mut self, call: &ast::ExprCall) {
         let Expr::Name(name) = call.func.as_ref() else {
             return;
@@ -456,8 +447,6 @@ impl Finder<'_> {
     }
 }
 
-/// A logging method called on a logger: a name or an attribute called `logging`, `log` or `logger`
-/// in any case, with or without a leading underscore, or the result of a `getLogger(...)` call.
 fn is_logging(call: &ast::ExprCall) -> bool {
     let Expr::Attribute(attribute) = call.func.as_ref() else {
         return false;
@@ -485,7 +474,6 @@ fn is_logging(call: &ast::ExprCall) -> bool {
         )
 }
 
-/// Whether `value` is `False`, `0` or `{}`.
 fn is_false_zero_or_empty_dict(value: &Expr) -> bool {
     // A caller that only tests its truth cannot tell it from `None`. Other empty values stay in the
     // rule: on the public corpus the tests noticed every changed `""` and `()`.

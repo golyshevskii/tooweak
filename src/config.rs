@@ -28,12 +28,6 @@ impl Default for Config {
     }
 }
 
-/// Reads `pyproject.toml` in `dir`.
-///
-/// # Errors
-///
-/// A message naming the file and the offending key when the file or the table is malformed, or an
-/// `exclude` entry that does not exist: a mistyped one would protect nothing.
 pub(crate) fn load(dir: &Path) -> Result<Config, String> {
     let path = dir.join("pyproject.toml");
     match std::fs::read_to_string(&path) {

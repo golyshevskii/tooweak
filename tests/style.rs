@@ -110,7 +110,6 @@ fn rust_files_have_short_comments_and_docstrings() {
     assert!(found.is_empty(), "\n{}", found.join("\n"));
 }
 
-// tooprolix reads the limits from `[tool.tooprolix]`; they must be those for Rust.
 #[test]
 fn python_files_have_short_comments_and_docstrings() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
