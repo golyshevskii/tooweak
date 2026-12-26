@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1](https://github.com/golyshevskii/tooweak/compare/v0.8.0...v0.8.1) - 2026-12-26
+
+### Other
+
+- *(corpus)* add five projects, baseline on 0.8.0 ([#24](https://github.com/golyshevskii/tooweak/pull/24))
+- update release-plz to 0.5.0 ([#22](https://github.com/golyshevskii/tooweak/pull/22))
+
 ## [0.8.0](https://github.com/golyshevskii/tooweak/compare/v0.7.1...v0.8.0) - 2026-12-26
 
 ### Added
