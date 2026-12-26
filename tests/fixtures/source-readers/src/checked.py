@@ -5,7 +5,6 @@ import types
 
 
 def checked(function):
-    """Compile the function again from the source of its module, as runtime type checkers do."""
     tree = ast.parse(inspect.getsource(sys.modules[function.__module__]))
     node = next(node for node in tree.body if getattr(node, "name", None) == function.__name__)
     node.decorator_list = []

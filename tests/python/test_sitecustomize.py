@@ -14,7 +14,6 @@ if TYPE_CHECKING:
 
 @pytest.fixture
 def project(tmp_path: Path) -> Path:
-    """Create a module `target` that says 1, a patch that says 2, and an empty marks directory."""
     (tmp_path / "project").mkdir()
     (tmp_path / "project" / "target.py").write_text("VALUE = 1\n")
     (tmp_path / "project" / "other.py").write_text("VALUE = 1\n")
@@ -58,6 +57,17 @@ def test_the_target_imports_the_patch_and_its_process_leaves_a_mark(project: Pat
     pid = python(project, "import os, target; print(target.VALUE, os.getpid())").split()
     assert pid[0] == "2"
     assert marks(project) == [pid[1]]
+
+
+def test_the_target_imports_the_patch_while_a_test_mocks_open_and_realpath(project: Path) -> None:
+    code = (
+        "from unittest.mock import patch\n"
+        "with patch('builtins.open'), patch('os.path.realpath'):\n"
+        "    import target\n"
+        "print(target.VALUE)"
+    )
+    assert python(project, code) == "2"
+    assert len(marks(project)) == 1
 
 
 def test_other_modules_and_runs_without_a_target_are_untouched(project: Path) -> None:

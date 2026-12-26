@@ -1,5 +1,3 @@
-"""`corpus/run.py`: the outcome of a record, the fingerprints of its findings and the commit of the random set."""
-
 from __future__ import annotations
 
 import json
@@ -160,8 +158,6 @@ def test_nothing_is_repeated_after_a_set_missed_its_limit_twice_and_a_repeat_kee
 
 
 class FakeDocker:
-    """Answers the Docker commands of `finish` and `attempt` from a script, and records them."""
-
     def __init__(self, files: dict[str, str], status: str = "0", running: dict[str, list[str]] | None = None) -> None:
         self.files, self.status, self.running = files, status, running or {}
         self.calls: list[tuple[str, ...]] = []
@@ -344,7 +340,6 @@ def run_script(work: Path, head: str) -> subprocess.CompletedProcess[str]:
 
 
 def ignoring_tree(work: Path, *left: str) -> str:
-    """Make `work/tree` with a committed `.gitignore`, create the ignored `left` files and return the head."""
     tree = work / "tree"
     tree.mkdir()
     git(tree, "init", "-q")

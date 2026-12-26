@@ -1,5 +1,3 @@
-"""Runs the embedded Python the way tooweak does: in fresh processes, with the files it writes."""
-
 from __future__ import annotations
 
 import json
@@ -19,8 +17,6 @@ OWN = ("TOOWEAK_FILES", "TOOWEAK_SELECT", "TOOWEAK_SKIP", "TOOWEAK_OUT")
 
 @dataclass
 class Probed:
-    """One pytest run under the plugin and the records its processes wrote."""
-
     result: pytest.RunResult
     records: list[dict[str, Any]]
     lines: dict[str, dict[str, set[int]]] = field(default_factory=dict)
@@ -39,7 +35,6 @@ class Probed:
 def probe(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
 ) -> Callable[..., Probed]:
-    """Run pytest in `pytester.path` with the plugin, as tooweak's baseline and mutant runs do."""
     for variable in OWN:
         monkeypatch.delenv(variable, raising=False)
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [str(SRC), os.environ.get("PYTHONPATH")])))

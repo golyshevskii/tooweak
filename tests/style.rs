@@ -1,57 +1,31 @@
-//! The repository's own prose rules: no comments, and no docstring over 200 words.
-
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
 use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind, tokenize};
 
-const DOCSTRING_LIMIT: usize = 200;
-const TOOPROLIX: &str = "tooprolix==0.7.1";
+const TOOPROLIX: &str = "tooprolix==0.8.1";
 
-/// Every violation in one Rust source, as `line: message`.
-///
-/// A docstring is a run of doc comments of one style with only whitespace between them. Its words
-/// are counted as tooprolix counts them: punctuation separates and is not a word.
 fn violations(source: &str) -> Vec<String> {
     let mut found = Vec::new();
-    let mut docstrings = Vec::new();
-    let (mut offset, mut open) = (0, false);
+    let mut offset = 0;
+    let mut previous = "";
     for token in tokenize(source, FrontmatterAllowed::No) {
         let start = offset;
         offset += token.len as usize;
+        let text = &source[start..offset];
         let line = source[..start].matches('\n').count() + 1;
         match token.kind {
             TokenKind::Whitespace => {}
-            TokenKind::LineComment {
-                doc_style: Some(style),
-            }
-            | TokenKind::BlockComment {
-                doc_style: Some(style),
-                ..
-            } => {
-                let words = source[start..offset]
-                    .split(|c: char| !c.is_alphanumeric())
-                    .filter(|word| !word.is_empty())
-                    .count();
-                match docstrings.last_mut() {
-                    Some((last, _, total)) if open && *last == style => *total += words,
-                    _ => docstrings.push((style, line, words)),
-                }
-                open = true;
-            }
             TokenKind::LineComment { .. } | TokenKind::BlockComment { .. } => {
                 found.push(format!("{line}: comment"));
-                open = false;
             }
-            _ => open = false,
-        }
-    }
-    for (_, line, words) in docstrings {
-        if words > DOCSTRING_LIMIT {
-            found.push(format!(
-                "{line}: docstring is {words} words long, over the {DOCSTRING_LIMIT}-word limit"
-            ));
+            _ => {
+                if text == "doc" && previous == "[" {
+                    found.push(format!("{line}: doc attribute"));
+                }
+                previous = text;
+            }
         }
     }
     found
@@ -59,22 +33,28 @@ fn violations(source: &str) -> Vec<String> {
 
 #[test]
 fn a_comment_is_a_violation_but_slashes_in_a_string_are_not() {
-    let source = "let url = \"https://x\"; // why\n/* block */\n/// doc\nfn f() {}\n";
+    let source = "let url = \"https://x\"; // why\n/* block */\nfn f() {}\n";
     assert_eq!(violations(source), ["1: comment", "2: comment"]);
 }
 
 #[test]
-fn a_docstring_may_hold_exactly_the_limit() {
-    let doc = |words| format!("//! start\n\n{}fn f() {{}}\n", "/// word\n".repeat(words));
-    assert!(violations(&doc(DOCSTRING_LIMIT)).is_empty());
+fn a_docstring_is_a_violation_in_every_form() {
+    let source = "//! a\n/*! b */\n#![doc = \"c\"]\n/// d\n/** e */\n#[doc = \"f\"]\nfn doc() {}\n";
     assert_eq!(
-        violations(&doc(DOCSTRING_LIMIT + 1)),
-        ["3: docstring is 201 words long, over the 200-word limit"]
+        violations(source),
+        [
+            "1: comment",
+            "2: comment",
+            "3: doc attribute",
+            "4: comment",
+            "5: comment",
+            "6: doc attribute"
+        ]
     );
 }
 
 #[test]
-fn rust_files_have_no_comments_and_short_docstrings() {
+fn rust_files_have_no_comments_and_no_docstrings() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let listed = Command::new("git")
         .args(["ls-files", "-z", "-co", "--exclude-standard", "*.rs"])
@@ -101,16 +81,17 @@ fn rust_files_have_no_comments_and_short_docstrings() {
     assert!(found.is_empty(), "\n{}", found.join("\n"));
 }
 
-/// tooprolix reads the limits from `[tool.tooprolix]`: zero words of comment, 200 of docstring.
 #[test]
-fn python_files_have_no_comments_and_short_docstrings() {
+fn python_files_have_no_comments_and_no_docstrings() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let config =
         fs::read_to_string(root.join("pyproject.toml")).expect("pyproject.toml is readable");
-    assert!(
-        config.contains("comment-max-volume = 0"),
-        "pyproject.toml no longer forbids Python comments"
-    );
+    for limit in ["\ncomment-max-volume = 0\n", "\ndocstring-max-volume = 0\n"] {
+        assert!(
+            config.contains(limit),
+            "pyproject.toml no longer has{limit}"
+        );
+    }
     let out = Command::new("uvx")
         .args([TOOPROLIX, "check", "."])
         .current_dir(root)

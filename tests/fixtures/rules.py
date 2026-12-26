@@ -1,5 +1,3 @@
-"""One example of every mutation rule and every frozen edge case, for the rules snapshot."""
-
 import logging
 
 logger = logging.getLogger(__name__)

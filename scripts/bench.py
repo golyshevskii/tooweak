@@ -1,22 +1,3 @@
-"""
-Times `tooweak check` on generated pytest projects and prints a Markdown table, one row per load.
-
-Every load has `MODULES` modules of `FUNCTIONS` small functions, five mutations each:
-
-- `fast`: strong tests, no fixture; a run costs about a pytest start.
-- `slow-start`: as `fast`, plus a session fixture that sleeps 0.5 s, like a heavy service.
-- `survivors`: half the tests assert nothing; 40 unrelated tests sleep 0.05 s each.
-- `xdist`: as `slow-start`, with `-n 2`.
-- `shared`: five slow weak tests per function run before its strong test.
-- `hot`: as `fast`, plus a helper that 40 slow tests run without checking it.
-
-Usage: `python scripts/bench.py --tooweak target/release/tooweak [--jobs N]... [--load NAME]...
-[--verdicts DIR]`. With `--verdicts`, every run saves its verdicts file and stdout in `DIR` as
-`<load>-jobs<N>-<repeat>.verdicts` and `.stdout`, and the script fails when the repeats of one load
-wrote different verdicts. The script builds a virtual environment with uv once, with the pytest and pytest-xdist versions
-the end-to-end tests pin.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -115,7 +96,6 @@ def test_unrelated(n):
 
 
 def venv(cache: Path) -> Path:
-    """Return the interpreter of a virtual environment with `PACKAGES`, built on the first call."""
     python = cache / "bin" / "python"
     if not (cache / "ready").exists():
         subprocess.run(["uv", "venv", "--seed", "--quiet", "--python", "3.13", str(cache)], check=True)
@@ -125,7 +105,6 @@ def venv(cache: Path) -> Path:
 
 
 def project(root: Path, load: str, python: Path) -> None:
-    """Write the project of `load` under `root`."""
     command = [str(python), "-m", "pytest", "-q"]
     if load == "xdist":
         command += ["-n", "2"]
@@ -157,11 +136,6 @@ def project(root: Path, load: str, python: Path) -> None:
 
 
 def measure(tooweak: Path, load: str, jobs: int, python: Path, verdicts: Path | None = None) -> dict[str, float]:
-    """
-    Run `tooweak check` on a fresh project of `load` and return the numbers of its summary line.
-
-    With `verdicts`, the path of the verdicts file to write; the stdout is saved next to it.
-    """
     environment = dict(os.environ)
     if verdicts is not None:
         environment["TOOWEAK_VERDICTS"] = str(verdicts)
@@ -183,13 +157,11 @@ def measure(tooweak: Path, load: str, jobs: int, python: Path, verdicts: Path | 
 
 
 def keyed(line: str) -> tuple[str, str]:
-    """Split a verdicts line into its key, `path:line:column RULE`, and its verdict."""
     match = KEYED.fullmatch(line)
     return (match[1], match[2]) if match else (line, "unreadable")
 
 
 def mismatch(load: str, runs: list[str]) -> str | None:
-    """Return where the verdicts files of the repeats of `load` first differ, or None."""
     verdicts = [dict(keyed(line) for line in run.splitlines()) for run in runs]
     for number, other in enumerate(verdicts[1:], 2):
         for key in sorted(verdicts[0].keys() | other.keys()):
@@ -200,7 +172,6 @@ def mismatch(load: str, runs: list[str]) -> str | None:
 
 
 def positive(text: str) -> int:
-    """Parse a whole number of at least 1."""
     number = int(text)
     if number < 1:
         raise argparse.ArgumentTypeError(f"{text} is not at least 1")
@@ -208,7 +179,9 @@ def positive(text: str) -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
+    parser = argparse.ArgumentParser(
+        description="Time `tooweak check` on generated pytest projects and print a Markdown table, one row per load."
+    )
     parser.add_argument("--tooweak", type=Path, required=True)
     parser.add_argument("--jobs", type=positive, action="append")
     parser.add_argument("--load", choices=LOADS, action="append")

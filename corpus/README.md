@@ -46,6 +46,8 @@ $ uv run --no-project python corpus/report.py corpus/out/<run>
 
 A set over its limit runs once more; only a second miss fails it. A record that differs from the
 baseline or the accepted build runs again, and a change counts only when the repeat shows it too.
+A record is `contentful` when a mutation was checked and answered, `empty` when none was checked,
+`no answer` when the check exited `2`, and `stopped` when the limit killed it.
 `report.py` exits `1` on a confirmed block: a record no longer contentful, noticed to missed, an
 answer lost, a mutation no longer executed or gone. A line of `explanations.txt`, `<repository>
 <path glob> <rule glob> <reason>`, lifts the blocks it matches; the report counts the useful findings they lose.

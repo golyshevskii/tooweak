@@ -1,18 +1,3 @@
-"""
-Serves tooweak's mutated copy of one file to every interpreter that inherits the environment.
-
-`TOOWEAK_TARGET` names the real file, `TOOWEAK_PATCH` the mutated text, and `TOOWEAK_MARKS` the
-directory where each process that compiled the mutated text leaves a file named by its PID. The
-target's bytecode cache is neither read nor written. With `TOOWEAK_SERVE` instead, a fork installs
-the copy later, on its own, and its child interpreters find the same three in the file `TOOWEAK_FORK`
-names, separated by NUL. Where pytest rewrites the target's asserts, as
-for a plugin, it rewrites the mutated text, in memory. `linecache`, and with it `inspect` and
-`traceback`, reads the mutated text too. A test may mock `open` or `os.path.realpath` while it loads
-the target, so the text is read and both are looked up here. A process compiled the mutated text when
-a loader that read it returned code. A `sitecustomize` later on
-`sys.path` still runs after this one and takes its place in `sys.modules`.
-"""
-
 import ast
 import importlib.machinery
 import importlib.util
@@ -93,8 +78,6 @@ def _install(target: str, patch: str, marks: str) -> None:
 
 
 def _rewrite_the_mutant(is_target, source, mark) -> None:
-    """Have pytest rewrite the mutant, not the file on disk, wherever it rewrites the target's asserts."""
-
     def patch(rewrite) -> None:
         hook = rewrite.AssertionRewritingHook
         exec_module = hook.exec_module

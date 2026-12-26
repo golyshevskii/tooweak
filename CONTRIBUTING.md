@@ -34,6 +34,12 @@ each, and publishes them to PyPI once the `pypi` environment is approved. Nothin
 After a change to `Cargo.lock`, regenerate the licences the wheel carries, with cargo-about 0.9.1:
 `cargo about generate --fail --output-file THIRD-PARTY-LICENSES.html about.hbs`.
 
+## No comments, no docstrings
+
+Rust and Python files hold neither, and `tests/style.rs` and `tests/python/test_style.py` check it.
+A reason goes into a name; one that a name cannot hold becomes a test that fails without it. What a
+user or a maintainer needs to know goes into `docs/` or `corpus/README.md`.
+
 ## A change to what `check` decides
 
 A pull request that changes how mutations are chosen, run or judged shows that no verdict got

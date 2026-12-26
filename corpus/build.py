@@ -1,11 +1,3 @@
-"""
-Builds the Linux `tooweak` of a git revision in a container, for runs on the corpus.
-
-Usage: `python corpus/build.py [REV]`, `HEAD` by default. The files come from `git archive`, so an
-uncommitted change is never built; crates download through the corpus proxy. The executable lands in
-`corpus/out/tooweak-<commit>`; the script prints its path and SHA-256.
-"""
-
 from __future__ import annotations
 
 import hashlib

@@ -1,12 +1,3 @@
-"""
-Docker for the corpus: the image, the proxy, and the containers that run project code.
-
-Project code never runs with a network. Downloads go through `corpus-proxy` on an internal Docker
-network, which only lets `CONNECT` through to the hosts in `HOSTS`. No host directory, environment
-variable or credential reaches a container; a container runs as an unprivileged user without
-capabilities, with limits on memory and processes.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -78,7 +69,7 @@ print("\\n".join(bad))
 
 
 class Failed(Exception):
-    """A Docker command that did not do its job."""
+    pass
 
 
 def docker(*args: str, stdin: str | None = None, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
@@ -95,7 +86,6 @@ def docker(*args: str, stdin: str | None = None, timeout: float | None = None) -
 
 
 def must(*args: str) -> str:
-    """Run a Docker command and return its stdout, or raise `Failed` with its stderr."""
     done = docker(*args)
     if done.returncode:
         raise Failed(f"docker {' '.join(args[:2])}: {done.stderr.strip()[-400:]}")
@@ -103,11 +93,6 @@ def must(*args: str) -> str:
 
 
 def hold(path: Path = LOCK) -> IO[str]:
-    """
-    Take the corpus lock, held while the returned file is open.
-
-    Runs and preparations share the record volumes, those of every checkout on the machine.
-    """
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = path.open("w")
     try:
@@ -119,13 +104,11 @@ def hold(path: Path = LOCK) -> IO[str]:
 
 
 def image() -> None:
-    """Build the image the containers run, from `corpus/Dockerfile`."""
     must("build", "-q", "-t", IMAGE, str(HERE))
 
 
 @contextlib.contextmanager
 def proxied() -> Generator[None]:
-    """Run the block with the proxy up: start it and its network if they are not, and remove what was started."""
     if docker("inspect", "-f", "{{.State.Running}}", PROXY_CONTAINER).stdout.strip() == "true":
         yield
         return
@@ -173,7 +156,6 @@ def box(
     timeout: float = 1800,
     memory: str = "2500m",
 ) -> subprocess.CompletedProcess[str]:
-    """Run a bash script in a fresh container with `volume` at `/work`; the container is removed afterwards."""
     name = f"corpus-box-{uuid.uuid4().hex[:12]}"
     command = [
         "run",
@@ -206,7 +188,6 @@ def box(
 
 
 def isolated() -> list[str]:
-    """Return what a container could reach or be that it must not; empty when both modes are closed."""
     direct = " ".join([*PRIVATE, *os.environ.get("CORPUS_PROBES", "").split(), "1.1.1.1:443", "140.82.121.3:443"])
     via = " ".join(
         [*PRIVATE, *os.environ.get("CORPUS_PROBES", "").split(), "pypi.org:443", "pypi.org:80", "example.com:443"]

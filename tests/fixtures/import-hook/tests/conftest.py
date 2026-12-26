@@ -3,8 +3,6 @@ import sys
 
 
 class Loader(importlib.machinery.SourceFileLoader):
-    """Compile the source on its own, as the import hooks of runtime type checkers do."""
-
     def source_to_code(self, data, path, *, _optimize=-1):
         return compile(data, path, "exec", dont_inherit=True, optimize=_optimize)
 

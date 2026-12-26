@@ -1,15 +1,3 @@
-"""
-Compares two verdicts files of `tooweak check` mutation by mutation and prints a Markdown report.
-
-Usage: `python scripts/compare.py OLD NEW`, where both are files that `TOOWEAK_VERDICTS` named, or
-both are directories with the same `*.verdicts` files, matched by name. A saved stdout of a run next to
-its verdicts file, `<name>.stdout`, adds the run's time as an indicative row.
-
-Exit code: 1 when a transition blocks (noticed to missed, an answer lost, an executed mutation no
-longer executed), 2 when an input is missing or has a repeated key or an unreadable line, or the
-directories hold different runs, else 0.
-"""
-
 from __future__ import annotations
 
 import re
@@ -26,11 +14,10 @@ SECTIONS = ["Blocks", "Improvement", "Needs a human"]
 
 
 class Unreadable(ValueError):
-    """An input the report cannot trust."""
+    pass
 
 
 def read(path: Path, prefix: str = "") -> dict[tuple[str, int, int, str], str]:
-    """Return the verdict of every mutation in the file `path`, by key."""
     verdicts: dict[tuple[str, int, int, str], str] = {}
     try:
         text = path.read_text(encoding="utf-8")
@@ -48,12 +35,10 @@ def read(path: Path, prefix: str = "") -> dict[tuple[str, int, int, str], str]:
 
 
 def runs(path: Path) -> list[Path]:
-    """Return the verdicts files `path` stands for."""
     return sorted(path.glob("*.verdicts")) if path.is_dir() else [path]
 
 
 def load(path: Path) -> dict[tuple[str, int, int, str], str]:
-    """Return the verdicts of a file, or of every `*.verdicts` file of a directory, by key."""
     if not path.is_dir():
         return read(path)
     verdicts: dict[tuple[str, int, int, str], str] = {}
@@ -63,7 +48,6 @@ def load(path: Path) -> dict[tuple[str, int, int, str], str]:
 
 
 def seconds(path: Path) -> str:
-    """Return `total (baseline)` summed over the saved stdouts of the runs, or `-` without any."""
     found = [
         match
         for file in runs(path)
@@ -79,7 +63,6 @@ def seconds(path: Path) -> str:
 
 
 def section(before: str | None, after: str | None) -> str | None:
-    """Return the section of a transition, or None when the verdict stayed the same."""
     if before == after:
         return None
     if before is None or after is None or before == "unexecuted":
@@ -95,7 +78,6 @@ def section(before: str | None, after: str | None) -> str | None:
 
 
 def totals(verdicts: dict[tuple[str, int, int, str], str]) -> str:
-    """Return `noticed / missed / unknown / unexecuted` counts."""
     kinds = [verdict.split()[0] for verdict in verdicts.values()]
     return " / ".join(str(kinds.count(kind)) for kind in ("noticed", "missed", "unknown", "unexecuted"))
 
@@ -105,7 +87,6 @@ def label(key: tuple[str, int, int, str]) -> str:
 
 
 def same_runs(old_path: Path, new_path: Path) -> None:
-    """Raise `Unreadable` unless two files, or two directories with the same, nonempty set of runs, are given."""
     if old_path.is_dir() != new_path.is_dir():
         raise Unreadable(f"{old_path} and {new_path} must be two files or two directories")
     if not (old_path.is_dir() and new_path.is_dir()):
@@ -119,7 +100,6 @@ def same_runs(old_path: Path, new_path: Path) -> None:
 
 
 def report(old_path: Path, new_path: Path) -> tuple[str, bool]:
-    """Return the Markdown report and whether a transition blocks."""
     same_runs(old_path, new_path)
     old, new = load(old_path), load(new_path)
     keys = sorted(old.keys() | new.keys())

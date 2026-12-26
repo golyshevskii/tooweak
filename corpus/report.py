@@ -1,23 +1,3 @@
-"""
-Reports a run of `corpus/run.py` against the baseline, and the baseline's own metrics.
-
-Usage:
-
-- `python corpus/report.py RUN` prints a Markdown report of the run against `corpus/baseline/1`
-  and against the record files of the last accepted build, `corpus/accepted` when it exists. A
-  record missing from the run or either baseline run is an error, exit code 2.
-  Exit code 1 when a confirmed transition blocks: a record no longer contentful, noticed to missed,
-  an answer lost, a mutation no longer executed or gone. A transition counts only when the repeat
-  shows it too; a mutation whose verdict differed between the baseline runs is shown apart.
-  `corpus/explanations.txt`, described in `corpus/README.md`, lifts blocks.
-- `python corpus/report.py RUN RUN RUN RUN...` prints the stability of four or more runs of one build.
-- `python corpus/report.py baseline` writes `corpus/baseline/metrics.md` and `unstable.txt` from the
-  two baseline runs `1` and `2`.
-
-A label of `corpus/labels.txt`, `<repository> <path:line:column> <rule> <fingerprint> <useful|noise|equivalent>`,
-belongs to a finding only while its fingerprint, the hash of its line before and after the change, is the same.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -40,8 +20,6 @@ REASONS = ("collect", "unfinished", "not-run", "timeout", "not-compiled")
 
 @dataclass
 class Side:
-    """What one run left for one record."""
-
     outcome: str | None = None
     seconds: float | None = None
     verdicts: dict[str, str] | None = None
@@ -53,13 +31,11 @@ class Side:
         return [kinds.count(kind) for kind in KINDS]
 
     def measures(self) -> list[int]:
-        """Return the mutations without an answer by reason in `REASONS` order, then those noticed by a collect error."""
         verdicts = list((self.verdicts or {}).values())
         return [verdicts.count(f"unknown {reason}") for reason in REASONS] + [verdicts.count("noticed collect")]
 
 
 def side(directory: Path | None, repository: str) -> Side | None:
-    """Return what `directory` holds for `repository`, or None when it holds nothing."""
     if directory is None or not (results(directory) / f"{slug(repository)}.json").is_file():
         return None
     base = results(directory) / slug(repository)
@@ -86,7 +62,6 @@ def lines(path: Path) -> list[list[str]]:
 
 
 def useful(repository: str, key: str, fingerprint: str | None, labels: list[list[str]]) -> str | None:
-    """Return the label of a finding, or None when no label has its fingerprint."""
     for item in labels:
         if item[0] == repository and f"{item[1]} {item[2]}" == key and item[3] == fingerprint:
             return item[4]
@@ -94,7 +69,6 @@ def useful(repository: str, key: str, fingerprint: str | None, labels: list[list
 
 
 def unstable(baseline: Path, repository: str) -> dict[str, tuple[str, str]]:
-    """Return the mutations whose verdicts differ between the two baseline runs, with both verdicts."""
     first, second = side(baseline / "1", repository), side(baseline / "2", repository)
     if first is None or second is None or first.verdicts is None or second.verdicts is None:
         return {}
@@ -125,7 +99,6 @@ def against(
     labels: list[list[str]],
     explanations: list[list[str]],
 ) -> dict[str, list[str]]:
-    """Return the lines of each section for the run against the record files in `old_dir`."""
     found: dict[str, list[str]] = {name: [] for name in SECTIONS}
     explained: dict[tuple[str, ...], list[int]] = {}
     for repository in repositories:
@@ -183,7 +156,6 @@ def against(
 
 
 def explanation(repository: str, key: str | None, explanations: list[list[str]]) -> list[str] | None:
-    """Return the first explanation that covers a blocked mutation, or a whole record when `key` is None."""
     path, rule = (key.split()[0].rsplit(":", 2)[0], key.split()[1]) if key else ("*", "*")
     for item in explanations:
         if fnmatch.fnmatch(repository, item[0]) and fnmatch.fnmatch(path, item[1]) and fnmatch.fnmatch(rule, item[2]):
@@ -206,7 +178,6 @@ def compare_report(
     labels: Path = HERE / "labels.txt",
     explanations: Path = HERE / "explanations.txt",
 ) -> tuple[str, bool]:
-    """Return the Markdown report of a run and whether a confirmed transition blocks."""
     if not (baseline / "1").is_dir():
         raise FileNotFoundError(f"no baseline at {baseline / '1'}: take it as corpus/README.md says")
     summary = json.loads((run / "run.json").read_text(encoding="utf-8"))
@@ -292,7 +263,6 @@ def compare_report(
 
 
 def measures(used: Path, repositories: list[str]) -> str:
-    """Return the table of the run's mutations without an answer by reason and its time per checked mutation."""
     text = (
         f"\n| record | no answer | {' / '.join(REASONS)} | noticed collect | s per checked mutation |\n"
         "|---|---|---|---|---|\n"
@@ -327,7 +297,6 @@ def measures(used: Path, repositories: list[str]) -> str:
 
 
 def baseline_report(baseline: Path, labels: Path = HERE / "labels.txt") -> str:
-    """Write `unstable.txt` of the two baseline runs and return their metrics in Markdown."""
     for number in ("1", "2"):
         if not (baseline / number).is_dir():
             raise FileNotFoundError(f"{baseline / number}: no baseline run")
@@ -369,12 +338,6 @@ def baseline_report(baseline: Path, labels: Path = HERE / "labels.txt") -> str:
 
 
 def weighted(rules: dict[str, list[int]]) -> str:
-    """
-    Return the useful share of a run's findings, each rule weighed by all its findings.
-
-    `rules` holds the useful, the labeled and all findings of each rule. The labels are not an even sample: some
-    rules are labeled in full, so the plain share of the labeled findings leans towards them.
-    """
     known = {rule: counts for rule, counts in sorted(rules.items()) if counts[1]}
     findings = sum(counts[2] for counts in known.values())
     value = "- (no label)"
@@ -391,7 +354,6 @@ def weighted(rules: dict[str, list[int]]) -> str:
 
 
 def stability_report(runs: list[Path]) -> str:
-    """Return the mutations whose verdicts differ in any of at least four runs of one build, and each run's time."""
     if len(runs) < 4:
         raise ValueError("stability needs at least four runs: two in a row often agree by chance")
     summaries = [json.loads((run / "run.json").read_text(encoding="utf-8")) for run in runs]

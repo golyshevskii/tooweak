@@ -84,27 +84,6 @@ jobs:
       - name: make rust.test
         run: make rust.test
 
-  cargo-doc:
-    name: cargo-doc
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Show the pinned toolchain
-        run: rustup show
-
-      - name: Cache Rust artifacts
-        uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: make rust.doc
-        run: make rust.doc
-
   # The one check branch protection requires. `if: always()`: otherwise a failed dependency skips
   # it, and protection accepts a skipped required job. Only `success` passes, and an empty
   # `needs:` fails closed.
@@ -112,7 +91,7 @@ jobs:
     name: ci-required
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [ci-python, ci-rust, cargo-doc]
+    needs: [ci-python, ci-rust]
     if: always()
     steps:
       - name: Every required job must have concluded success

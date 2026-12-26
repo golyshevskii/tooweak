@@ -1,5 +1,3 @@
-//! The `tooweak` executable.
-
 #[cfg(not(unix))]
 compile_error!("tooweak runs on macOS and Linux only");
 
@@ -18,11 +16,6 @@ use std::sync::atomic::AtomicBool;
 
 use cli::Command;
 
-/// Exit codes: `0` and `1` from `check`, `0` for `--help` and `--version`, `2` for any error.
-///
-/// A stdout whose reader went away (`tooweak --help | head -0`) is success, not a panic. SIGINT,
-/// SIGTERM or SIGHUP stops the check and kills its tests. A second one changes nothing: `timeout` and a
-/// wrapper like `uv run` can send two at once, and an exit before the kill would leave the tests running.
 fn main() -> ExitCode {
     let text = match cli::parse(std::env::args_os().skip(1)) {
         Ok(Command::Help) => format!("{}\n", cli::USAGE),

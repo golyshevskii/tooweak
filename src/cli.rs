@@ -1,5 +1,3 @@
-//! The command line: `tooweak check [--diff <rev>] [--jobs <n>] [PATH...]`, `--help` and `--version`.
-
 use std::ffi::{OsStr, OsString};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -29,7 +27,6 @@ A line ending in `# !TWK0NN`, or below a comment line holding it, is not changed
 Exit codes: 0 no change went unnoticed, 1 at least one did,
 2 the check failed or no change got a reliable answer (the reason is on stderr).";
 
-/// Every option the parser accepts; the help text must name each.
 #[cfg(test)]
 pub(crate) const OPTIONS: [&str; 6] = ["--diff", "--jobs", "-h", "--help", "-V", "--version"];
 
@@ -44,15 +41,9 @@ pub(crate) enum Command {
 pub(crate) struct Check {
     pub(crate) diff: Option<String>,
     pub(crate) paths: Vec<PathBuf>,
-    /// How many mutations to check at once; `None` means one.
     pub(crate) jobs: Option<NonZeroUsize>,
 }
 
-/// Parses the arguments after the program name.
-///
-/// # Errors
-///
-/// A message naming the argument that is unknown, misplaced or missing its value.
 pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut args = args.into_iter();
     let mut check = Check::default();
