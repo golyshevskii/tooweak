@@ -669,6 +669,7 @@ fn ask_forks(
 ) -> Result<Result<(), &'static str>, String> {
     let mut answers = BTreeMap::new();
     let mut repeated = BTreeSet::new();
+    let mut failed = BTreeSet::new();
     for index in part {
         let place = &shared.places[index];
         let ordered = shared.ordered(place);
@@ -708,13 +709,10 @@ fn ask_forks(
         }
         judged.spent.forks = usize::from(judged.verdict != Verdict::Survived);
         shared.remember(place, &judged.killed_by);
+        failed.extend(failures(&ran).cloned());
         answers.insert(index, judged);
     }
-    let failed: BTreeSet<&String> = answers
-        .values()
-        .flat_map(|one| one.killed_by.iter().copied())
-        .collect();
-    let failed: Vec<String> = failed.into_iter().cloned().collect();
+    let failed: Vec<String> = failed.into_iter().collect();
     let Some(control) = server.control(&failed, shared.timeout).map_err(stopped)? else {
         return Ok(Err(fork::BROKEN));
     };
@@ -928,6 +926,15 @@ fn print_finding(
     writeln!(out, "{text}").map_err(|error| error.to_string())
 }
 
+/// The names under which `ran` reported a failure: a hook of the project can make one differ from the
+/// test's node id.
+fn failures(ran: &Ran) -> impl Iterator<Item = &String> {
+    ran.outcomes
+        .iter()
+        .filter(|(_, outcome)| **outcome == Outcome::Failed)
+        .map(|(name, _)| name)
+}
+
 /// What judging one mutation found, and the runs it took.
 struct Judged<'a> {
     verdict: Verdict,
@@ -941,11 +948,9 @@ impl<'a> Judged<'a> {
     fn mapped(ran: &Ran, place: &Place<'a>) -> Judged<'a> {
         Judged {
             verdict: verdict(ran, &place.tests),
-            killed_by: place
-                .tests
-                .iter()
-                .filter(|test| ran.outcomes.get(**test) == Some(&Outcome::Failed))
-                .copied()
+            killed_by: failures(ran)
+                .filter_map(|test| place.tests.binary_search(&test).ok())
+                .map(|at| place.tests[at])
                 .collect(),
             spent: Spent {
                 mapped: 1,

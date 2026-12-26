@@ -2689,6 +2689,38 @@ fn lazy_project(tests: &[(&str, &str)]) -> TempDir {
 }
 
 #[test]
+fn a_failure_reported_under_another_name_is_checked_without_a_mutation() {
+    let project = lazy_project(&[
+        (
+            "conftest.py",
+            "import pytest\n\n\n@pytest.hookimpl(hookwrapper=True)\n\
+             def pytest_runtest_makereport(item, call):\n    report = (yield).get_result()\n    \
+             if report.when != 'call':\n        report.nodeid += '::' + report.when\n",
+        ),
+        (
+            "test_lazy.py",
+            "import pathlib\nimport tempfile\n\nimport pytest\n\nfrom lazy import strong, weak\n\n\
+             work = tempfile.TemporaryDirectory()\nticket = pathlib.Path(work.name, 'ticket')\n\
+             ticket.touch()\n\n\n@pytest.fixture\ndef used():\n    ticket.unlink()\n\n\n\
+             def test_strong():\n    assert strong() == 42\n\n\n\
+             def test_weak(used):\n    weak()\n",
+        ),
+    ]);
+    let code = "def strong():\n    return 42\n\n\ndef weak():\n    return 42\n";
+    write(project.path(), "src/lazy.py", code);
+    let out = command(project.path(), python313(), &["check"])
+        .output()
+        .expect("tooweak runs");
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(
+        stderr.contains("fast mode is off: the tests fail in the last fork"),
+        "{stderr}"
+    );
+    assert!(stdout.contains("src/lazy.py:6: "), "{stdout}{stderr}");
+    assert_eq!(out.status.code(), Some(1), "{stdout}{stderr}");
+}
+
+#[test]
 fn a_survivor_imported_only_by_its_mapped_test_is_still_a_finding() {
     let project = lazy_project(&[(
         "test_lazy.py",
