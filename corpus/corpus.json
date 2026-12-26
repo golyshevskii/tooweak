@@ -152,7 +152,7 @@
  {
   "repository": "hhatto/autopep8",
   "role": "random",
-  "kind": "tests",
+  "kind": "mixed",
   "pull": 851,
   "base": "49f3afdc7c9dc0ed17319c72e7ee37e9c21ed006",
   "head": "4e85661d4178536697ea8088390bf57614135911",

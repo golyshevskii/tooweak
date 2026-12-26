@@ -76,13 +76,15 @@ address or the host is open; `CORPUS_PROBES="host:port ..."` adds targets of you
 
 Each of those 89 changes was also made in the file itself and the whole suite run twice. In 15 the suite
 failed: autopep8 tests its command line by running `autopep8.py` by its path, and such a process runs the
-original code ([limits](../docs/cli-contract.md#limits)). They are labeled `noise`: a test exists already.
+original code ([limits](../docs/cli-contract.md#limits)). They are labeled `noise`, as a test exists already:
+lines 626, 3749, 3997, 4045, 4053, 4067, 4074 and 4115, and `3721:48`.
 
 ## Baseline and accepted build
 
 The baseline is the first two of the four runs above. Only its summary is committed:
 `baseline/metrics.md`, and `baseline/unstable.txt` with the mutations whose verdicts differ between
-them. Take the runs themselves once on each machine; the diff shows only the seconds when they came out as committed:
+them. Take the runs themselves once on each machine, after moving the runs of an earlier baseline away; the diff
+shows only the seconds when they came out as committed:
 
 ```console
 $ uv run --no-project python corpus/build.py v0.8.0

@@ -82,6 +82,8 @@ def test_an_unknown_or_missing_field_is_named(tmp_path: Path) -> None:
 
 def test_a_wrong_split_of_roles_is_refused(tmp_path: Path) -> None:
     records = valid_records()
+    with pytest.raises(Invalid, match=r"^the corpus needs 5 reference and 15 random records, not 5 and 14$"):
+        load(write(tmp_path, records[:-1]))
     records[0]["role"] = "random"
     with pytest.raises(Invalid, match=r"^the corpus needs 5 reference and 15 random records, not 4 and 16$"):
         load(write(tmp_path, records))
