@@ -26,7 +26,7 @@ def record(number: int, role: str = "random", **changes: object) -> dict[str, ob
     }
 
 
-def twenty() -> list[dict[str, object]]:
+def valid_records() -> list[dict[str, object]]:
     return [record(number, "reference") for number in range(5)] + [record(number) for number in range(5, 20)]
 
 
@@ -40,7 +40,7 @@ def write(tmp_path: Path, records: list[dict[str, object]], lock: str = LOCK) ->
     return path
 
 
-def test_the_committed_corpus_has_five_reference_and_fifteen_random_records() -> None:
+def test_the_committed_corpus_is_complete() -> None:
     records = load()
     assert [item.role for item in records].count("reference") == 5
     assert len(records) == 20
@@ -48,7 +48,7 @@ def test_the_committed_corpus_has_five_reference_and_fifteen_random_records() ->
 
 
 def test_a_valid_corpus_loads(tmp_path: Path) -> None:
-    records = load(write(tmp_path, twenty()))
+    records = load(write(tmp_path, valid_records()))
     assert records[0].volume == "corpus-owner-project-0"
     assert records[0].lock == tmp_path / "locks" / "owner-project-0.txt"
 
@@ -65,7 +65,7 @@ def test_a_valid_corpus_loads(tmp_path: Path) -> None:
     ],
 )
 def test_a_wrong_record_is_named(tmp_path: Path, index: int, changes: dict[str, object], message: str) -> None:
-    records = twenty()
+    records = valid_records()
     records[index] = {**records[index], **changes}
     with pytest.raises(Invalid) as error:
         load(write(tmp_path, records))
@@ -73,22 +73,22 @@ def test_a_wrong_record_is_named(tmp_path: Path, index: int, changes: dict[str, 
 
 
 def test_an_unknown_or_missing_field_is_named(tmp_path: Path) -> None:
-    records = twenty()
+    records = valid_records()
     records[1] = {**records[1], "stars": 10}
     del records[1]["pull"]
     with pytest.raises(Invalid, match=r"^owner/project-1: fields differ: missing pull, unknown stars$"):
         load(write(tmp_path, records))
 
 
-def test_the_roles_must_split_five_and_fifteen(tmp_path: Path) -> None:
-    records = twenty()
+def test_a_wrong_split_of_roles_is_refused(tmp_path: Path) -> None:
+    records = valid_records()
     records[0]["role"] = "random"
     with pytest.raises(Invalid, match=r"^the corpus needs 5 reference and 15 random records, not 4 and 16$"):
         load(write(tmp_path, records))
 
 
 def test_a_missing_lock_is_named(tmp_path: Path) -> None:
-    path = write(tmp_path, twenty())
+    path = write(tmp_path, valid_records())
     (tmp_path / "locks" / "owner-project-9.txt").unlink()
     with pytest.raises(Invalid, match=r"^owner/project-9: no lock file locks/owner-project-9.txt$"):
         load(path)
@@ -103,7 +103,7 @@ def test_a_missing_lock_is_named(tmp_path: Path) -> None:
     ],
 )
 def test_a_dependency_outside_pypi_or_not_pinned_is_named(tmp_path: Path, line: str) -> None:
-    path = write(tmp_path, twenty(), LOCK + line + "\n    --hash=sha256:" + "2" * 64 + "\n")
+    path = write(tmp_path, valid_records(), LOCK + line + "\n    --hash=sha256:" + "2" * 64 + "\n")
     with pytest.raises(Invalid) as error:
         load(path)
     assert str(error.value) == f"owner/project-0: not a pinned PyPI package: {line}"
@@ -111,7 +111,7 @@ def test_a_dependency_outside_pypi_or_not_pinned_is_named(tmp_path: Path, line: 
 
 def test_a_lock_without_hashes_is_named(tmp_path: Path) -> None:
     with pytest.raises(Invalid, match=r"^owner/project-0: editables==0.6 has no hash$"):
-        load(write(tmp_path, twenty(), "editables==0.6\n"))
+        load(write(tmp_path, valid_records(), "editables==0.6\n"))
 
 
 def test_the_reference_set_is_the_five_reference_records_and_full_is_all() -> None:
@@ -140,7 +140,7 @@ PINNED = ["pallets/click", "agronholm/typeguard", "alpacahq/alpaca-mcp-server", 
 def test_the_ready_mark_changes_with_every_pinned_field_of_a_record(tmp_path: Path) -> None:
     from prepare import key
 
-    item = load(write(tmp_path, twenty()))[0]
+    item = load(write(tmp_path, valid_records()))[0]
     marks = {key(item)}
     for change in ({"base": "c" * 40}, {"head": "d" * 40}, {"passed": 61}, {"passed_ids": "1" * 16}):
         marks.add(key(replace(item, **change)))
