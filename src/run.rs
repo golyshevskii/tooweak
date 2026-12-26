@@ -63,6 +63,7 @@ impl Workspace {
         Ok(Dirs {
             out: self.fresh(&format!("{kind}-out"))?,
             marks: self.fresh(&format!("{kind}-marks"))?,
+            // With `--lf`, the failures of the last run would choose the tests of this one.
             cache: self.fresh(&format!("{kind}-cache"))?,
             log: self.path(&format!("{kind}-output.log")),
         })
@@ -86,7 +87,6 @@ impl Drop for Workspace {
 pub(crate) struct Dirs {
     pub(crate) out: PathBuf,
     pub(crate) marks: PathBuf,
-    /// New for each run: with `--lf`, the failures of the last one would choose the tests of this one.
     pub(crate) cache: PathBuf,
     pub(crate) log: PathBuf,
 }
@@ -362,9 +362,9 @@ impl Runner<'_> {
     }
 }
 
-/// `SIGKILL` to every process in the group led by `group`, through the shell's built-in `kill`:
-/// a slim image may have no `kill` executable, and `PATH` may not reach one.
+/// `SIGKILL` to every process in the group led by `group`.
 pub(crate) fn kill_group(group: u32) {
+    // The shell's built-in `kill`: a slim image may have no executable, and `PATH` may not reach one.
     let _ = Command::new("/bin/sh")
         .args(["-c", "kill -KILL \"-$1\"", "sh", &group.to_string()])
         .stderr(Stdio::null())
@@ -451,8 +451,9 @@ mod tests {
         vec!["sh".into(), "-c".into(), script.into()]
     }
 
-    /// Whether `pid` still exists two seconds on: a killed orphan stays a zombie until init reaps it.
+    /// Whether `pid` still exists two seconds on.
     fn alive(pid: &str) -> bool {
+        // A killed orphan stays a zombie until init reaps it.
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(2) {
             let exists = Command::new("kill")

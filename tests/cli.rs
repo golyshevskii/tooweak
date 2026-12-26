@@ -40,7 +40,7 @@ fn anything_else_names_the_argument_and_exits_two() {
     }
 }
 
-/// `tooweak --help | head -0`: a reader that went away is not a failure.
+// `tooweak --help | head -0`: a reader that went away is not a failure.
 #[test]
 fn a_closed_stdout_pipe_is_not_a_failure() {
     for flag in ["--help", "--version"] {

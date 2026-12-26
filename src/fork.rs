@@ -48,8 +48,7 @@ pub(crate) struct Server<'a> {
     dirs: Dirs,
     stream: BufReader<UnixStream>,
     group: u32,
-    /// The group of the fork that runs now. The fork starts only once this is set, so whatever happens
-    /// next, it is killed with the server.
+    /// The group of the fork that runs now, killed with the server.
     fork: Option<u32>,
     exited: Receiver<Option<i32>>,
     ended: bool,
@@ -190,6 +189,7 @@ impl Server<'_> {
         let Some(pid) = self.number(Some(PATIENCE))? else {
             return Ok(None);
         };
+        // The fork waits for the `+`, so whatever happens next, it is killed with the server.
         self.fork = u32::try_from(pid).ok();
         if self.stream.get_mut().write_all(b"+").is_err() {
             return Ok(None);

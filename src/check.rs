@@ -71,7 +71,7 @@ struct Place<'a> {
     /// The text the mutation's offsets refer to, shared by the places of one file.
     source: Arc<str>,
     mutation: Mutation,
-    /// Borrowed: a suite of thousands of tests can execute thousands of places.
+    // Borrowed: a suite of thousands of tests can execute thousands of places.
     tests: Vec<&'a String>,
     /// Whether `--diff` found a changed line in the span of a mutation of this one's line.
     changed: bool,
@@ -135,10 +135,8 @@ pub(crate) fn check(
     }
 }
 
-/// The whole check. When the forks' answers do not count, it starts again without forks: nothing
-/// that process said counts, what the tests execute included. Only the tests that passed `before`
-/// are remembered, as a mutation may have broken what some of them need, and `diff-only` is not read:
-/// a check without it would shrink.
+/// The whole check. When the forks' answers do not count, it starts again without forks, and `before`
+/// holds the tests that passed.
 fn run(
     args: &cli::Check,
     before: Option<&BTreeSet<String>>,
@@ -152,6 +150,7 @@ fn run(
         .and_then(|dir| dir.canonicalize())
         .map_err(|error| format!("cannot read the current directory: {error}"))?;
     let config = config::load(&dir)?;
+    // Not read when the check starts again: a check without `diff-only` would shrink.
     let only = args.diff_only || (before.is_none() && config.diff_only && args.diff.is_some());
     let changes = match &args.diff {
         Some(rev) => {
@@ -180,6 +179,8 @@ fn run(
     };
     let forks =
         before.is_none() && config.fast_mode && args.jobs.is_none_or(|jobs| jobs.get() == 1);
+    // The changed lines are judged first and only by new processes, the baseline included, so nothing a
+    // fork says can take back what is printed.
     let edited = only || touched(&files, changes);
     let (baseline, mut server) = first_run(&runner, &watched, forks && !edited, err)?;
     let passed = baseline_tests(&baseline)?;
@@ -210,6 +211,7 @@ fn run(
     let first = judge_changed(&shared, &runners, &mut counter, &mut tally, out, err)?;
     let rest = first..places.len();
     if forks && edited && !rest.is_empty() {
+        // Started earlier, it could hold what the sessions that judged the changed lines need.
         server = later_server(&runner, &watched, &passed, &mut tally, err)?;
     }
     if let Some(server) = server
@@ -217,6 +219,8 @@ fn run(
         && !edited
     {
         drop(verdicts);
+        // Nothing the forks' process said counts, what the tests execute included. Only the tests that
+        // passed are remembered, as a mutation may have broken what some of them need.
         return run(args, Some(&passed), interrupted, out, err);
     }
     judge_all(&shared, rest, &runners, &mut counter, &mut tally, out, err)?;
@@ -265,8 +269,7 @@ fn runners<'a>(first: &Runner<'a>, extra: &'a [Workspace]) -> Vec<Runner<'a>> {
         .collect()
 }
 
-/// Whether a change touches a mutation in `files`. Then the changed lines are judged first and only by
-/// new processes, the baseline included, so nothing a fork says can take back what is printed.
+/// Whether a change touches a mutation in `files`.
 fn touched(files: &[PathBuf], changes: Option<&BTreeMap<PathBuf, FileChanges>>) -> bool {
     files.iter().any(|file| {
         let change = changes.and_then(|changes| changes.get(file));
@@ -308,7 +311,6 @@ fn judge_changed(
 }
 
 /// The process to fork from after the changed lines, if every test of the baseline passes in its fork.
-/// Started earlier, it could hold what the sessions that judge those lines need for themselves.
 ///
 /// # Errors
 ///
@@ -340,8 +342,7 @@ fn later_server<'a>(
     Ok(None)
 }
 
-/// Runs every test once more without a mutation when one was noticed: if one mutation, or anything
-/// else, broke what the tests need, they notice every later mutation, whatever they check.
+/// Runs every test once more without a mutation when one was noticed.
 ///
 /// # Errors
 ///
@@ -355,6 +356,8 @@ fn last_control(
     if tally.noticed == 0 {
         return Ok(());
     }
+    // If a mutation, or anything else, broke what the tests need, they notice every later mutation,
+    // whatever they check.
     let ran = runner
         .run(&Mode::Map { files: &[] }, Some(timeout))
         .map_err(stopped)?;
@@ -367,13 +370,13 @@ fn last_control(
 }
 
 /// Whether as many tests of each function pass `after` mutations ran as `before`: one that is
-/// skipped or no longer collected fails nothing. The parameters are only counted, as an id may hold
-/// a value that is new in every run.
+/// skipped or no longer collected fails nothing.
 ///
 /// # Errors
 ///
 /// A message that names the lost tests.
 fn none_lost(before: &BTreeSet<String>, after: &BTreeSet<String>) -> Result<(), String> {
+    // Parameters are only counted, as an id may hold a value that is new in every run.
     let mut left: BTreeMap<&str, usize> = BTreeMap::new();
     for test in after {
         *left.entry(function(test)).or_default() += 1;
@@ -485,8 +488,9 @@ fn label(dir: &Path, place: &Place<'_>) -> String {
     format!("{path}:{}: {}", place.mutation.line, place.mutation.rule)
 }
 
-/// How long the baseline may print nothing in a fork. A test that hangs only there must not stop the
-/// check; one that is just slow costs this time once, and the baseline starts again without forks.
+/// How long the baseline may print nothing in a fork.
+// A test that hangs only there must not stop the check; one that is just slow costs this time once, and
+// the baseline starts again without forks.
 const SILENCE: Duration = Duration::from_secs(300);
 
 /// The baseline and, with `forks` when they are safe, the process it was forked from.
@@ -925,9 +929,9 @@ fn print_finding(
     writeln!(out, "{text}").map_err(|error| error.to_string())
 }
 
-/// The names under which `ran` reported a failure: a hook of the project can make one differ from the
-/// test's node id.
+/// The names under which `ran` reported a failure.
 fn failures(ran: &Ran) -> impl Iterator<Item = &String> {
+    // A hook of the project can make a name differ from the test's node id.
     ran.outcomes
         .iter()
         .filter(|(_, outcome)| **outcome == Outcome::Failed)
@@ -1007,12 +1011,6 @@ fn ask_every_test(
 /// The mapped tests first, in `ordered`; only a mutation they all pass with meets the rest of the
 /// passing tests.
 ///
-/// The confirmation runs every test but the mapped ones, which already passed with this mutation, in
-/// pytest's order, and so a test only the mutation adds, as a new parameter; it expects the
-/// baseline's passing tests among them to pass, and unless one fails counts as compiled because the
-/// mapped run compiled the mutated file. Without other tests there is nothing to confirm. In fast mode,
-/// a changed line is first confirmed with every test, as [`judge_survivor`] confirms the others.
-///
 /// A collection error under a mutation the failing process compiled counts as noticed once a
 /// control run of the same selection with the file's own text collects; one control per file.
 fn judge<'a>(
@@ -1062,6 +1060,7 @@ fn judge<'a>(
     if judged.verdict != Verdict::Survived {
         return Ok(judged);
     }
+    // In fast mode `judge_survivor` confirms the other lines with every test; a changed one gets the same.
     if shared.forks && place.changed && ask_every_test(runner, shared, place, text, &mut judged)? {
         return Ok(judged);
     }
@@ -1074,6 +1073,8 @@ fn judge<'a>(
     if expected.is_empty() && mapped.left_out == 0 {
         return Ok(judged);
     }
+    // The mapped tests already passed with this mutation. The rest run in pytest's order, also a test that
+    // only the mutation adds, as a new parameter.
     let mut confirmation = runner
         .run(
             &mutant(&place.path, text, Select::Without(ordered)),
@@ -1081,6 +1082,7 @@ fn judge<'a>(
         )
         .map_err(stopped)?;
     let failed = |outcome: &Outcome| *outcome == Outcome::Failed;
+    // The mapped run compiled the mutated file.
     confirmation.compiled |= !confirmation.outcomes.values().any(failed);
     judged.verdict = verdict(&confirmation, &expected);
     judged.spent.confirmations += 1;
@@ -1088,9 +1090,11 @@ fn judge<'a>(
     Ok(judged)
 }
 
-/// The files whose lines the baseline records: those that may be mutated and every changed one, as
-/// only pytest knows its `testpaths`. `conftest.py` is left out: its fixtures run around every test.
+/// The files whose lines the baseline records: those that may be mutated and every changed one but
+/// `conftest.py`.
 fn watched(files: &[PathBuf], changes: Option<&BTreeMap<PathBuf, FileChanges>>) -> Vec<PathBuf> {
+    // Only pytest knows its `testpaths`, so any changed file may hold tests. The fixtures of `conftest.py`
+    // run around every test.
     let edited = changes
         .into_iter()
         .flat_map(BTreeMap::keys)

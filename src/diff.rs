@@ -138,8 +138,9 @@ pub(crate) fn changes(dir: &Path, rev: &str) -> Result<Changes, String> {
     })
 }
 
-/// The canonical `path`, unless it is a link: git compares the name it holds, not the file behind it.
+/// The canonical `path`, unless it is a link.
 fn regular(path: &Path) -> Option<PathBuf> {
+    // Git compares the name a link holds, not the file behind it.
     if path.is_symlink() {
         return None;
     }

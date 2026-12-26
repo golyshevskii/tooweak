@@ -59,10 +59,11 @@ impl Mutation {
     }
 
     /// The changed text to run: every other line keeps its number, as code and tests may compare one
-    /// with the file. A continued line can stand between any two tokens, but not end the file.
+    /// with the file.
     pub(crate) fn run(&self, source: &str) -> String {
         let lines = |text: &str| text.matches('\n').count();
         let lost = lines(&source[self.start..self.end]) - lines(&self.replacement);
+        // A continued line can stand between any two tokens, but not end the file.
         let mut padding = " \\\n".repeat(lost);
         if lost > 0 && self.end == source.len() {
             padding.push('\n');
@@ -484,9 +485,10 @@ fn is_logging(call: &ast::ExprCall) -> bool {
         )
 }
 
-/// `False`, `0` or `{}`: a caller that only tests its truth cannot tell it from `None`. Other empty
-/// values stay in the rule: on the public corpus the tests noticed every changed `""` and `()`.
+/// Whether `value` is `False`, `0` or `{}`.
 fn is_false_zero_or_empty_dict(value: &Expr) -> bool {
+    // A caller that only tests its truth cannot tell it from `None`. Other empty values stay in the
+    // rule: on the public corpus the tests noticed every changed `""` and `()`.
     match value {
         Expr::BooleanLiteral(literal) => !literal.value,
         Expr::NumberLiteral(literal) => literal.value == ast::Number::Int(ast::Int::ZERO),

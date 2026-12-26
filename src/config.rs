@@ -45,11 +45,11 @@ pub(crate) fn load(dir: &Path) -> Result<Config, String> {
     }
 }
 
-/// `config` with canonical `exclude` paths. The path is looked up as written first: macOS resolves
-/// `file.py/..`, which does not exist.
+/// `config` with canonical `exclude` paths.
 fn resolved(dir: &Path, mut config: Config) -> Result<Config, String> {
     for entry in &mut config.exclude {
         let path = dir.join(&*entry);
+        // Looked up as written first: macOS resolves `file.py/..`, which does not exist.
         let real = match path.metadata() {
             _ if entry.as_os_str().is_empty() => Err("an empty path".into()),
             Ok(_) => path.canonicalize().map_err(|error| error.to_string()),
