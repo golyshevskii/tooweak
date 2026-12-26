@@ -103,10 +103,11 @@ The details are in the [rules](docs/cli-contract.md#rules) and the [limits](docs
 ## Validation
 
 Builds are compared, change by change, on a [public corpus](corpus/README.md): one pull request from each
-of fifteen pinned Python projects. On `0.6.0`, the tests there missed 102 changes, and
-[54 of them](corpus/baseline/metrics.md) were judged worth a new or better test. The rest changed nothing
-you could observe, or nothing that matters. Two models judged each change on its own, and the project
-owner settled the disagreements.
+of twenty pinned Python projects. On `0.8.0`, `tooweak` reported 192 missed changes there, and
+[92 of them](corpus/baseline/metrics.md) were judged worth a new or better test. Most of the rest changed
+nothing you could observe, or nothing that matters; 15 were [false](corpus/README.md#state-of-080): a test
+that runs the program by its path does catch them. Two models judged each change on its own, and the
+project owner settled the disagreements.
 
 ## Why tooweak
 

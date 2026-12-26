@@ -99,9 +99,9 @@ def load(path: Path = HERE / "corpus.json") -> list[Record]:
             raise Invalid(f"{record.repository} is listed twice")
         seen.add(record.repository.lower())
     roles = [record.role for record in records]
-    if (roles.count("reference"), roles.count("random")) != (5, 10):
+    if (roles.count("reference"), roles.count("random")) != (5, 15):
         raise Invalid(
-            f"the corpus needs 5 reference and 10 random records, "
+            f"the corpus needs 5 reference and 15 random records, "
             f"not {roles.count('reference')} and {roles.count('random')}"
         )
     return records

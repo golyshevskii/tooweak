@@ -148,5 +148,55 @@
   "head": "7fb83e604f9eb5464ab6e6c4cdddd97a14e659e1",
   "passed": 567,
   "passed_ids": "f03fff4ac94ad4ee"
+ },
+ {
+  "repository": "hhatto/autopep8",
+  "role": "random",
+  "kind": "mixed",
+  "pull": 851,
+  "base": "49f3afdc7c9dc0ed17319c72e7ee37e9c21ed006",
+  "head": "4e85661d4178536697ea8088390bf57614135911",
+  "passed": 600,
+  "passed_ids": "6d8a18f067796bc9"
+ },
+ {
+  "repository": "asottile/pyupgrade",
+  "role": "random",
+  "kind": "mixed",
+  "pull": 1091,
+  "base": "8a5f77785f5ec258ac435a9729db39bf858a63e6",
+  "head": "fbad673bb8f149f3c6022a7dd9c616d39ad8a5e2",
+  "passed": 1100,
+  "passed_ids": "75c5722b02ac9e09"
+ },
+ {
+  "repository": "jpadilla/pyjwt",
+  "role": "random",
+  "kind": "mixed",
+  "pull": 1216,
+  "base": "1d41a6478e1562e68ff667fcd703356acf085f68",
+  "head": "7bf32526738fe837387bdedd4849a4a525c33a79",
+  "passed": 286,
+  "passed_ids": "52a90a91969f3ca4"
+ },
+ {
+  "repository": "python-hyper/h2",
+  "role": "random",
+  "kind": "mixed",
+  "pull": 1362,
+  "base": "b95e5fa493f08b7b9eedb6308f4f0af764681f1a",
+  "head": "630662b1a2b709b218c947b805584423d28adc13",
+  "passed": 1787,
+  "passed_ids": "5b7e57cabd21d5f7"
+ },
+ {
+  "repository": "pytest-dev/pytest-bdd",
+  "role": "random",
+  "kind": "mixed",
+  "pull": 820,
+  "base": "9201cd6327bb6ef607ce052e55270e15313ff94d",
+  "head": "36e8a5120e811febd383e936d12a5bf59a6cdf0b",
+  "passed": 140,
+  "passed_ids": "67deb33ab9404640"
  }
 ]

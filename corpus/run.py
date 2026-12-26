@@ -38,7 +38,7 @@ from boxes import HERE, IMAGE, LIMITS, OFFLINE, Failed, docker, hold, must
 from prepare import key
 from records import SETS, Invalid, Record, chosen, load, results
 
-SET_LIMITS = {"reference": 120.0, "random": 600.0, "full": None}
+SET_LIMITS = {"reference": 120.0, "random": 900.0, "full": None}
 AT_ONCE = 5
 SUMMARY = re.compile(r"^checked (?P<checked>\d+) mutations: .* total (?P<total>[\d.]+)s$", re.MULTILINE)
 FINDING = re.compile(

@@ -1,8 +1,8 @@
 # The public corpus
 
-Fifteen public Python projects, one approved pull request each, pinned with every test dependency.
+Twenty public Python projects, one approved pull request each, pinned with every test dependency.
 A build of `tooweak` runs `tooweak check --diff <base>` on them and is compared mutation by
-mutation with the baseline of `0.6.0` and with the last accepted build, when there is one. For work
+mutation with the baseline of `0.8.0` and with the last accepted build, when there is one. For work
 on tooweak itself; nothing here ships in the wheel.
 
 ## Records
@@ -20,13 +20,16 @@ A project was taken when:
 - every dependency installs from a wheel, none with a known high or critical vulnerability;
 - at least 50 tests pass twice without a network, within 10 seconds, leaving the tree clean.
 
+The five records added on 2026-12-26 (autopep8, pyupgrade, pyjwt, h2, pytest-bdd) also have a pull
+request written by a person, whose changed code the pinned tests execute, and tests that passed 15 times in a row.
+
 A record changes only by an amendment that names the reason; a poor result of tooweak is not one.
 
 | Set | Records | Limit | When |
 |---|---|---|---|
 | `reference` | five fast records with something to check | 120 s | every change to how tooweak chooses, runs or judges mutations |
-| `random` | five of the other ten, chosen by the commit of the checkout | 600 s | with `reference`, on a change to the rules, the scope or the test runs |
-| `full` | all fifteen | none | before a release |
+| `random` | five of the other fifteen, chosen by the commit of the checkout | 900 s | with `reference`, on a change to the rules, the scope or the test runs |
+| `full` | all twenty | none | before a release |
 
 ## Running
 
@@ -61,23 +64,30 @@ address or the host is open; `CORPUS_PROBES="host:port ..."` adds targets of you
 - **Useful findings**: the share weighted by rule and the number of unlabeled findings, both in the
   report of every run.
 
-## State of 0.6.0
+## State of 0.8.0
 
 | Measure | Result |
 |---|---|
-| Useful findings of the first run, weighted by rule | 52.9%, 54 of 102, all labeled |
-| Without a reliable answer | 89 and 90 of 1365 mutations, first two runs; 84 of them in pluggy |
-| Stability, four full runs | 1 of 1366 verdicts differs, by a timeout |
-| Seconds summed over the records, the same runs | 851 to 887, a spread of 4.2% |
+| Useful findings of the first run, weighted by rule | 47.9%, 92 of 192, all labeled |
+| Without a reliable answer | 115 of 2427 mutations in each of the first two runs; 84 of them in pluggy |
+| Stability, four full runs | 2 of 2429 verdicts differ, both by a timeout |
+| Seconds summed over the records, the same runs | 2075 to 2099, a spread of 1.2% |
+| False findings in the five newest records | 15 of 89, all in autopep8 |
+
+Each of those 89 changes was also made in the file itself and the whole suite run twice. In 15 the suite
+failed: autopep8 tests its command line by running `autopep8.py` by its path, and such a process runs the
+original code ([limits](../docs/cli-contract.md#limits)). They are labeled `noise`, as a test exists already:
+lines 626, 3749, 3997, 4045, 4053, 4067, 4074 and 4115, and `3721:48`.
 
 ## Baseline and accepted build
 
 The baseline is the first two of the four runs above. Only its summary is committed:
 `baseline/metrics.md`, and `baseline/unstable.txt` with the mutations whose verdicts differ between
-them. Take the runs themselves once on each machine; the diff shows only the seconds when they came out as committed:
+them. Take the runs themselves once on each machine, after moving the runs of an earlier baseline away; the diff
+shows only the seconds when they came out as committed:
 
 ```console
-$ uv run --no-project python corpus/build.py v0.6.0
+$ uv run --no-project python corpus/build.py v0.8.0
 $ uv run --no-project python corpus/run.py corpus/out/tooweak-<commit> full --no-repeat --out corpus/baseline/1
 $ uv run --no-project python corpus/run.py corpus/out/tooweak-<commit> full --no-repeat --out corpus/baseline/2
 $ uv run --no-project python corpus/report.py baseline
