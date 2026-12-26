@@ -78,6 +78,7 @@ lepture/mistune src/mistune/inline_parser.py:498:13 TWK002 40cef5b6b1db useful
 lepture/mistune src/mistune/inline_parser.py:572:20 TWK002 53edb63caafc useful
 tox-dev/platformdirs src/platformdirs/_xdg.py:199:12 TWK004 84feb655c1d4 equivalent
 tox-dev/platformdirs src/platformdirs/_xdg.py:199:34 TWK003 9c4005b66e37 equivalent
+tox-dev/platformdirs src/platformdirs/api.py:169:31 TWK010 97b43ebb32c2 noise
 tox-dev/platformdirs src/platformdirs/api.py:704:8 TWK004 74e69dc3ea55 equivalent
 hynek/structlog src/structlog/processors.py:941:66 TWK008 8b4dcf99419a noise
 Kludex/python-multipart python_multipart/multipart.py:529:66 TWK008 0c20c90a55e2 useful
