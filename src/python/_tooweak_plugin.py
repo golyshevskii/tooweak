@@ -1,19 +1,19 @@
 """
 pytest plugin that tooweak loads through `PYTEST_PLUGINS`.
 
-Every process that runs tests writes `<pid>.json` into `TOOWEAK_OUT` once pytest unconfigures.
-With `TOOWEAK_FILES`, a file of real paths one per line, it records which lines of those files
-each test executed, where each test function lies, and how long each test took. With
-`TOOWEAK_SELECT`, a file of node ids one per line, it runs only those, in that order; with
-`TOOWEAK_SKIP`, every other collected test, in the order pytest chose. With `TOOWEAK_TARGET`, the
-session stops at its first failure.
-Under xdist the controller records outcomes and the workers record lines, so nothing is counted
-twice; a crashed worker's test still gets its outcome. A pytest started inside a test is left
-alone: the first one leaves the file `claimed` in `TOOWEAK_OUT`. The environment never changes, as a
-test may compare it with an earlier copy.
+Every process that runs tests writes `<pid>.json` into `TOOWEAK_OUT` once pytest unconfigures. These
+variables name files with one entry per line:
 
-With `TOOWEAK_SERVE`, the process that collected the tests runs none of them itself: forks do, one
-per request of tooweak. When a fork would be unsafe, the process runs them all, as without it.
+- `TOOWEAK_FILES`: real paths; records the lines of them each test executed, its place and its time.
+- `TOOWEAK_SELECT`: node ids; runs only those, in that order.
+- `TOOWEAK_SKIP`: node ids; runs all others, in pytest's order.
+
+Under xdist the controller records outcomes and the workers lines, so nothing is counted twice. A
+pytest started inside a test is left alone: the first one leaves the file `claimed` in `TOOWEAK_OUT`.
+The environment never changes, as a test may compare it with an earlier copy.
+
+With `TOOWEAK_SERVE`, forks of the process that collected the tests run them, one per request of
+tooweak. When a fork would be unsafe, the process runs them all, as without it.
 """
 
 from __future__ import annotations

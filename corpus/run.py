@@ -1,16 +1,11 @@
 """
 Runs a Linux build of `tooweak` on a set of corpus records and saves the outcome of each.
 
-Usage: `python corpus/run.py BINARY {reference,random,full} [--out DIR] [--no-repeat]`, BINARY as
-`corpus/build.py` makes it. The commit of this checkout, which must be clean, chooses the random set.
-Each record runs in its own container without a network, on a tree reset to its head and rid of caches:
+The commit of this checkout, which must be clean, chooses the random set. Each record runs in its own
+container without a network, on a tree reset to its head and rid of caches.
 
-    TOOWEAK_VERDICTS=... tooweak check --diff <base> --jobs 1
-
-Five containers run at once. A set has `SET_LIMITS` seconds from the first start: at the limit the
-runs still going are stopped and the set runs once more, failing only if it misses twice. A record
-whose outcome or verdicts differ from `corpus/baseline/1` or `corpus/accepted` runs once more, into
-`repeat/`, within the same limit.
+At the limit of a set the runs still going are stopped and the set runs once more. A record that
+differs from `corpus/baseline/1` or `corpus/accepted` runs once more, into `repeat/`, within the limit.
 
 Each record leaves `<name>.json`, `.verdicts`, `.findings` (key and fingerprint of each finding),
 `.stdout` and `.stderr`; `run.json` sums up. Outcomes: `contentful` (a mutation checked and answered),

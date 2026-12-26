@@ -1,20 +1,14 @@
 """
 Times `tooweak check` on generated pytest projects and prints a Markdown table, one row per load.
 
-Every load has `MODULES` modules of `FUNCTIONS` small functions, five mutations each:
-
-- `fast`: strong tests, no fixture; a run costs about a pytest start.
-- `slow-start`: as `fast`, plus a session fixture that sleeps 0.5 s, like a heavy service.
-- `survivors`: half the tests assert nothing; 40 unrelated tests sleep 0.05 s each.
-- `xdist`: as `slow-start`, with `-n 2`.
-- `shared`: five slow weak tests per function run before its strong test.
-- `hot`: as `fast`, plus a helper that 40 slow tests run without checking it.
+Every load has `MODULES` modules of `FUNCTIONS` small functions, five mutations each;
+`docs/performance.md` says what each load stands for.
 
 Usage: `python scripts/bench.py --tooweak target/release/tooweak [--jobs N]... [--load NAME]...
 [--verdicts DIR]`. With `--verdicts`, every run saves its verdicts file and stdout in `DIR` as
 `<load>-jobs<N>-<repeat>.verdicts` and `.stdout`, and the script fails when the repeats of one load
-wrote different verdicts. The script builds a virtual environment with uv once, with the pytest and pytest-xdist versions
-the end-to-end tests pin.
+wrote different verdicts. The script builds a virtual environment with uv once, with the pytest and
+pytest-xdist versions the end-to-end tests pin.
 """
 
 from __future__ import annotations
