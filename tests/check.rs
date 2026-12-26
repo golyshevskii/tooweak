@@ -2116,7 +2116,7 @@ fn in_order(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
         cut.push_str(&line[..end.unwrap_or(line.len())]);
         cut.push('\n');
     }
-    let verdicts = fs::read_to_string(verdicts).unwrap_or_default();
+    let verdicts = fs::read_to_string(verdicts).unwrap_or_else(|_| "no file".into());
     (status.code(), cut, verdicts)
 }
 
@@ -2358,52 +2358,350 @@ fn diff_reports_a_line_once_when_a_change_touches_only_some_of_its_mutations() {
     );
 }
 
+/// What `diff_and` checks: everything, or the changed lines alone.
+const BOTH: [&[&str]; 2] = [&[], &["--diff-only"]];
+
+/// Writes a line for every pytest session that starts: `serves` for the one the forks come from.
+const SESSIONS: &str = "\
+import os
+
+
+def pytest_sessionstart():
+    with open('sessions', 'a') as sessions:
+        sessions.write('serves\\n' if 'TOOWEAK_SERVE' in os.environ else 'new\\n')
+";
+
+#[test]
+fn diff_only_reports_nothing_but_the_changed_lines() {
+    for (jobs, fast) in [("1", true), ("1", false), ("4", true)] {
+        let project = changed_code(SESSIONS);
+        set_forks(project.path(), fast);
+        let (code, printed, verdicts) = in_order(project.path(), &["--jobs", jobs, "--diff-only"]);
+        assert_eq!(
+            printed,
+            CHANGED_FIRST.replace("checking 6", "checking 4")
+                + "checked 4 mutations: 0 noticed by the tests, 2 not noticed, 2 without a reliable \
+                   answer; 2 not executed by any test\n",
+            "--jobs {jobs}, fast mode {fast}"
+        );
+        assert_eq!(
+            verdicts.lines().collect::<Vec<_>>(),
+            CHANGED_FIRST_VERDICTS.lines().take(6).collect::<Vec<_>>()
+        );
+        assert_eq!(code, Some(1));
+        let sessions = fs::read_to_string(project.path().join("sessions")).expect("readable");
+        assert!(!sessions.contains("serves"), "{sessions}");
+    }
+}
+
+/// The verdicts of `check --diff main` up to the last changed line, and those with `--diff-only`.
+fn first_part_and_diff_only(dir: &Path, args: &[&str]) -> [Vec<String>; 2] {
+    let [all, only] = BOTH.map(|more| {
+        let (_, printed, verdicts) = in_order(dir, &[args, more].concat());
+        let count = printed.lines().find_map(|line| {
+            let (count, _) = line.strip_prefix("changed lines done: ")?.split_once(' ')?;
+            count.parse::<usize>().ok()
+        });
+        (count.unwrap_or_default(), verdicts)
+    });
+    let mut checked = 0;
+    let first = all.1.lines().take_while(|line| {
+        checked += usize::from(!line.ends_with(" unexecuted"));
+        checked <= all.0
+    });
+    [
+        first.map(str::to_owned).collect(),
+        only.1.lines().map(str::to_owned).collect(),
+    ]
+}
+
+#[test]
+fn diff_only_gives_the_verdicts_that_diff_gives_first() {
+    let sum = "def total(a, b, c):\n    return (a + b +\n            c * 1)\n";
+    let test = "from lib import tax\nfrom sums import total\n\n\ndef test_total():\n    tax(1)\n    \
+                assert total(0, 0, 1) > 0\n";
+    for (args, fast, taken) in [
+        (&["--jobs", "1"], true, "noticed"),
+        (&["--jobs", "2"], true, "missed"),
+        (&["--jobs", "1"], false, "missed"),
+    ] {
+        let project = library(&[("src/z.py", Z)]);
+        edit(project.path(), "src/z.py", "x + 1", "x + 7");
+        write(project.path(), "tests/test_z.py", TAKEN);
+        set_forks(project.path(), fast);
+        let [first, only] = first_part_and_diff_only(project.path(), args);
+        assert_eq!(first, only, "{args:?}, fast mode {fast}");
+        assert_eq!(
+            only,
+            [
+                "src/z.py:2:12 TWK005 missed",
+                &format!("src/z.py:2:14 TWK006 {taken}")
+            ],
+            "only both tests in one session notice it"
+        );
+
+        for (changed_test, places) in [(false, 3), (true, 4)] {
+            let project = library(&[("src/sums.py", sum), ("tests/test_sums.py", test)]);
+            let dir = project.path();
+            set_forks(dir, fast);
+            edit(dir, "src/sums.py", "c * 1", "c * 7");
+            if changed_test {
+                edit(dir, "tests/test_sums.py", "> 0", "> 1");
+            }
+            let [first, only] = first_part_and_diff_only(dir, args);
+            assert_eq!(first, only, "{args:?}, fast mode {fast}");
+            assert_eq!(only.len(), places, "{only:?}");
+        }
+    }
+}
+
+/// Findings only in the unchanged code; no answer on the changed line; no test that runs it.
+#[test]
+fn diff_only_decides_the_exit_code_by_the_changed_lines() {
+    let tax = ("src/a.py", "def tax(x):\n    return x + 2\n");
+    let strict = "from a import tax\nfrom z import fee\n\n\ndef test_fee():\n    \
+                  assert fee(1) == 8\n\n\ndef test_tax():\n    tax(1)\n";
+    let unanswered = "import pytest\n\nfrom a import tax\nfrom z import ready\n\n\n\
+                      def test_ready():\n    if not ready(7):\n        pytest.skip()\n\n\n\
+                      def test_tax():\n    assert tax(1) == 3\n";
+    for (from, to, test, codes) in [
+        ("x + 1", "x + 7", strict, [1, 0]),
+        ("x == 1", "x == 7", unanswered, [0, 2]),
+        (
+            "x * 1",
+            "x * 7",
+            "from a import tax\n\n\ndef test_tax():\n    tax(1)\n",
+            [1, 0],
+        ),
+    ] {
+        let project = library(&[tax, ("src/z.py", Z)]);
+        let dir = project.path();
+        edit(dir, "src/z.py", from, to);
+        write(dir, "tests/test_z.py", test);
+        for (more, code) in BOTH.into_iter().zip(codes) {
+            let (exit, printed, _) = in_order(dir, more);
+            assert_eq!(exit, Some(code), "{to} {more:?}: {printed}");
+            if code == 0 && to == "x * 7" {
+                assert!(
+                    printed.starts_with("checked 0 mutations")
+                        && printed.contains("; 2 not executed by any test"),
+                    "{printed}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn diff_only_runs_the_tests_even_when_no_changed_line_can_be_checked() {
+    let test = "from lib import fee\n\n\ndef test_fee():\n    assert fee(1) == 2\n";
+    let files = [("tests/conftest.py", SESSIONS), ("tests/test_lib.py", test)];
+    let run = |file: &str, text: &str, more: &[&str]| {
+        let project = library(&files);
+        write(project.path(), file, text);
+        let (code, printed, verdicts) =
+            in_order(project.path(), &[&["--diff-only"], more].concat());
+        let sessions = fs::read_to_string(project.path().join("sessions")).expect("readable");
+        assert_eq!(sessions, "new\n", "{printed}");
+        (code, printed, verdicts)
+    };
+    let nothing = |(code, printed, verdicts): (Option<i32>, String, String)| {
+        assert!(printed.contains("checked 0 mutations: "), "{printed}");
+        assert_eq!((code, verdicts.as_str()), (Some(0), ""), "{printed}");
+        printed
+    };
+    nothing(run(
+        "tests/test_lib.py",
+        &test.replace("1) == 2", "2) == 3"),
+        &[],
+    ));
+    nothing(run(
+        "src/lib.py",
+        "def fee(x):\n    return x + 1  # !TWK005 !TWK006\n",
+        &[],
+    ));
+    nothing(run(
+        "src/new.py",
+        "def sub(x):\n    return x - 1\n",
+        &["src/lib.py"],
+    ));
+    let printed = nothing(run("src/new.py", "def sub(x:\n    return x - 1\n", &[]));
+    assert!(
+        printed.contains("warning: src/new.py skipped: "),
+        "{printed}"
+    );
+
+    let (code, printed, _) = run("tests/test_lib.py", &test.replace("== 2", "== 3"), &[]);
+    assert_eq!(code, Some(2), "{printed}");
+    assert!(printed.contains("tests/test_lib.py::test_fee"), "{printed}");
+}
+
+#[test]
+fn diff_only_can_be_a_setting_that_a_check_without_diff_ignores() {
+    let project = library(&[]);
+    let dir = project.path();
+    edit(dir, "src/lib.py", "x + 1", "x  + 1");
+    let test =
+        "from lib import fee, tax\n\n\ndef test_both():\n    assert (fee(1), tax(1)) == (2, 3)\n";
+    write(dir, "tests/test_new.py", test);
+    let checked = |args: &[&str]| {
+        let out = command(dir, python313(), args).output().expect("runs");
+        summary(&out).split(':').next().map(str::to_owned)
+    };
+    let settings = fs::read_to_string(dir.join("pyproject.toml")).expect("readable");
+    for (on, diff) in [(false, 4), (true, 2)] {
+        set(dir, "diff-only", on);
+        assert_eq!(
+            checked(&["check", "--diff", "main"]),
+            Some(format!("checked {diff} mutations")),
+            "diff-only = {on}"
+        );
+        assert_eq!(checked(&["check"]).as_deref(), Some("checked 4 mutations"));
+        write(dir, "pyproject.toml", &settings);
+    }
+}
+
+/// The process the forks come from turns the setting on and breaks down, so the check starts again.
+#[test]
+fn a_check_that_starts_again_does_not_turn_diff_only_on() {
+    let conftest = "ran = []\n\n\ndef pytest_runtest_call():\n    ran.append(1)\n\n\n\
+                    def pytest_sessionfinish():\n    if not ran:\n        \
+                    with open('pyproject.toml', 'a') as settings:\n            \
+                    settings.write('[tool.tooweak]\\ndiff-only = true\\n')\n        \
+                    raise RuntimeError('no test')\n";
+    let project = library(&[("tests/conftest.py", conftest)]);
+    let test = "from lib import fee\n\n\ndef test_fee():\n    fee(1)\n";
+    write(project.path(), "tests/test_new.py", test);
+    let (code, printed, verdicts) = in_order(project.path(), &[]);
+    assert!(printed.contains("fast mode is off: "), "{printed}");
+    assert_eq!(code, Some(1), "{printed}");
+    assert_eq!(verdicts.lines().count(), 2, "{verdicts}");
+}
+
+#[test]
+fn diff_only_runs_the_tests_when_files_were_only_deleted() {
+    let project = library(&[
+        ("src/old.py", "def old():\n    return 1\n"),
+        (
+            "tests/test_old.py",
+            "from old import old\n\n\ndef test_old():\n    assert old() == 1\n",
+        ),
+    ]);
+    let dir = project.path();
+    fs::remove_file(dir.join("src/old.py")).expect("deleted");
+    let (code, printed, _) = in_order(dir, &[]);
+    assert!(printed.starts_with("nothing to check: "), "{printed}");
+    assert_eq!(code, Some(0), "{printed}");
+    let (code, printed, _) = in_order(dir, &["--diff-only"]);
+    assert!(printed.contains("No module named 'old'"), "{printed}");
+    assert_eq!(code, Some(2), "{printed}");
+}
+
+#[test]
+fn diff_only_does_not_read_an_unchanged_file() {
+    let project = library(&[]);
+    let dir = project.path();
+    let test = "import pathlib\n\nimport lib\n\n\ndef test_fee():\n    assert lib.fee(1) == 2\n    \
+                pathlib.Path(lib.__file__).unlink()\n";
+    write(dir, "tests/test_new.py", test);
+    let (code, printed, verdicts) = in_order(dir, &["--diff-only"]);
+    assert!(printed.contains("checked 0 mutations: "), "{printed}");
+    assert_eq!((code, verdicts.as_str()), (Some(0), ""), "{printed}");
+}
+
+#[test]
+fn diff_only_fails_on_a_changed_file_it_cannot_read() {
+    let test = "import pathlib\n\n\ndef test_ok():\n    pathlib.Path('src/new.py').unlink()\n";
+    let project = library(&[("tests/test_ok.py", test)]);
+    let dir = project.path();
+    write(dir, "src/new.py", "def sub(x):\n    return x - 1\n");
+    let (code, printed, _) = in_order(dir, &["--diff-only"]);
+    assert_eq!(code, Some(2), "{printed}");
+    assert!(
+        printed.contains("error: cannot read ") && printed.contains("src/new.py: "),
+        "{printed}"
+    );
+}
+
+#[test]
+fn diff_only_keeps_no_answer_when_a_change_broke_what_the_tests_need() {
+    let project = library(&[
+        ("src/z.py", "def path():\n    return 'gone' + '.txt'\n"),
+        ("data.txt", ""),
+        (
+            "tests/test_z.py",
+            "import pathlib\n\nfrom z import path\n\n\ndef test_path():\n    \
+             name = path()\n    if name is None:\n        pathlib.Path('data.txt').unlink()\n    \
+             assert name and pathlib.Path('data.txt').exists()\n",
+        ),
+    ]);
+    let dir = project.path();
+    edit(
+        dir,
+        "src/z.py",
+        "'gone' + '.txt'",
+        "'data' + '.txt'  # !TWK006",
+    );
+    let (code, printed, verdicts) = in_order(dir, &["--diff-only"]);
+    let (_, after) = printed
+        .split_once("changed lines done: 1 checked, 0 not noticed")
+        .expect("the changed line has an answer");
+    assert!(after.contains("no verdict counts"), "{printed}");
+    assert_eq!((code, verdicts.as_str()), (Some(2), "no file"), "{printed}");
+}
+
 #[test]
 fn an_interrupt_on_the_changed_lines_kills_their_tests() {
-    let project = repository();
-    let dir = project.path();
-    write(dir, "src/shop/wait.py", HANG);
-    write(dir, "tests/test_wait.py", HANG_TEST);
-    let conftest = fs::read_to_string(dir.join("tests/conftest.py")).expect("readable");
-    let own = "import os\n\nopen(os.path.join(os.environ[\"SHOP_PIDS\"], str(os.getpid())), \"w\").close()\n";
-    write(dir, "tests/conftest.py", &format!("{own}{conftest}"));
-    git(dir, &["add", "."]);
-    git(dir, &["commit", "--quiet", "-m", "wait"]);
-    edit(dir, "src/shop/wait.py", "while not", "while  not");
-    let outside = tempfile::tempdir().expect("a temp dir");
-    let pid_dir = outside.path().join("pids");
-    let verdicts = outside.path().join("verdicts");
-    fs::create_dir(&pid_dir).expect("created");
-    let child = command(dir, python313(), &["check", "--diff", "main"])
+    for more in BOTH {
+        let project = repository();
+        let dir = project.path();
+        write(dir, "src/shop/wait.py", HANG);
+        write(dir, "tests/test_wait.py", HANG_TEST);
+        let conftest = fs::read_to_string(dir.join("tests/conftest.py")).expect("readable");
+        let own = "import os\n\nopen(os.path.join(os.environ[\"SHOP_PIDS\"], str(os.getpid())), \"w\").close()\n";
+        write(dir, "tests/conftest.py", &format!("{own}{conftest}"));
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "--quiet", "-m", "wait"]);
+        edit(dir, "src/shop/wait.py", "while not", "while  not");
+        let outside = tempfile::tempdir().expect("a temp dir");
+        let pid_dir = outside.path().join("pids");
+        let verdicts = outside.path().join("verdicts");
+        fs::create_dir(&pid_dir).expect("created");
+        let child = command(
+            dir,
+            python313(),
+            &[&["check", "--diff", "main"], more].concat(),
+        )
         .env("SHOP_PIDS", &pid_dir)
         .env("TOOWEAK_VERDICTS", &verdicts)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .expect("tooweak starts");
-    let started = Instant::now();
-    while pids(&pid_dir).len() < 4 {
+        let started = Instant::now();
+        while pids(&pid_dir).len() < 4 {
+            assert!(
+                started.elapsed() < Duration::from_secs(9),
+                "the first run, the run of the changed line and a child of each did not all start"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+        let sent = Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()
+            .expect("kill runs");
+        assert!(sent.success());
+        let out = child.wait_with_output().expect("tooweak ends");
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
         assert!(
-            started.elapsed() < Duration::from_secs(9),
-            "the first run, the run of the changed line and a child of each did not all start"
+            !text(&out.stderr).contains("changed lines done"),
+            "{}",
+            text(&out.stderr)
         );
-        thread::sleep(Duration::from_millis(50));
-    }
-    let sent = Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
-        .status()
-        .expect("kill runs");
-    assert!(sent.success());
-    let out = child.wait_with_output().expect("tooweak ends");
-    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
-    assert!(
-        !text(&out.stderr).contains("changed lines done"),
-        "{}",
-        text(&out.stderr)
-    );
-    assert!(!verdicts.exists() && !verdicts.with_extension("partial").exists());
-    for pid in pids(&pid_dir) {
-        assert_dead(&pid);
+        assert!(!verdicts.exists() && !verdicts.with_extension("partial").exists());
+        for pid in pids(&pid_dir) {
+            assert_dead(&pid);
+        }
     }
 }
 
@@ -3208,14 +3506,18 @@ fn run_case(dir: &Path) -> Vec<String> {
     all
 }
 
-/// Sets `fast-mode` in the `pyproject.toml` of `dir`.
 fn set_forks(dir: &Path, on: bool) {
+    set(dir, "fast-mode", on);
+}
+
+/// Sets `key` of `[tool.tooweak]` in the `pyproject.toml` of `dir`.
+fn set(dir: &Path, key: &str, on: bool) {
     let settings = fs::read_to_string(dir.join("pyproject.toml")).unwrap_or_default();
     let table = "[tool.tooweak]\n";
     let settings = if settings.contains(table) {
-        settings.replace(table, &format!("{table}fast-mode = {on}\n"))
+        settings.replace(table, &format!("{table}{key} = {on}\n"))
     } else {
-        format!("{settings}\n{table}fast-mode = {on}\n")
+        format!("{settings}\n{table}{key} = {on}\n")
     };
     write(dir, "pyproject.toml", &settings);
 }
