@@ -112,7 +112,8 @@ struct Chosen<'a> {
     /// the chosen mutations.
     unexecuted: Vec<(usize, String)>,
     /// The files most of whose mutations in functions no passing test executed: the number of these and
-    /// the file with both numbers; empty with `--diff`.
+    /// the file with both numbers. With `--diff`, the files with such mutations on changed lines: the
+    /// number of these lines and the file with them.
     unchecked: Vec<(usize, String)>,
 }
 
@@ -221,7 +222,7 @@ fn run(
     }
     judge_all(&shared, rest, &runners, &mut counter, &mut tally, out, err)?;
     let control = last_control(&runner, &passed, shared.timeout, &mut tally);
-    name_unchecked(err, &mut unchecked);
+    name_unchecked(err, &mut unchecked, changes.is_some());
     let summary = tally.summary(places.len(), unexecuted.len(), baseline.elapsed, started);
     writeln!(out, "{summary}").map_err(|error| error.to_string())?;
     let Tally {
@@ -405,6 +406,14 @@ fn first_five(names: &[impl Borrow<str>]) -> String {
     names[..names.len().min(5)].join(", ")
 }
 
+/// The [`first_five`] and how many more there are.
+fn five_and_more(names: &[impl Borrow<str>]) -> String {
+    match names.len().saturating_sub(5) {
+        0 => first_five(names),
+        more => format!("{} and {more} more", first_five(names)),
+    }
+}
+
 /// Says how much there is to check, if anything, and what one run of the tests takes.
 fn say_size(err: &mut impl Write, places: &[Place<'_>], diff: bool, baseline: Duration) {
     if places.is_empty() {
@@ -425,22 +434,18 @@ fn say_size(err: &mut impl Write, places: &[Place<'_>], diff: bool, baseline: Du
 }
 
 /// Warns once about the files of [`Chosen::unchecked`], those with the most to check first.
-fn name_unchecked(err: &mut impl Write, files: &mut [(usize, String)]) {
+fn name_unchecked(err: &mut impl Write, files: &mut [(usize, String)], diff: bool) {
     if files.is_empty() {
         return;
     }
-    let more = match files.len().saturating_sub(5) {
-        0 => String::new(),
-        more => format!(" and {more} more"),
-    };
     files.sort_by_key(|(unexecuted, _)| Reverse(*unexecuted));
     let named: Vec<&str> = files.iter().map(|(_, file)| file.as_str()).collect();
-    let _ = writeln!(
-        err,
-        "warning: most mutations in functions not checked, no passing test executed them in the \
-         pytest process: {}{more}",
-        first_five(&named)
-    );
+    let what = if diff {
+        "not checked, no passing test runs these changed lines"
+    } else {
+        "most mutations in functions not checked, no passing test executed them in the pytest process"
+    };
+    let _ = writeln!(err, "warning: {what}: {}", five_and_more(&named));
 }
 
 /// The progress: a terminal gets the name of each place with its first answer, a file at most a line a
@@ -1187,9 +1192,12 @@ fn choose<'a>(
                 });
             }
         }
-        if changes.is_none() {
-            unchecked.extend(mostly_unexecuted(&shown(dir, path), &found[earlier..]));
-        }
+        let gaps = if changes.is_none() {
+            mostly_unexecuted
+        } else {
+            unexecuted_lines
+        };
+        unchecked.extend(gaps(&shown(dir, path), &found[earlier..]));
     }
     changed_first(&mut found);
     found.retain(|place| place.changed || !diff_only);
@@ -1209,6 +1217,17 @@ fn mostly_unexecuted(file: &str, places: &[Place<'_>]) -> Option<(usize, String)
         unexecuted += usize::from(place.tests.is_empty());
     }
     (unexecuted > all / 2).then(|| (unexecuted, format!("{file} ({unexecuted} of {all})")))
+}
+
+/// The same with `--diff`, where a place no test executed is on a changed line.
+fn unexecuted_lines(file: &str, places: &[Place<'_>]) -> Option<(usize, String)> {
+    let lines: BTreeSet<u32> = places
+        .iter()
+        .filter(|place| place.mutation.in_function && place.tests.is_empty())
+        .map(|place| place.mutation.line)
+        .collect();
+    let lines: Vec<String> = lines.iter().map(u32::to_string).collect();
+    (!lines.is_empty()).then(|| (lines.len(), format!("{file}:{}", five_and_more(&lines))))
 }
 
 /// The places a test executed, and the verdicts file's line of each other with its position in `found`.

@@ -73,8 +73,8 @@ $ uv run tooweak check src/shop
 ```
 
 Exit codes are the contract: `0` no change went unnoticed, `1` at least one did, `2` the check failed or
-no change got a reliable answer. With `0`, stderr names the changes that got none, and the last line
-counts those that no passing test executed. See the
+no change got a reliable answer. With `0`, stderr names the changes that got none and, with `--diff`,
+the changed lines that no passing test runs. See the
 [CLI contract](docs/cli-contract.md#verdicts-and-exit-codes).
 
 ## Rules at a glance

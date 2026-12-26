@@ -78,8 +78,8 @@ Ctrl-C, `SIGTERM` and `SIGHUP` stop the tests too; `SIGKILL` leaves them running
 
 Stdout has the findings, one per line of code, and a last line with the counts and times. Stderr has the
 rest: the number of changes, a counter (in a file, at most a line a minute), changes without a reliable
-answer and why; without `--diff`, files with most mutations in functions not executed by a passing test;
-with it, once changed lines were checked, their counts so far: `changed lines done: 9 checked, ...`.
+answer and why, and what no passing test executed in functions (child processes of a test do not count):
+files with most mutations there or, with `--diff`, changed lines, after `changed lines done: 9 checked, ...`.
 
 ## Fast mode
 
