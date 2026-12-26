@@ -137,7 +137,8 @@ pub(crate) fn check(
 
 /// The whole check. When the forks' answers do not count, it starts again without forks: nothing
 /// that process said counts, what the tests execute included. Only the tests that passed `before`
-/// are remembered, as a mutation may have broken what some of them need.
+/// are remembered, as a mutation may have broken what some of them need, and `diff-only` is not read:
+/// a check without it would shrink.
 fn run(
     args: &cli::Check,
     before: Option<&BTreeSet<String>>,
@@ -151,10 +152,11 @@ fn run(
         .and_then(|dir| dir.canonicalize())
         .map_err(|error| format!("cannot read the current directory: {error}"))?;
     let config = config::load(&dir)?;
+    let only = args.diff_only || (before.is_none() && config.diff_only && args.diff.is_some());
     let changes = match &args.diff {
         Some(rev) => {
             let changes = diff::changes(&dir, rev)?;
-            if let Some(why) = changes.nothing() {
+            if let Some(why) = changes.nothing().filter(|_| !only) {
                 writeln!(out, "nothing to check: {why} since {rev}")
                     .map_err(|error| error.to_string())?;
                 if let Some(verdicts) = verdicts {
@@ -166,8 +168,9 @@ fn run(
         }
         None => None,
     };
+    let changes = changes.as_ref();
     let files = candidates(&dir, &args.paths, &config)?;
-    let watched = watched(&files, changes.as_ref());
+    let watched = watched(&files, changes);
     let workspace = Workspace::new().map_err(|error| no_workspace(&error))?;
     let runner = Runner {
         command: &config.pytest,
@@ -177,7 +180,7 @@ fn run(
     };
     let forks =
         before.is_none() && config.fast_mode && args.jobs.is_none_or(|jobs| jobs.get() == 1);
-    let edited = touched(&files, changes.as_ref());
+    let edited = only || touched(&files, changes);
     let (baseline, mut server) = first_run(&runner, &watched, forks && !edited, err)?;
     let passed = baseline_tests(&baseline)?;
     if let Some(before) = before {
@@ -187,7 +190,7 @@ fn run(
         places,
         unexecuted,
         mut unchecked,
-    } = choose(&dir, &files, &baseline, &passed, changes.as_ref(), err)?;
+    } = choose(&dir, &files, &baseline, &passed, changes, only, err)?;
     say_size(err, &places, changes.is_some(), baseline.elapsed);
     let extra = more_workspaces(args.jobs, places.len())?;
     let shared = Shared {
@@ -219,12 +222,7 @@ fn run(
     judge_all(&shared, rest, &runners, &mut counter, &mut tally, out, err)?;
     let control = last_control(&runner, &passed, shared.timeout, &mut tally);
     name_unchecked(err, &mut unchecked);
-    let summary = tally.summary(
-        places.len(),
-        unexecuted.len(),
-        baseline.elapsed,
-        started.elapsed(),
-    );
+    let summary = tally.summary(places.len(), unexecuted.len(), baseline.elapsed, started);
     writeln!(out, "{summary}").map_err(|error| error.to_string())?;
     let Tally {
         noticed,
@@ -808,8 +806,9 @@ impl Tally {
         checked: usize,
         unexecuted: usize,
         baseline: Duration,
-        total: Duration,
+        started: Instant,
     ) -> String {
+        let total = started.elapsed();
         let part = |count: usize, what: &str| match count {
             0 => String::new(),
             count => format!(" ({count} {what})"),
@@ -1103,13 +1102,15 @@ fn watched(files: &[PathBuf], changes: Option<&BTreeMap<PathBuf, FileChanges>>) 
 /// The mutations to check, with the tests that executed each, those no test executed, and the files
 /// with few to check.
 ///
-/// With `changes`, only a mutation on a changed line or executed by a changed test is chosen.
+/// With `changes`, only a mutation on a changed line or executed by a changed test is chosen; with
+/// `diff_only`, none outside the changed lines.
 fn choose<'a>(
     dir: &Path,
     files: &[PathBuf],
     baseline: &'a Ran,
     passed: &BTreeSet<String>,
     changes: Option<&BTreeMap<PathBuf, FileChanges>>,
+    diff_only: bool,
     err: &mut impl Write,
 ) -> Result<Chosen<'a>, String> {
     let tests_changed = changes.map(|changes| changed_tests(dir, baseline, changes));
@@ -1145,13 +1146,11 @@ fn choose<'a>(
     }
     for path in code_files {
         let executed = coverage.get(path.as_path()).map_or(&[][..], Vec::as_slice);
-        if let (Some(changes), Some(tests_changed)) = (changes, &tests_changed) {
-            let touched = executed
-                .iter()
-                .any(|(test, _)| tests_changed.contains(*test));
-            if !changes.contains_key(path) && !touched {
-                continue;
-            }
+        if let (Some(changes), Some(changed)) = (changes, &tests_changed)
+            && !changes.contains_key(path)
+            && (diff_only || !executed.iter().any(|(test, _)| changed.contains(*test)))
+        {
+            continue;
         }
         let source: Arc<str> = match fs::read(path).map(String::from_utf8) {
             Ok(Ok(source)) => source.into(),
@@ -1193,6 +1192,7 @@ fn choose<'a>(
         }
     }
     changed_first(&mut found);
+    found.retain(|place| place.changed || !diff_only);
     let (places, unexecuted) = executed_apart(dir, found);
     Ok(Chosen {
         places,

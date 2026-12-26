@@ -56,6 +56,16 @@ $ uv run tooweak check --diff main
 checked 3 mutations: 3 noticed by the tests, 0 not noticed, 0 without a reliable answer; ...
 ```
 
+When that takes too long, as in CI, stop after the lines you changed:
+
+```console
+$ uv run tooweak check --diff origin/main --diff-only
+```
+
+This misses most of what `--diff` finds, as it leaves out the unchanged code that your new tests run: on
+the [public corpus](corpus/README.md), 2 of the 92 changes worth a test were on changed lines. `diff-only = true` in `[tool.tooweak]` adds the
+option to every check with `--diff`.
+
 Leave out `--diff` to check the code your tests execute in the whole project, or pass a path:
 
 ```console
@@ -63,7 +73,8 @@ $ uv run tooweak check src/shop
 ```
 
 Exit codes are the contract: `0` no change went unnoticed, `1` at least one did, `2` the check failed or
-no change got a reliable answer. With `0`, stderr names the changes that got none. See the
+no change got a reliable answer. With `0`, stderr names the changes that got none, and the last line
+counts those that no passing test executed. See the
 [CLI contract](docs/cli-contract.md#verdicts-and-exit-codes).
 
 ## Rules at a glance
