@@ -64,7 +64,6 @@ class Dirty(Exception):
 
 
 def commit(path: Path) -> str:
-    """Return the commit of the checkout at `path`, or raise `Dirty` when files differ from it."""
     status = subprocess.run(
         ["git", "-C", str(path), "status", "--porcelain"], capture_output=True, text=True, check=True
     ).stdout
@@ -77,7 +76,6 @@ def commit(path: Path) -> str:
 
 
 def outcome(code: int | None, stdout: str, verdicts: bool = True) -> str:
-    """Return the outcome of a run from its exit code, None when it was stopped, its stdout and its verdicts file."""
     if code is None:
         return "stopped"
     if code == 2:
@@ -128,7 +126,6 @@ def run_image(binary: Path) -> tuple[str, str, str]:
 
 
 def start(record: Record, tag: str) -> str:
-    """Start the run of one record and return its container."""
     name = f"corpus-run-{record.slug}-{uuid.uuid4().hex[:6]}"
     must(
         "run",
@@ -156,7 +153,6 @@ def start(record: Record, tag: str) -> str:
 
 
 def finish(record: Record, name: str, stopped: bool, out: Path, binary: str) -> dict[str, object]:
-    """Save what the run of one record left and remove its container."""
     with tempfile.TemporaryDirectory() as scratch:
         copied = docker("cp", f"{name}:/work/out", scratch).returncode == 0
         files = {
@@ -189,7 +185,6 @@ def finish(record: Record, name: str, stopped: bool, out: Path, binary: str) -> 
 def save(
     record: Record, out: Path, result: str, code: int | None, seconds: float | None, binary: str, verdicts: bool
 ) -> dict[str, object]:
-    """Write and return `<name>.json` of one record."""
     saved = {
         "repository": record.repository,
         "outcome": result,
@@ -236,8 +231,6 @@ def attempt(records: list[Record], tag: str, binary: str, out: Path, limit: floa
 
 
 def differs(record: Record, out: Path, others: list[Path]) -> bool:
-    """Whether a record's outcome or verdicts differ from those in any of the directories `others`."""
-
     def read(directory: Path, suffix: str) -> str | None:
         path = results(directory) / f"{record.slug}.{suffix}"
         return path.read_text(encoding="utf-8") if path.is_file() else None

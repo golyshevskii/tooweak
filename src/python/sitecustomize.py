@@ -8,9 +8,7 @@ three in the file `TOOWEAK_FORK` names, separated by NUL.
 
 The target's bytecode cache is neither read nor written. Where pytest rewrites the target's asserts,
 it rewrites the mutated text, in memory; `linecache`, `inspect` and `traceback` read that text too.
-A test may mock `open` or `os.path.realpath` while it loads the target, so the text is read and both
-are looked up here. A `sitecustomize` later on `sys.path` still runs after this one and takes its
-place in `sys.modules`.
+A `sitecustomize` later on `sys.path` still runs after this one and takes its place in `sys.modules`.
 """
 
 import ast
@@ -28,6 +26,7 @@ def _install(target: str, patch: str, marks: str) -> None:
     path_stats, get_data = loader.path_stats, loader.get_data
     get_code, source_to_code = loader.get_code, loader.source_to_code
     updatecache = linecache.updatecache
+    # Looked up now, and the text read: a test may mock them while it loads the target.
     open_file, realpath, getpid = open, os.path.realpath, os.getpid
     with open_file(patch, "rb") as file:
         source = file.read()

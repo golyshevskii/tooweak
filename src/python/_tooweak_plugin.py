@@ -50,12 +50,7 @@ def _read_lines(variable: str) -> list[str] | None:
 
 
 def _definition(item: pytest.Item, function: Callable[..., object]) -> dict[str, object]:
-    """
-    Return the file `item` was collected from, the file that defines its test, and the lines there.
-
-    A method lies where the class that holds it does. Another file defines a function only if it is
-    no closure: a decorator from there that hides the test leaves its wrapper.
-    """
+    """Return the file `item` was collected from, the file that defines its test, and the lines there."""
     path = defined = os.path.realpath(item.path)
     span = None
     function = inspect.unwrap(function)
@@ -66,6 +61,7 @@ def _definition(item: pytest.Item, function: Callable[..., object]) -> dict[str,
                 defined = os.path.realpath(inspect.getfile(holder))
                 break
         file = os.path.realpath(inspect.getfile(function))
+        # A closure from another file is the wrapper of a decorator that hides the test.
         if "<locals>" not in getattr(getattr(function, "__code__", None), "co_qualname", "<locals>"):
             defined = file
         if file == defined:
@@ -134,7 +130,6 @@ class Probe:
         return True
 
     def _begin(self, session: pytest.Session, request: _tooweak_fork.Request) -> None:
-        """Prepare this fork to run the tests of `request`."""
         self.forked = True
         self.out = request["out"]
         self.marks = request["marks"]
@@ -161,12 +156,6 @@ class Probe:
                 session.items.sort(key=lambda item: order[item.nodeid])
 
     def _monitor(self) -> None:
-        """
-        Watch `LINE` events of every test.
-
-        `PY_START` has no callback: enabling it makes CPython 3.13 and 3.14 report the line of a body
-        that shares its function's first line, as in `def f(): return 1`, which they otherwise skip.
-        """
         monitoring = sys.monitoring
         free = [tool for tool in range(5, -1, -1) if monitoring.get_tool(tool) is None]
         if not free:
@@ -174,6 +163,8 @@ class Probe:
         self.tool = free[0]
         monitoring.use_tool_id(self.tool, "tooweak")
         monitoring.register_callback(self.tool, monitoring.events.LINE, self._line)
+        # `PY_START` has no callback: enabling it makes CPython 3.13 and 3.14 report the line of a body that
+        # shares its function's first line, as in `def f(): return 1`, which they otherwise skip.
         monitoring.set_events(self.tool, monitoring.events.LINE | monitoring.events.PY_START)
 
     def _line(self, code: types.CodeType, line: int | None) -> object:
@@ -190,7 +181,7 @@ class Probe:
 
     @pytest.hookimpl(wrapper=True, tryfirst=True)
     def pytest_collection_modifyitems(self, config: pytest.Config, items: list[pytest.Item]) -> object:
-        """Record and choose the tests once every other plugin has chosen its own."""
+        # Every other plugin has chosen its own tests by then.
         result = yield
         self._choose(config, items)
         return result
@@ -243,7 +234,6 @@ class Probe:
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_sessionfinish(self, session: pytest.Session) -> object:
-        """Stop monitoring; count the session as finished only if no finishing hook raised. A fork ends here."""
         self.current = None
         if self.tool is not None:
             sys.monitoring.set_events(self.tool, 0)
@@ -276,7 +266,7 @@ class Probe:
 
 
 def _compiled(marks: str | None) -> bool:
-    """Whether this process compiled the mutated file: `sitecustomize` marks it by process id."""
+    # `sitecustomize` marks each process that compiled the mutated file by its PID.
     return marks is not None and os.path.isfile(os.path.join(marks, str(os.getpid())))
 
 
@@ -285,13 +275,10 @@ def _write(out: str, record: Mapping[str, object]) -> None:
         json.dump(record, file)
 
 
+# `trylast` has pytest open the files it captures output in first.
 @pytest.hookimpl(wrapper=True, trylast=True)
 def pytest_load_initial_conftests(early_config: pytest.Config) -> object:
-    """
-    Record a `conftest.py` that fails to import as a collection error: pytest exits before its session.
-
-    `trylast` has pytest open the files it captures output in first.
-    """
+    """Record a `conftest.py` that fails to import as a collection error: pytest exits before its session."""
     if _tooweak_fork.server is not None:
         _tooweak_fork.server.allow_files()
     try:

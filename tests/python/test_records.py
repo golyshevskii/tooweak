@@ -1,5 +1,3 @@
-"""`corpus/records.py`: the pinned records of the public corpus, their checks and the sets of a run."""
-
 from __future__ import annotations
 
 import json

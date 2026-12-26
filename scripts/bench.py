@@ -109,7 +109,6 @@ def test_unrelated(n):
 
 
 def venv(cache: Path) -> Path:
-    """Return the interpreter of a virtual environment with `PACKAGES`, built on the first call."""
     python = cache / "bin" / "python"
     if not (cache / "ready").exists():
         subprocess.run(["uv", "venv", "--seed", "--quiet", "--python", "3.13", str(cache)], check=True)
@@ -119,7 +118,6 @@ def venv(cache: Path) -> Path:
 
 
 def project(root: Path, load: str, python: Path) -> None:
-    """Write the project of `load` under `root`."""
     command = [str(python), "-m", "pytest", "-q"]
     if load == "xdist":
         command += ["-n", "2"]
@@ -194,7 +192,6 @@ def mismatch(load: str, runs: list[str]) -> str | None:
 
 
 def positive(text: str) -> int:
-    """Parse a whole number of at least 1."""
     number = int(text)
     if number < 1:
         raise argparse.ArgumentTypeError(f"{text} is not at least 1")

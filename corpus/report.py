@@ -54,7 +54,6 @@ class Side:
 
 
 def side(directory: Path | None, repository: str) -> Side | None:
-    """Return what `directory` holds for `repository`, or None when it holds nothing."""
     if directory is None or not (results(directory) / f"{slug(repository)}.json").is_file():
         return None
     base = results(directory) / slug(repository)
@@ -81,7 +80,6 @@ def lines(path: Path) -> list[list[str]]:
 
 
 def useful(repository: str, key: str, fingerprint: str | None, labels: list[list[str]]) -> str | None:
-    """Return the label of a finding, or None when no label has its fingerprint."""
     for item in labels:
         if item[0] == repository and f"{item[1]} {item[2]}" == key and item[3] == fingerprint:
             return item[4]
@@ -367,9 +365,10 @@ def weighted(rules: dict[str, list[int]]) -> str:
     """
     Return the useful share of a run's findings, each rule weighed by all its findings.
 
-    `rules` holds the useful, the labeled and all findings of each rule. The labels are not an even sample: some
-    rules are labeled in full, so the plain share of the labeled findings leans towards them.
+    `rules` holds the useful, the labeled and all findings of each rule.
     """
+    # The labels are not an even sample: some rules are labeled in full, so the plain share of the labeled
+    # findings leans towards them.
     known = {rule: counts for rule, counts in sorted(rules.items()) if counts[1]}
     findings = sum(counts[2] for counts in known.values())
     value = "- (no label)"

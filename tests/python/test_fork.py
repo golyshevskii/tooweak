@@ -1,5 +1,3 @@
-"""`_tooweak_fork`: when a fork may start and what it may delete."""
-
 from __future__ import annotations
 
 import json
@@ -30,8 +28,8 @@ for request in server.requests():
 def test_a_fork_starts_only_once_tooweak_knows_its_pid(
     known: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The socket has a relative name: its path is limited to 104 bytes."""
     ran = tmp_path / "ran"
+    # The path of a socket is limited to 104 bytes, so its name is relative.
     monkeypatch.chdir(tmp_path)
     with socket.socket(socket.AF_UNIX) as listener:
         listener.bind("s")

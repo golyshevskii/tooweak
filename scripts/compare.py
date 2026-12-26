@@ -30,7 +30,6 @@ class Unreadable(ValueError):
 
 
 def read(path: Path, prefix: str = "") -> dict[tuple[str, int, int, str], str]:
-    """Return the verdict of every mutation in the file `path`, by key."""
     verdicts: dict[tuple[str, int, int, str], str] = {}
     try:
         text = path.read_text(encoding="utf-8")
@@ -48,12 +47,10 @@ def read(path: Path, prefix: str = "") -> dict[tuple[str, int, int, str], str]:
 
 
 def runs(path: Path) -> list[Path]:
-    """Return the verdicts files `path` stands for."""
     return sorted(path.glob("*.verdicts")) if path.is_dir() else [path]
 
 
 def load(path: Path) -> dict[tuple[str, int, int, str], str]:
-    """Return the verdicts of a file, or of every `*.verdicts` file of a directory, by key."""
     if not path.is_dir():
         return read(path)
     verdicts: dict[tuple[str, int, int, str], str] = {}
@@ -79,7 +76,6 @@ def seconds(path: Path) -> str:
 
 
 def section(before: str | None, after: str | None) -> str | None:
-    """Return the section of a transition, or None when the verdict stayed the same."""
     if before == after:
         return None
     if before is None or after is None or before == "unexecuted":
