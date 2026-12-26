@@ -49,3 +49,7 @@ expression: "rendered.join(\"\\n\")"
 64:TWK009 if b: -> if not b:
 66:TWK002 if a is b: -> if a is not b:
 68:TWK005 return "" -> return None
+72:TWK007 print(any(items), all(item > 1 for item in items)) -> pass
+72:TWK010 print(any(items), all(item > 1 for item in items)) -> print(all(items), all(item > 1 for item in items))
+72:TWK010 print(any(items), all(item > 1 for item in items)) -> print(any(items), any(item > 1 for item in items))
+72:TWK001 print(any(items), all(item > 1 for item in items)) -> print(any(items), all(item >= 1 for item in items))

@@ -50,6 +50,7 @@ fast-mode = false  # default: true; false starts a new pytest process for every 
 | `TWK007` | a call statement → `pass`, except logging calls |
 | `TWK008` | `True` ↔ `False` as an argument, except of a logging call |
 | `TWK009` | `if x` → `if not x` for a name, an attribute, a call or an item, except `TYPE_CHECKING` |
+| `TWK010` | `any(x)` ↔ `all(x)` with one positional argument, not unpacked, except in a file that binds either name or has `import *` |
 
 A logging call is `debug`, `info`, `warning`, `error`, `exception`, `critical` or `log` on
 `logging`, `log` or `logger` (any case, `_logger` too) or on `getLogger(...)`. `# !TWK004` at the end

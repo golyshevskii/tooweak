@@ -1,14 +1,14 @@
-//! The nine mutation rules `TWK001`–`TWK009`.
+//! The ten mutation rules `TWK001`–`TWK010`.
 //!
 //! A mutation replaces one byte range of a source file. Its span is the node whose lines decide
-//! whether a test executed it. A `# !TWK00N` comment at the end of the line or alone on the line
-//! above switches rule `TWK00N` off for that line.
+//! whether a test executed it. A `# !TWK0NN` comment at the end of the line or alone on the line
+//! above switches rule `TWK0NN` off for that line.
 
 use std::collections::HashMap;
 use std::fmt;
 
 use ruff_python_ast::token::{TokenKind, Tokens};
-use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
+use ruff_python_ast::visitor::{Visitor, walk_except_handler, walk_expr, walk_pattern, walk_stmt};
 use ruff_python_ast::{self as ast, BoolOp, CmpOp, Expr, Operator, Stmt, UnaryOp};
 use ruff_python_parser::parse_module;
 use ruff_source_file::LineIndex;
@@ -25,12 +25,13 @@ pub(crate) enum Rule {
     Call,
     Flag,
     Condition,
+    Quantifier,
 }
 
 impl fmt::Display for Rule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let n = *self as u8 + 1;
-        write!(f, "TWK00{n}")
+        write!(f, "TWK{n:03}")
     }
 }
 
@@ -89,6 +90,7 @@ pub(crate) fn mutations(source: &str) -> Result<Vec<Mutation>, String> {
         tokens: parsed.tokens(),
         index: LineIndex::from_source_text(source),
         found: Vec::new(),
+        quantifiers: !binds_a_quantifier(&parsed.syntax().body),
     };
     finder.visit_body(&parsed.syntax().body);
     let off = suppressed(source, parsed.tokens(), &finder.index);
@@ -203,7 +205,7 @@ fn suppressed(source: &str, tokens: &Tokens, index: &LineIndex) -> HashMap<u32, 
 }
 
 impl Rule {
-    const ALL: [Rule; 9] = [
+    const ALL: [Rule; 10] = [
         Rule::Boundary,
         Rule::Equality,
         Rule::Logic,
@@ -213,6 +215,7 @@ impl Rule {
         Rule::Call,
         Rule::Flag,
         Rule::Condition,
+        Rule::Quantifier,
     ];
 
     fn from_code(code: &str) -> Option<Rule> {
@@ -233,6 +236,73 @@ struct Finder<'a> {
     tokens: &'a Tokens,
     index: LineIndex,
     found: Vec<Mutation>,
+    /// Whether `any` and `all` are the built-in functions in this file.
+    quantifiers: bool,
+}
+
+/// Whether anything in the file binds the name `any` or `all`, or may do so by `import *`.
+fn binds_a_quantifier(body: &[Stmt]) -> bool {
+    struct Binds(bool);
+    impl Binds {
+        fn name(&mut self, name: &str) {
+            self.0 |= matches!(name, "any" | "all");
+        }
+    }
+    impl<'a> Visitor<'a> for Binds {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            match stmt {
+                Stmt::FunctionDef(node) => self.name(&node.name),
+                Stmt::ClassDef(node) => self.name(&node.name),
+                _ => {}
+            }
+            walk_stmt(self, stmt);
+        }
+
+        fn visit_annotation(&mut self, _: &'a Expr) {}
+
+        fn visit_expr(&mut self, expr: &'a Expr) {
+            if let Expr::Name(name) = expr
+                && !name.ctx.is_load()
+            {
+                self.name(&name.id);
+            }
+            walk_expr(self, expr);
+        }
+
+        fn visit_parameter(&mut self, parameter: &'a ast::Parameter) {
+            self.name(&parameter.name);
+        }
+
+        fn visit_alias(&mut self, alias: &'a ast::Alias) {
+            let name = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
+            self.0 |= name == "*";
+            self.name(name.split('.').next().unwrap_or(name));
+        }
+
+        fn visit_except_handler(&mut self, handler: &'a ast::ExceptHandler) {
+            let ast::ExceptHandler::ExceptHandler(node) = handler;
+            self.name(node.name.as_deref().unwrap_or_default());
+            walk_except_handler(self, handler);
+        }
+
+        fn visit_type_param(&mut self, parameter: &'a ast::TypeParam) {
+            self.name(parameter.name());
+        }
+
+        fn visit_pattern(&mut self, pattern: &'a ast::Pattern) {
+            let name = match pattern {
+                ast::Pattern::MatchAs(node) => &node.name,
+                ast::Pattern::MatchStar(node) => &node.name,
+                ast::Pattern::MatchMapping(node) => &node.rest,
+                _ => &None,
+            };
+            self.name(name.as_deref().unwrap_or_default());
+            walk_pattern(self, pattern);
+        }
+    }
+    let mut binds = Binds(false);
+    binds.visit_body(body);
+    binds.0
 }
 
 impl Finder<'_> {
@@ -348,6 +418,23 @@ impl Finder<'_> {
         }
     }
 
+    /// `any(x)` and `all(x)` with one plain argument.
+    fn quantifier(&mut self, call: &ast::ExprCall) {
+        let Expr::Name(name) = call.func.as_ref() else {
+            return;
+        };
+        let other = match name.id.as_str() {
+            "any" => "all",
+            "all" => "any",
+            _ => return,
+        };
+        let one = call.arguments.keywords.is_empty()
+            && matches!(&*call.arguments.args, [only] if !only.is_starred_expr());
+        if one && self.quantifiers {
+            self.push(Rule::Quantifier, name.range, other, call.range());
+        }
+    }
+
     fn flags(&mut self, call: &ast::ExprCall) {
         for argument in call.arguments.iter_source_order() {
             if let Expr::BooleanLiteral(flag) = argument.value() {
@@ -437,7 +524,10 @@ impl<'a> Visitor<'a> for Finder<'_> {
             Expr::BoolOp(node) => self.bool_op(node),
             Expr::Compare(node) => self.compare(node),
             Expr::BinOp(node) => self.bin_op(node),
-            Expr::Call(node) if !is_logging(node) => self.flags(node),
+            Expr::Call(node) if !is_logging(node) => {
+                self.quantifier(node);
+                self.flags(node);
+            }
             Expr::UnaryOp(node) if node.op == UnaryOp::Not => {
                 let to = self.next_token(node.start() + TextSize::from(3));
                 self.push(
@@ -463,6 +553,47 @@ mod tests {
             .iter()
             .map(|mutation| format!("{} {}", mutation.rule, mutation.apply(source).trim_end()))
             .collect()
+    }
+
+    #[test]
+    fn a_quantifier_becomes_the_other_one() {
+        let swapped = |source: &str| -> Vec<String> {
+            let of = |mutant: &String| mutant.starts_with("TWK010 ");
+            mutants(source).into_iter().filter(of).collect()
+        };
+        assert_eq!(swapped("x = any(a)\n"), ["TWK010 x = all(a)"]);
+        assert_eq!(
+            swapped("x = all(i for i in a)\n"),
+            ["TWK010 x = any(i for i in a)"]
+        );
+        for untouched in [
+            "x = any(*a)\n",
+            "x = any(a, b)\n",
+            "x = any(a, key=b)\n",
+            "x = np.any(a)\n",
+            "x = any\n",
+            "x = any(a)  # !TWK010\n",
+            "import m as any\nx = any(a)\n",
+            "from m import all\nx = any(a)\n",
+            "any = m.any\nx = any(a)\n",
+            "def all(): pass\nx = any(a)\n",
+            "class any: pass\nx = any(a)\n",
+            "def f(all):\n    x = any(a)\n",
+            "def f(a, any): return any(a)\n",
+            "def f(a): return any(a)\nall = bool\n",
+            "from m import *\nx = any(a)\n",
+            "import all.support\nx = any(a)\n",
+            "try: pass\nexcept E as all: x = any(a)\n",
+            "def f[all](a): return any(a)\n",
+            "match m:\n    case all: x = any(a)\n",
+            "match m:\n    case [*all]: x = any(a)\n",
+            "match m:\n    case {**all}: x = any(a)\n",
+            "match m:\n    case {'k': [all]}: x = any(a)\n",
+        ] {
+            assert_eq!(swapped(untouched), [""; 0], "{untouched}");
+        }
+        let several = mutations("x = any(\n    a\n)\n").expect("parses");
+        assert_eq!(several[0].span, (1, 3), "any line of the call executes it");
     }
 
     #[test]
