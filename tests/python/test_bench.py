@@ -1,3 +1,5 @@
+"""`scripts/bench.py`: the check that repeats of one load wrote the same verdicts."""
+
 from __future__ import annotations
 
 import sys

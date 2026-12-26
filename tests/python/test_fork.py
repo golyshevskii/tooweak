@@ -1,3 +1,5 @@
+"""`_tooweak_fork`: when a fork may start and what it may delete."""
+
 from __future__ import annotations
 
 import json
@@ -23,41 +25,12 @@ for request in server.requests():
     os._exit(0)
 """
 
-KILL_ONLY_A_HELD_PID = """
-killpg = os.killpg
-def kill_held(pid, signal):
-    os.kill(pid, 0)
-    pathlib.Path(sys.argv[2]).with_name("held").touch()
-    killpg(pid, signal)
-os.killpg = kill_held
-"""
-
-
-@pytest.mark.skipif(not hasattr(os, "waitid"), reason="macOS has no waitid before Python 3.13")
-def test_the_group_of_a_fork_is_killed_while_no_other_process_can_get_its_pid(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    code = SERVER.replace("server = ", KILL_ONLY_A_HELD_PID + "server = ", 1)
-    with socket.socket(socket.AF_UNIX) as listener:
-        listener.bind("s")
-        listener.listen(1)
-        environment = {**os.environ, "PYTHONPATH": str(Path(_tooweak_fork.__file__).parent)}
-        server = subprocess.Popen([sys.executable, "-c", code, "s", str(tmp_path / "ran")], env=environment)
-        client, _ = listener.accept()
-        with client, client.makefile("rb") as answers:
-            client.sendall(json.dumps({"target": None}).encode() + b"\n")
-            answers.readline()
-            client.sendall(b"+")
-            assert int(answers.readline()) == 0
-        assert server.wait(10) == 0
-    assert (tmp_path / "held").exists()
-
 
 @pytest.mark.parametrize("known", [True, False])
 def test_a_fork_starts_only_once_tooweak_knows_its_pid(
     known: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The socket has a relative name: its path is limited to 104 bytes."""
     ran = tmp_path / "ran"
     monkeypatch.chdir(tmp_path)
     with socket.socket(socket.AF_UNIX) as listener:

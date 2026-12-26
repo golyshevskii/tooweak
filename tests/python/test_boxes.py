@@ -1,3 +1,5 @@
+"""`corpus/boxes.py`: the isolation probe reports every opening, and containers get no proxy variable of the host."""
+
 from __future__ import annotations
 
 import os

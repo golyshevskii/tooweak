@@ -13,13 +13,13 @@ CARGO ?= cargo
 LINT_PATHS ?= src/python tests/python scripts corpus
 TY_PATHS ?= src/python tests/python scripts corpus
 
-.PHONY: help check lint.fix lint.check type test rust.fmt rust.fmt.check rust.lint rust.test
+.PHONY: help check lint.fix lint.check type test rust.fmt rust.fmt.check rust.lint rust.test rust.doc
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\nTargets:\n"} \
 	/^[a-zA-Z_.-]+:.*##/ {printf "\033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-check: lint.check type test rust.fmt.check rust.lint rust.test ## Run every gate CI runs
+check: lint.check type test rust.fmt.check rust.lint rust.test rust.doc ## Run every gate CI runs
 
 # `--only-group`, not `--group`: `--group` makes uv build the maturin project, which compiles Rust
 # for every Python gate.
@@ -51,3 +51,7 @@ rust.lint: ## Lint the Rust code with clippy, warnings are errors
 
 rust.test: ## Run the Rust tests
 	@$(CARGO) test --locked
+
+# `cargo doc` exits 0 on broken intra-doc links; `-D warnings` makes them fail.
+rust.doc: ## Build the rustdoc and fail on any warning
+	@RUSTDOCFLAGS="-D warnings" $(CARGO) doc --locked --no-deps --document-private-items

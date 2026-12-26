@@ -1,3 +1,23 @@
+"""
+Prepares the Docker volume of each corpus record, so that a run only has to start `tooweak`.
+
+Usage: `python corpus/prepare.py [--fresh] [REPOSITORY...]`, every record without names. First both
+container modes are probed: if a container could open a private address, the host or the internet
+past the proxy, nothing is prepared. Then, for each record:
+
+1. Through the proxy: clone at the head, check that the base is its first parent, fetch the base's
+   files for `--diff`, install the lock's wheels by hash. No project code runs.
+2. Without a network: install the project itself in editable mode; the tree must stay clean.
+3. Without a network: run its tests once; the number and fingerprint of the passed tests must equal
+   the pinned ones.
+
+A volume prepared from the same head and lock is kept unless `--fresh`. `CORPUS_PROBES` adds
+`host:port` targets to the probe, such as an address of your own network.
+
+Exit code: 0 when every record is ready, 1 when one is not (each named with its reason), 2 when the
+probe finds an opening, Docker fails or a name is wrong.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -37,11 +57,13 @@ echo "$3" > /work/ready
 
 
 def key(record: Record) -> str:
+    """Return the mark of a volume prepared from every pinned field of the record and its lock."""
     pinned = [record.repository, record.base, record.head, str(record.passed), record.passed_ids]
     return hashlib.sha256("\n".join([*pinned, record.lock.read_text(encoding="utf-8")]).encode()).hexdigest()[:16]
 
 
 def prepare(record: Record, fresh: bool) -> str | None:
+    """Prepare one record's volume; return why it is not ready, or None."""
     if not fresh and box(record.volume, OFFLINE, "cat /work/ready 2>/dev/null || true").stdout.strip() == key(record):
         print(f"{record.repository}: ready, kept", flush=True)
         return None

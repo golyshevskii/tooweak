@@ -1,3 +1,14 @@
+"""
+Checks mutations in forks of one pytest process that has collected the tests.
+
+`sitecustomize` starts a `Server` when `TOOWEAK_SERVE` names tooweak's Unix socket, before anything
+of the project runs, so the server knows which lines ran and which files were opened before the
+first fork. Each line on the socket is a JSON request; the server forks, answers with the PID of
+the fork and, once it ended, with its exit code. A fork changes `__code__` of the functions that
+hold the mutation, runs the selected tests and leaves without ending the pytest session: the end
+belongs to the server.
+"""
+
 from __future__ import annotations
 
 import contextlib
@@ -27,6 +38,8 @@ _HOLDERS = {
 
 
 class Request(TypedDict):
+    """What tooweak asks one fork to do: `map` is the baseline, no `target` a run without a mutation."""
+
     out: str
     map: bool
     target: str | None
@@ -38,10 +51,11 @@ class Request(TypedDict):
 
 
 class Refused(Exception):
-    pass
+    """Why a fork cannot check a mutation; a new process has to."""
 
 
 def _files(unnamed: bool = True) -> set[tuple[int, int]]:
+    """Return the device and inode of every open file, pipe and socket, `unnamed` temporary files too or not."""
     found = set()
     for name in os.listdir("/dev/fd"):
         with contextlib.suppress(OSError):
@@ -65,6 +79,7 @@ def _covers(code: types.CodeType, first: int, last: int) -> bool:
 def _changed(
     old: types.CodeType, new: types.CodeType, first: int, last: int
 ) -> Iterator[tuple[types.CodeType, types.CodeType]]:
+    """Yield the code, old and new, of each function that holds a changed line."""
     before, after = _nested(old), _nested(new)
     if [code.co_name for code in before] != [code.co_name for code in after]:
         raise Refused("the functions of the file differ")
@@ -75,6 +90,8 @@ def _changed(
 
 
 class Server:
+    """The process every fork comes from."""
+
     def __init__(self, install: Callable[[str, str, str], None]) -> None:
         self.install = install
         self.socket = os.environ["TOOWEAK_SERVE"]
@@ -106,11 +123,13 @@ class Server:
         return sys.monitoring.DISABLE
 
     def note_files(self) -> None:
+        """Remember whether the project opened a file since the last look, and forget which."""
         now = _files()
         self.opened = self.opened or not now <= self.known
         self.known = now
 
     def allow_files(self) -> None:
+        """Take the unnamed files open now, those pytest captures output in, as its own."""
         self.opened = self.opened or not _files(unnamed=False) <= self.known
         self.known = _files()
 
@@ -121,6 +140,7 @@ class Server:
             self.tool = None
 
     def refusal(self, session: pytest.Session) -> str | None:
+        """Return why no fork of this process can stand for a new one."""
         self.note_files()
         threads = len(sys._current_frames())
         with contextlib.suppress(OSError):
@@ -138,6 +158,14 @@ class Server:
         return None
 
     def requests(self) -> Iterator[Request]:
+        """
+        Yield, in each fork, the request it must answer; end in the server once tooweak hangs up.
+
+        A fork leads its own process group, whose processes die with it, and waits until tooweak
+        answers that it knows its PID: a killed server leaves no fork behind. The group is killed
+        before the fork is reaped, so its PID cannot belong to another; macOS lacks `waitid` before
+        Python 3.13, and there it is reaped first.
+        """
         import socket
 
         client = socket.socket(socket.AF_UNIX)
@@ -185,6 +213,7 @@ class Server:
             os.write(stream, b"%d\n" % os.waitstatus_to_exitcode(status))
 
     def _find_holders(self) -> dict[str, list[tuple[object, types.CodeType]]]:
+        """Return the functions and suspended generators of each watched file, with their code."""
         if gc.get_freeze_count():
             gc.unfreeze()
         found: dict[str, list[tuple[object, types.CodeType]]] = {}
@@ -198,6 +227,13 @@ class Server:
         return found
 
     def mutate(self, target: str, patch: str, marks: str, span: tuple[int, int]) -> bool:
+        """
+        Run the text of `patch` in place of `target`; return whether loaded code was changed.
+
+        Every function made from the changed lines gets its new code. Later imports and reloads get
+        the text as in a new process, and so do child interpreters, from the file `TOOWEAK_FORK`
+        names until the fork ends: the environment stays as the project saw it before.
+        """
         first, last = span
         ran = self.ran.get(target)
         if ran and any(first <= line <= last for line in ran):
@@ -210,6 +246,12 @@ class Server:
         return bool(ran)
 
     def _swap(self, target: str, patch: str, first: int, last: int) -> None:
+        """
+        Give the functions of `target` their new code.
+
+        Old code this misses makes a mutation look unnoticed, which a new process always checks;
+        what could make it look noticed is refused.
+        """
         with open(target, "rb") as file:
             source = file.read()
         with open(patch, "rb") as file:
@@ -234,6 +276,12 @@ class Server:
 
 
 def leave(session: pytest.Session, write: Callable[[], None], shared: Path | None) -> NoReturn:
+    """
+    End a fork: tear the fixtures down, call `write` and exit without the hooks that end pytest.
+
+    A `tmp_path` root made in the fork goes with it. An error leaves no record, so a new process
+    decides.
+    """
     code = 3
     try:
         session._setupstate.teardown_exact(None)
@@ -247,10 +295,12 @@ def leave(session: pytest.Session, write: Callable[[], None], shared: Path | Non
 
 
 def base_temporary(session: pytest.Session) -> Path | None:
+    """Return pytest's root of `tmp_path` directories if it is made already."""
     return getattr(getattr(session.config, "_tmp_path_factory", None), "_basetemp", None)
 
 
 def own_temporary(session: pytest.Session, shared: Path | None) -> Path | None:
+    """Return the root of `tmp_path` directories if pytest numbered it in this fork, not one a user or a plugin named."""
     made = base_temporary(session)
     factory = getattr(session.config, "_tmp_path_factory", None)
     if made is None or made == shared or getattr(factory, "_given_basetemp", None) is not None:

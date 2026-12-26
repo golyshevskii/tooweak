@@ -1,3 +1,5 @@
+"""`corpus/proxy.py`: only `CONNECT` on port 443 to a listed host with a global address goes through."""
+
 from __future__ import annotations
 
 import asyncio

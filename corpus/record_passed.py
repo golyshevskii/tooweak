@@ -1,3 +1,11 @@
+"""
+A pytest plugin that writes the node ids tooweak counts as passed, one `repr` per line and sorted, to `RECORD_PASSED`.
+
+A test passes when its call passed, it was not an xfail and no phase failed. The variable is removed
+before any test runs, so the project's tests and their nested pytest sessions never see it; with
+xdist, the reports of the workers reach this plugin in the main process.
+"""
+
 from __future__ import annotations
 
 import os
@@ -8,6 +16,8 @@ if TYPE_CHECKING:
 
 
 class Recorder:
+    """Collects the tests whose call passed and those with a failed phase."""
+
     def __init__(self, path: str) -> None:
         self.path = path
         self.passed: set[str] = set()

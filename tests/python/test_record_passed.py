@@ -1,3 +1,5 @@
+"""`corpus/record_passed.py`: the passed tests that make a record's fingerprint, and only those."""
+
 from __future__ import annotations
 
 from pathlib import Path

@@ -1,3 +1,5 @@
+"""`scripts/compare.py`: the before/after report of two verdicts files, run as the owner runs it."""
+
 from __future__ import annotations
 
 import subprocess

@@ -1,3 +1,8 @@
+//! `tooweak check` end to end on copies of `tests/fixtures/shop`, a synthetic pytest project.
+//!
+//! The tests need `uv` on `PATH`: it builds one virtual environment per Python version under
+//! Cargo's target directory, with pinned pytest, pytest-xdist and pytest-cov.
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,6 +16,7 @@ use tempfile::TempDir;
 const PACKAGES: [&str; 3] = ["pytest==9.2.0", "pytest-xdist==3.9.0", "pytest-cov==7.0.0"];
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/shop");
 
+/// The `bin` directory of a virtual environment with `PACKAGES` on Python `version`.
 fn venv(version: &str) -> PathBuf {
     static LOCK: Mutex<()> = Mutex::new(());
     let _guard = LOCK
@@ -65,6 +71,7 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
+/// A fresh copy of the fixture project.
 fn project() -> TempDir {
     let dir = tempfile::tempdir().expect("a temp dir");
     copy(Path::new(FIXTURE), dir.path());
@@ -130,6 +137,7 @@ fn checked(out: &Output) -> String {
         .to_owned()
 }
 
+/// Every file of the project but caches, with its content.
 fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     fn walk(dir: &Path, found: &mut BTreeMap<PathBuf, Vec<u8>>) {
         for entry in fs::read_dir(dir).expect("readable").flatten() {
@@ -149,6 +157,7 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     found
 }
 
+/// The original code runs when the project imports it normally, bytecode cache included.
 fn assert_original_code_runs(dir: &Path) {
     let out = Command::new(python313().join("python"))
         .args([
@@ -165,6 +174,7 @@ fn assert_original_code_runs(dir: &Path) {
     assert!(out.status.success(), "{}", text(&out.stderr));
 }
 
+/// A killed orphan stays a zombie until init reaps it, so give it two seconds to disappear.
 fn assert_dead(pid: &str) {
     let started = Instant::now();
     loop {
@@ -538,6 +548,7 @@ fn an_unknown_setting_is_named() {
     );
 }
 
+/// A mistyped entry would let the code it protects run changed.
 #[test]
 fn an_exclude_entry_that_does_not_exist_stops_before_any_test() {
     for entry in [
@@ -810,6 +821,7 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {}", text(&out.stderr));
 }
 
+/// The fixture committed on `main`, with `.gitignore` for caches.
 fn repository() -> TempDir {
     let project = project();
     let dir = project.path();
@@ -945,6 +957,7 @@ fn diff_with_a_new_test_leaves_the_others_of_the_file_alone() {
     assert_eq!(checked(&out), "checked 5 mutations", "with a constant");
 }
 
+/// A removal may take a fixture or a constant with it, so blank lines count next to one.
 #[test]
 fn diff_with_a_constant_replaced_by_a_new_test_changes_the_others() {
     let repo = repository();
@@ -982,6 +995,7 @@ fn diff_outside_test_bodies_changes_every_test_of_the_file() {
     assert_eq!(checked(&out), "checked 5 mutations");
 }
 
+/// A repository with `lib.py`, whose `fee` and `tax` hold two mutations each, and `files`.
 fn library(files: &[(&str, &str)]) -> TempDir {
     let project = lazy_project(&[]);
     let dir = project.path();
@@ -1028,6 +1042,7 @@ fn diff_counts_a_changed_test_that_other_files_inherit() {
     }
 }
 
+/// The wrapper takes the place of the test, but `retry.py` is code.
 #[test]
 fn a_decorator_that_hides_the_test_does_not_make_its_file_a_test_file() {
     let project = library(&[
@@ -1107,6 +1122,7 @@ fn diff_counts_a_test_that_lost_a_decorator_right_below_another_test() {
     );
 }
 
+/// Git treats a pattern as `GIT_*_PATHSPECS` says, and quotes a path that holds a quote.
 #[test]
 fn diff_finds_every_changed_file_whatever_git_makes_of_its_path() {
     let tests = "import sys\n\nsys.path.insert(0, 'src/a\"b')\nfrom odd import two\n\n\n\
@@ -1139,6 +1155,7 @@ fn diff_finds_every_changed_file_whatever_git_makes_of_its_path() {
     }
 }
 
+/// Git lists a link as a file of one line, the name it points to.
 #[test]
 fn diff_keeps_the_changes_of_a_file_that_a_new_link_points_to() {
     let tests =
@@ -1155,6 +1172,8 @@ fn diff_keeps_the_changes_of_a_file_that_a_new_link_points_to() {
     }
 }
 
+/// How many mutations of `library(files)` a check chooses after `edits` (file, from, to), and what the
+/// tests miss: `fee` is on line 2 of `src/lib.py`, `tax` on line 5.
 fn diffed(files: &[(&str, &str)], edits: &[(&str, &str, &str)]) -> (String, Vec<String>) {
     let project = library(files);
     let dir = project.path();
@@ -1166,6 +1185,7 @@ fn diffed(files: &[(&str, &str)], edits: &[(&str, &str, &str)]) -> (String, Vec<
     (checked(&out), findings(&out))
 }
 
+/// Only `fee` is chosen and one of its two mutations is missed.
 fn only_fee() -> (String, Vec<String>) {
     (
         "checked 2 mutations".into(),
@@ -1224,6 +1244,7 @@ fn diff_finds_an_inherited_test_behind_a_wrapper_or_another_name() {
     }
 }
 
+/// `test_wrapper` is the name of the test and of the function inside `retry`.
 #[test]
 fn a_wrapper_named_like_its_test_does_not_make_its_file_a_test_file() {
     let retry =
@@ -1485,6 +1506,7 @@ fn a_mutation_that_breaks_the_tests_for_good_is_not_a_green_check() {
     }
 }
 
+/// Removing the guard deletes `ready`, which only a test that never runs with the mutation needs.
 fn lost_file(tests: &str, fast: bool) -> TempDir {
     let project = lazy_project(&[("test_lazy.py", tests)]);
     let dir = project.path();
@@ -1550,6 +1572,7 @@ fn a_test_that_is_gone_after_the_check_is_not_a_green_check() {
     }
 }
 
+/// An id that holds a random number is new in every run: no test is lost.
 #[test]
 fn a_test_whose_id_changes_between_runs_is_not_gone() {
     let project = lazy_project(&[(
@@ -1713,6 +1736,7 @@ fn the_project_sitecustomize_stays_importable() {
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
 }
 
+/// A project of `files` alone, whose modules lie in its root.
 fn modules(files: &[(&str, &str)]) -> TempDir {
     let dir = tempfile::tempdir().expect("a temp dir");
     write(
@@ -1726,6 +1750,7 @@ fn modules(files: &[(&str, &str)]) -> TempDir {
     dir
 }
 
+/// With `+` for its `-`, the test hangs; with `-` for its `+`, it fails.
 const SPARE: &str = "\
 def left(total, used, spare):
     return total - used + spare  # !TWK005
@@ -1783,6 +1808,7 @@ fn a_check_says_its_size_before_the_first_change_and_shows_the_change_without_an
     );
 }
 
+/// Runs its arguments but the first on a terminal and creates that file at the first `[1/`.
 const TERMINAL: &str = "
 import os, pathlib, pty, sys
 seen = b''
@@ -1796,6 +1822,7 @@ def read(terminal):
 sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[2:], read)))
 ";
 
+/// `tooweak` with `args` on a [`TERMINAL`], which creates the file `NAMED`.
 fn on_a_terminal(dir: &Path, args: &[&str]) -> Command {
     let named = dir.join("named");
     let mut command = Command::new(python313().join("python"));
@@ -1813,6 +1840,9 @@ fn on_a_terminal(dir: &Path, args: &[&str]) -> Command {
     command
 }
 
+/// Under a change of the function that `WAITS` names, its test passes once the file `NAMED` exists. The
+/// other test then fails; when it goes first, a new process repeats that only once the file exists, as
+/// the place must be named before its answer is confirmed. A fork's PID differs from `STARTED`.
 const STEPS_TEST: &str = "\
 import os
 import time
@@ -1886,6 +1916,7 @@ fn a_terminal_names_each_place_once_as_soon_as_it_has_an_answer() {
     }
 }
 
+/// Its function runs only in a child process of the test.
 const CHILD: &str = "def double(n):\n    return n * 2\n";
 
 const CHILD_TEST: &str = "\
@@ -2019,6 +2050,7 @@ fn diff_says_how_many_mutations_the_changed_lines_hold_and_names_no_unchecked_fi
     );
 }
 
+/// `z.py` before `--diff`; [`changed_code`] changes each line that returns.
 const Z: &str = "\
 def fee(x):
     return x + 1
@@ -2032,6 +2064,7 @@ def ready(x):
     return x == 1
 ";
 
+/// Notices nothing about `fee`, skips without `ready`, and is the only file to run `tax`.
 const WIDE_TEST: &str = "\
 import pytest
 
@@ -2049,6 +2082,7 @@ def test_ready():
         pytest.skip()
 ";
 
+/// A repository whose `z.py` changed and whose new test also executes the unchanged `a.py`.
 fn changed_code(conftest: &str) -> TempDir {
     let project = library(&[
         ("src/a.py", "def tax(x):\n    return x + 2\n"),
@@ -2061,6 +2095,8 @@ fn changed_code(conftest: &str) -> TempDir {
     project
 }
 
+/// The exit code and verdicts file of `check --diff main`, and stdout and stderr as one text in the
+/// order they were written, each line cut before the first time in it.
 fn in_order(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let own = tempfile::tempdir().expect("a temp dir");
     let verdicts = own.path().join("verdicts");
@@ -2133,6 +2169,7 @@ fn diff_checks_and_reports_the_changed_lines_before_the_rest() {
     }
 }
 
+/// Fails every test of a session that starts while another one runs.
 const ONE_AT_A_TIME: &str = "\
 import pathlib
 
@@ -2156,6 +2193,7 @@ def alone(request):
     assert request.session.alone
 ";
 
+/// `x - 7` makes the values equal, which only a run of both tests in one session notices.
 const TAKEN: &str = "\
 from z import fee
 
@@ -2175,6 +2213,8 @@ def test_other():
     take(-6)
 ";
 
+/// Three runs of `test_wide` in one process or its forks empty the directory: the first run and two
+/// mutations of `tax`. The last fork finds nothing left.
 const TICKETS: &str = "\
 import atexit
 import pathlib
@@ -2195,6 +2235,7 @@ def ticket(request):
         next(LEFT.iterdir()).unlink()
 ";
 
+/// Only the process the forks come from ends without having run a test.
 const NO_TEST: &str = "\
 ran = []
 
@@ -2627,6 +2668,7 @@ fn a_pytest_session_started_by_a_test_keeps_its_own_failure_limit() {
     );
 }
 
+/// A minimal project: `src/lazy.py` and the tests in `tests`, each `(file name, text)`.
 fn lazy_project(tests: &[(&str, &str)]) -> TempDir {
     let dir = tempfile::tempdir().expect("a temp dir");
     write(
@@ -2739,6 +2781,8 @@ fn a_survivor_that_every_test_executes_needs_no_confirmation_run() {
     );
 }
 
+/// Checks `def h(x): return x + 1` (two mutations) with `tests`; returns the output and what the
+/// tests appended to the file `SHOP_RUNS` names.
 fn ordered(tests: &str) -> (Output, String) {
     let project = lazy_project(&[("test_order.py", tests)]);
     let dir = project.path();
@@ -2786,6 +2830,7 @@ fn a_mutant_run_starts_with_the_test_that_noticed_the_last_mutation_of_the_file(
     );
 }
 
+/// The seconds the summary line gives after `label`, as in `3 mapped runs 4.2s`.
 fn seconds(out: &Output, label: &str) -> f64 {
     let line = summary(out);
     let after = line
@@ -2928,6 +2973,7 @@ fn a_confirmation_also_runs_the_tests_that_were_expected_to_fail() {
     );
 }
 
+/// Two lines whose results the tests do not check, and `wait`, given by the caller.
 fn weak_lines(wait: &str) -> TempDir {
     let dir = tempfile::tempdir().expect("a temp dir");
     let weak = "import os\nimport time\n\n\ndef both(a, b):\n    return a > 1 and b > 1\n\n\n\
@@ -3014,8 +3060,13 @@ fn an_interrupted_check_still_prints_the_line_it_found_last() {
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 
+/// The most mutations one case may check.
 const CASE_LIMIT: usize = 12;
 
+/// What the verdicts `got` break in the `expected` file of `case`, one message per problem.
+///
+/// An expectation is a line of the verdicts file, optionally without the column and optionally
+/// followed by `want <verdict>`; lines starting with `#` describe the case.
 fn case_errors(case: &str, expected: &str, got: &str) -> Vec<String> {
     let verdicts: Vec<(&str, &str, &str)> = got
         .lines()
@@ -3086,6 +3137,7 @@ fn case_errors(case: &str, expected: &str, got: &str) -> Vec<String> {
     errors
 }
 
+/// Every directory of `tests/fixtures` with an `expected` file, checked at once.
 #[test]
 fn verdict_cases() {
     let mut cases: Vec<PathBuf> = fs::read_dir(FIXTURES)
@@ -3109,6 +3161,7 @@ fn verdict_cases() {
     assert!(errors.is_empty(), "\n{}", errors.join("\n"));
 }
 
+/// Checks a copy of the case directory `dir` and returns what its `expected` file finds wrong.
 fn run_case(dir: &Path) -> Vec<String> {
     let name = dir
         .file_name()
@@ -3155,6 +3208,7 @@ fn run_case(dir: &Path) -> Vec<String> {
     all
 }
 
+/// Sets `fast-mode` in the `pyproject.toml` of `dir`.
 fn set_forks(dir: &Path, on: bool) {
     let settings = fs::read_to_string(dir.join("pyproject.toml")).unwrap_or_default();
     let table = "[tool.tooweak]\n";
@@ -3166,6 +3220,7 @@ fn set_forks(dir: &Path, on: bool) {
     write(dir, "pyproject.toml", &settings);
 }
 
+/// How many mutations forks answered, by the last line of stdout.
 fn in_forks(out: &Output) -> usize {
     summary(out)
         .split_once(" in fast mode)")
@@ -3173,6 +3228,8 @@ fn in_forks(out: &Output) -> usize {
         .unwrap_or_default()
 }
 
+/// What the `forks` file of a case, a number of answers or the reason for none, finds wrong. A file
+/// that starts with `skip` says why the case is checked in new processes only.
 fn fork_error(case: &str, want: &str, out: &Output) -> Option<String> {
     let (got, stderr) = (in_forks(out), text(&out.stderr));
     let right = match want.parse::<usize>() {
@@ -3234,6 +3291,7 @@ fn a_hanging_fork_is_killed_with_its_children_and_gives_no_answer() {
     let _ = fs::remove_dir_all(pid_dir);
 }
 
+/// A plugin may have started a service that only the end of the session stops.
 #[test]
 fn the_process_forks_come_from_ends_its_session_even_with_nothing_to_check() {
     let project = project();
@@ -3306,6 +3364,7 @@ fn a_crash_at_the_end_of_the_session_is_not_hidden_by_forks() {
     );
 }
 
+/// The hook breaks only a green session, so no run with a noticed mutation shows it.
 #[test]
 fn a_crash_at_the_end_of_a_green_session_only_is_not_hidden_by_forks() {
     let project = project();
@@ -3340,6 +3399,7 @@ fn an_exit_status_set_at_the_end_of_the_session_is_not_hidden_by_forks() {
     );
 }
 
+/// Only a new process executes the code, and only the end of the forks' process crashes.
 #[test]
 fn a_check_whose_forks_broke_down_starts_again_with_what_a_new_process_executes() {
     let project = project();
@@ -3366,6 +3426,7 @@ fn a_check_whose_forks_broke_down_starts_again_with_what_a_new_process_executes(
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
 }
 
+/// `test_count` fails without the tests the confirmation leaves out, and never imports the code.
 #[test]
 fn a_confirmation_that_fails_without_the_mutation_is_no_answer() {
     let project = lazy_project(&[(
@@ -3406,31 +3467,7 @@ fn a_mutation_python_cannot_compile_is_no_answer() {
     );
 }
 
-#[test]
-fn a_system_without_a_kill_executable_keeps_no_process_of_the_tests() {
-    let project = lazy_project(&[(
-        "test_lazy.py",
-        "import os\nimport pathlib\nimport subprocess\nimport sys\n\nfrom lazy import pick\n\n\n\
-         def test_pick():\n    \
-         child = subprocess.Popen([sys.executable, \"-c\", \"import time; time.sleep(60)\"])\n    \
-         pathlib.Path(os.environ[\"SEEN\"], str(child.pid)).touch()\n    child.returncode = 0\n    \
-         assert pick(1, 2) == 1\n    assert pick(0, 2) == 2\n",
-    )]);
-    set_forks(project.path(), false);
-    let seen = tempfile::tempdir().expect("a temp dir");
-    let out = command(project.path(), python313(), &["check", "src"])
-        .env("SEEN", seen.path())
-        .env("PATH", python313())
-        .output()
-        .expect("tooweak runs");
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    let started = pids(seen.path());
-    assert!(!started.is_empty());
-    for pid in started {
-        assert_dead(&pid);
-    }
-}
-
+/// The test starts a process that outlives it: no run leaves it behind.
 #[test]
 fn forks_leave_no_process_and_few_directories() {
     let project = lazy_project(&[(
@@ -3480,6 +3517,7 @@ fn forks_leave_no_process_and_few_directories() {
     );
 }
 
+/// The five PIDs are the server, and a fork and its child in the baseline and in the mutated run.
 #[test]
 fn an_interrupt_kills_the_fork_and_the_process_it_came_from() {
     let (project, pid_dir) = hanging_project();

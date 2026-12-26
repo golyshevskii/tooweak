@@ -1,14 +1,24 @@
+//! What changed since the merge base of a revision and `HEAD`, through the `git` executable.
+//!
+//! The working tree is compared with the merge base, so uncommitted edits count. An untracked
+//! file that git does not ignore is changed in full. A hunk that only deletes lines leaves a
+//! deletion point at the line before it, so a test that lost an `assert` still counts as changed.
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The changed Python files of a repository.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Changes {
+    /// The files that still exist, by canonical path.
     pub(crate) files: BTreeMap<PathBuf, FileChanges>,
+    /// Whether a file was deleted.
     deleted: bool,
 }
 
 impl Changes {
+    /// Why there is nothing to check, if so.
     pub(crate) fn nothing(&self) -> Option<&'static str> {
         match (self.files.is_empty(), self.deleted) {
             (false, _) => None,
@@ -18,14 +28,20 @@ impl Changes {
     }
 }
 
+/// The changes of one file, in the new version's 1-based lines.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct FileChanges {
+    /// Inclusive ranges of added or modified lines. Where text came and nothing went, the blank lines
+    /// around it are left out: a new test does not change its neighbours.
     pub(crate) lines: Vec<(u32, u32)>,
+    /// Lines after which lines were deleted; `0` means before the first line.
     pub(crate) deleted_after: Vec<u32>,
+    /// Lines from which on the first function lost a decorator.
     pub(crate) undecorated: Vec<u32>,
 }
 
 impl FileChanges {
+    /// Whether a change touches the inclusive line range `span`.
     pub(crate) fn touches(&self, span: (u32, u32), with_deletions: bool) -> bool {
         self.lines
             .iter()
@@ -37,6 +53,7 @@ impl FileChanges {
                     .any(|&line| span.0 <= line.max(1) && line.max(1) <= span.1))
     }
 
+    /// The changed ranges and, as one line each, the places of deletions.
     pub(crate) fn ranges(&self) -> impl Iterator<Item = (u32, u32)> {
         let deleted = self.deleted_after.iter().map(|&line| line.max(1));
         self.lines
@@ -45,12 +62,18 @@ impl FileChanges {
             .chain(deleted.map(|line| (line, line)))
     }
 
+    /// Whether a change lies in none of the inclusive line ranges `spans`.
     pub(crate) fn outside(&self, spans: &[(u32, u32)]) -> bool {
         self.ranges()
             .any(|(first, last)| !spans.iter().any(|span| span.0 <= first && last <= span.1))
     }
 }
 
+/// The changed `.py` files.
+///
+/// # Errors
+///
+/// A message when `dir` is not in a git repository, `rev` is unknown, or git fails.
 pub(crate) fn changes(dir: &Path, rev: &str) -> Result<Changes, String> {
     let top = PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?.trim_end());
     let base = git(dir, &["merge-base", rev, "HEAD"]).map_err(|error| {
@@ -115,6 +138,7 @@ pub(crate) fn changes(dir: &Path, rev: &str) -> Result<Changes, String> {
     })
 }
 
+/// The canonical `path`, unless it is a link: git compares the name it holds, not the file behind it.
 fn regular(path: &Path) -> Option<PathBuf> {
     if path.is_symlink() {
         return None;
@@ -142,6 +166,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Each file of a `git diff -U0` with its changes, by the path after `b/`, and whether it deletes one.
 fn parse(diff: &str) -> (Vec<(String, FileChanges)>, bool) {
     let mut files: Vec<(String, FileChanges)> = Vec::new();
     let mut deleted = false;
@@ -209,6 +234,8 @@ fn parse(diff: &str) -> (Vec<(String, FileChanges)>, bool) {
     (files, deleted)
 }
 
+/// The path git wrote as `name`: one with a quote, a backslash or a control character stands in quotes,
+/// with escapes as in C.
 fn unquoted(name: &str) -> String {
     let Some(quoted) = name
         .strip_prefix('"')
@@ -244,6 +271,7 @@ fn unquoted(name: &str) -> String {
     path
 }
 
+/// `start[,count]` of one side of a hunk header; the count defaults to one.
 fn range(text: &str) -> Option<(u32, u32)> {
     let (start, count) = text.split_once(',').unwrap_or((text, "1"));
     Some((start.parse().ok()?, count.parse().ok()?))

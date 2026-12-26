@@ -21,4 +21,5 @@ def parse(value):
 
 
 def fail():
+    """Raise below the call that is removed, in a function that the change does not touch."""
     raise ValueError("negative")

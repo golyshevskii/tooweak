@@ -1,3 +1,11 @@
+"""
+The only way out of a preparation container: `CONNECT` on port 443 to a host named on the command line.
+
+A host that resolves to an address which is not global (private, loopback, link-local, the Docker host)
+is refused after resolution, so a listed name cannot be pointed inside the network. Every refusal is
+printed. Usage: `python proxy.py HOST...`; it listens on port 3128.
+"""
+
 from __future__ import annotations
 
 import asyncio

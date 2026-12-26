@@ -1,3 +1,9 @@
+//! The ten mutation rules `TWK001`–`TWK010`.
+//!
+//! A mutation replaces one byte range of a source file. Its span is the node whose lines decide
+//! whether a test executed it. A `# !TWK0NN` comment at the end of the line or alone on the line
+//! above switches rule `TWK0NN` off for that line.
+
 use std::collections::HashMap;
 use std::fmt;
 
@@ -29,23 +35,31 @@ impl fmt::Display for Rule {
     }
 }
 
+/// One change to one file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Mutation {
     pub(crate) rule: Rule,
     pub(crate) start: usize,
     pub(crate) end: usize,
     pub(crate) replacement: String,
+    /// The 1-based line of `start`.
     pub(crate) line: u32,
+    /// The 1-based column of `start`, in characters, as Python counts lines.
     pub(crate) column: u32,
+    /// The 1-based first and last lines of the node a test must execute.
     pub(crate) span: (u32, u32),
+    /// Whether it is in the body of a function or a lambda, which runs only when called.
     pub(crate) in_function: bool,
 }
 
 impl Mutation {
+    /// The changed text to show, where a change of several lines moves the ones below it.
     pub(crate) fn apply(&self, source: &str) -> String {
         self.with(source, "")
     }
 
+    /// The changed text to run: every other line keeps its number, as code and tests may compare one
+    /// with the file. A continued line can stand between any two tokens, but not end the file.
     pub(crate) fn run(&self, source: &str) -> String {
         let lines = |text: &str| text.matches('\n').count();
         let lost = lines(&source[self.start..self.end]) - lines(&self.replacement);
@@ -66,6 +80,11 @@ impl Mutation {
     }
 }
 
+/// Every mutation of `source`, ordered by position and then by rule.
+///
+/// # Errors
+///
+/// The parser's message when `source` is not valid Python.
 pub(crate) fn mutations(source: &str) -> Result<Vec<Mutation>, String> {
     let parsed = parse_module(source).map_err(|error| error.to_string())?;
     let mut finder = Finder {
@@ -91,12 +110,16 @@ pub(crate) fn mutations(source: &str) -> Result<Vec<Mutation>, String> {
     Ok(found)
 }
 
+/// One function of a file, in inclusive line ranges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Function {
+    /// With its decorators.
     pub(crate) whole: (u32, u32),
+    /// Its statements: an import runs the lines above them.
     pub(crate) body: (u32, u32),
 }
 
+/// The functions of `source`, nested ones and methods included; none when it is not valid Python.
 pub(crate) fn functions(source: &str) -> Vec<Function> {
     struct Functions(Vec<(TextRange, TextRange)>);
     impl<'a> Visitor<'a> for Functions {
@@ -130,6 +153,8 @@ pub(crate) fn functions(source: &str) -> Vec<Function> {
     found.0.into_iter().map(function).collect()
 }
 
+/// Keeps the replacement from fusing with its neighbours: `return[1]` must not become `returnNone`,
+/// nor `f"{a or {}}"` the escaped braces of `f"{{}}"`.
 fn separated(source: &str, mut mutation: Mutation) -> Mutation {
     let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
     let before = source[..mutation.start].chars().next_back();
@@ -145,6 +170,8 @@ fn separated(source: &str, mut mutation: Mutation) -> Mutation {
     mutation
 }
 
+/// The rules each line switches off: a trailing comment for its own line, a comment alone on
+/// its line for the next one.
 fn suppressed(source: &str, tokens: &Tokens, index: &LineIndex) -> HashMap<u32, Vec<Rule>> {
     let mut off: HashMap<u32, Vec<Rule>> = HashMap::new();
     for token in tokens
@@ -211,9 +238,11 @@ struct Finder<'a> {
     tokens: &'a Tokens,
     index: LineIndex,
     found: Vec<Mutation>,
+    /// Whether `any` and `all` are the built-in functions in this file.
     quantifiers: bool,
 }
 
+/// Whether anything in the file binds the name `any` or `all`, or may do so by `import *`.
 fn binds_a_quantifier(body: &[Stmt]) -> bool {
     struct Binds(bool);
     impl Binds {
@@ -301,12 +330,14 @@ impl Finder<'_> {
         });
     }
 
+    /// Marks the mutations found from `first` on that lie in the body that starts at `body`.
     fn mark_body(&mut self, first: usize, body: TextSize) {
         for mutation in &mut self.found[first..] {
             mutation.in_function |= mutation.start >= body.to_usize();
         }
     }
 
+    /// The operator tokens between two operands, without parentheses and comments.
     fn operator(&self, left: TextSize, right: TextSize) -> Option<TextRange> {
         let mut inside = self
             .tokens
@@ -321,6 +352,7 @@ impl Finder<'_> {
         Some(first.cover(last))
     }
 
+    /// The start of the first token after `offset` that is not trivia.
     fn next_token(&self, offset: TextSize) -> TextSize {
         self.tokens
             .after(offset)
@@ -396,6 +428,7 @@ impl Finder<'_> {
         }
     }
 
+    /// `any(x)` and `all(x)` with one plain argument.
     fn quantifier(&mut self, call: &ast::ExprCall) {
         let Expr::Name(name) = call.func.as_ref() else {
             return;
@@ -422,6 +455,8 @@ impl Finder<'_> {
     }
 }
 
+/// A logging method called on a logger: a name or an attribute called `logging`, `log` or `logger`
+/// in any case, with or without a leading underscore, or the result of a `getLogger(...)` call.
 fn is_logging(call: &ast::ExprCall) -> bool {
     let Expr::Attribute(attribute) = call.func.as_ref() else {
         return false;
@@ -449,6 +484,8 @@ fn is_logging(call: &ast::ExprCall) -> bool {
         )
 }
 
+/// `False`, `0` or `{}`: a caller that only tests its truth cannot tell it from `None`. Other empty
+/// values stay in the rule: on the public corpus the tests noticed every changed `""` and `()`.
 fn is_false_zero_or_empty_dict(value: &Expr) -> bool {
     match value {
         Expr::BooleanLiteral(literal) => !literal.value,

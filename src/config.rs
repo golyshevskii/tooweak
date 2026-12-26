@@ -1,8 +1,15 @@
+//! `[tool.tooweak]` in the `pyproject.toml` of the directory tooweak runs in.
+//!
+//! `pytest` is the test command as a list of arguments, `exclude` lists paths that are never
+//! mutated, and `fast-mode = false` gives every mutation a new pytest process. No file or no table means
+//! the defaults; any other key is an error that names it.
+
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Config {
     pub(crate) pytest: Vec<String>,
+    /// Canonical once [`load`] returned them.
     pub(crate) exclude: Vec<PathBuf>,
     pub(crate) fast_mode: bool,
 }
@@ -17,6 +24,12 @@ impl Default for Config {
     }
 }
 
+/// Reads `pyproject.toml` in `dir`.
+///
+/// # Errors
+///
+/// A message naming the file and the offending key when the file or the table is malformed, or an
+/// `exclude` entry that does not exist: a mistyped one would protect nothing.
 pub(crate) fn load(dir: &Path) -> Result<Config, String> {
     let path = dir.join("pyproject.toml");
     match std::fs::read_to_string(&path) {
@@ -28,6 +41,8 @@ pub(crate) fn load(dir: &Path) -> Result<Config, String> {
     }
 }
 
+/// `config` with canonical `exclude` paths. The path is looked up as written first: macOS resolves
+/// `file.py/..`, which does not exist.
 fn resolved(dir: &Path, mut config: Config) -> Result<Config, String> {
     for entry in &mut config.exclude {
         let path = dir.join(&*entry);

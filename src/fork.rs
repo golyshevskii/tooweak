@@ -1,3 +1,9 @@
+//! The test command kept alive: it collects the tests once and forks for each request.
+//!
+//! The first request is the baseline. When the plugin finds a fork unsafe, the same process runs
+//! the baseline itself and no [`Server`] is left. The requests and answers are lines on a Unix
+//! socket in the workspace, see `python/_tooweak_fork.py`.
+
 use std::io::{self, BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -9,10 +15,13 @@ use serde::Serialize;
 
 use crate::run::{Dirs, Ended, Mode, Ran, Runner, Stop, kill_group};
 
+/// How long the server may take to end its session, or to report a fork that was killed.
 const PATIENCE: Duration = Duration::from_secs(10);
 
+/// Why no fork answers when the socket closes or stays silent.
 pub(crate) const BROKEN: &str = "the process that forks broke down or hangs";
 
+/// What one fork must do.
 #[derive(Serialize)]
 struct Request<'a> {
     out: &'a Path,
@@ -25,6 +34,7 @@ struct Request<'a> {
     ordered: bool,
 }
 
+/// A mutation for a fork: the text of `target` with it, its lines and the tests to run in order.
 pub(crate) struct Mutant<'a> {
     pub(crate) target: &'a Path,
     pub(crate) text: &'a str,
@@ -32,18 +42,28 @@ pub(crate) struct Mutant<'a> {
     pub(crate) select: &'a [String],
 }
 
+/// The process that forks. Dropped before [`Server::finish`], it is killed with its fork.
 pub(crate) struct Server<'a> {
     runner: &'a Runner<'a>,
     dirs: Dirs,
     stream: BufReader<UnixStream>,
     group: u32,
+    /// The group of the fork that runs now. The fork starts only once this is set, so whatever happens
+    /// next, it is killed with the server.
     fork: Option<u32>,
     exited: Receiver<Option<i32>>,
     ended: bool,
+    /// How long a run without a timeout may print nothing.
     silence: Duration,
 }
 
 impl<'a> Runner<'a> {
+    /// The baseline, in a fork of a process that stays, or without a server in the process itself. The
+    /// fork runs only the tests of `select`, if given, and then does not record the lines. A fork that prints nothing for `silence` hangs and is killed.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Runner::run`].
     pub(crate) fn serve(
         &'a self,
         files: &[PathBuf],
@@ -112,6 +132,11 @@ impl<'a> Runner<'a> {
 }
 
 impl Server<'_> {
+    /// The run of `mutant` in a fork, killed after `timeout`; `None` when the server broke down.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Runner::run`].
     pub(crate) fn mutant(
         &mut self,
         mutant: &Mutant<'_>,
@@ -120,6 +145,11 @@ impl Server<'_> {
         self.ask(Some(mutant), Some(mutant.select), Some(timeout))
     }
 
+    /// The run of `select` in a fork without a mutation, in pytest's order.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Runner::run`].
     pub(crate) fn control(
         &mut self,
         select: &[String],
@@ -179,6 +209,8 @@ impl Server<'_> {
         dirs.ran(ended, started.elapsed()).map(Some).map_err(failed)
     }
 
+    /// The number on the server's next line; `None` when it hung up or `timeout` passed. Without a
+    /// `timeout`, the wait ends once the tests print nothing for [`Server::silence`].
     fn number(&mut self, timeout: Option<Duration>) -> Result<Option<i32>, Stop> {
         let started = Instant::now();
         let mut line = Vec::new();
@@ -214,6 +246,8 @@ impl Server<'_> {
         }
     }
 
+    /// Lets the server end its session, and with it whatever its plugins made; `false` unless it ends
+    /// as a finished session: soon, with exit code `0` or `1` and the plugin's record.
     pub(crate) fn finish(mut self) -> bool {
         let _ = self.stream.get_ref().shutdown(std::net::Shutdown::Both);
         let Ok(code) = self.exited.recv_timeout(PATIENCE) else {
@@ -245,6 +279,7 @@ mod tests {
     use super::*;
     use crate::run::Workspace;
 
+    /// Stands for pytest: its "fork" prints for a second and ends after `argv[1]` seconds.
     const PRINTS: &str = "
 import os, socket, subprocess, sys, time
 fork = subprocess.Popen(['sleep', sys.argv[1]], start_new_session=True)

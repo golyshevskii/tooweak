@@ -1,3 +1,9 @@
+//! One run of the project's test command, with the plugin and, for a mutant, the substitution.
+//!
+//! The command runs in its own process group. A timeout or an interrupt kills the whole group,
+//! so xdist workers and processes the tests started die with it. Both Python files live in a
+//! temporary directory put first on `PYTHONPATH`; it is removed when [`Workspace`] drops.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
@@ -20,11 +26,17 @@ const PLUGIN: &str = include_str!("python/_tooweak_plugin.py");
 const FORK: &str = include_str!("python/_tooweak_fork.py");
 const PLUGIN_MODULE: &str = "_tooweak_plugin";
 
+/// The temporary directory of one tooweak invocation.
 pub(crate) struct Workspace {
     dir: PathBuf,
 }
 
 impl Workspace {
+    /// Creates the directory and writes the Python files into it.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error that stopped it.
     pub(crate) fn new() -> io::Result<Workspace> {
         static CREATED: AtomicUsize = AtomicUsize::new(0);
         let nanos = SystemTime::now()
@@ -46,6 +58,7 @@ impl Workspace {
         self.dir.join(name)
     }
 
+    /// The empty directories of the next run of `kind`, so that runs of two kinds may overlap.
     pub(crate) fn dirs(&self, kind: &str) -> io::Result<Dirs> {
         Ok(Dirs {
             out: self.fresh(&format!("{kind}-out"))?,
@@ -69,14 +82,17 @@ impl Drop for Workspace {
     }
 }
 
+/// Where one run leaves its records, its marks, pytest's cache and its output.
 pub(crate) struct Dirs {
     pub(crate) out: PathBuf,
     pub(crate) marks: PathBuf,
+    /// New for each run: with `--lf`, the failures of the last one would choose the tests of this one.
     pub(crate) cache: PathBuf,
     pub(crate) log: PathBuf,
 }
 
 impl Dirs {
+    /// The run that left them.
     pub(crate) fn ran(&self, ended: Ended, elapsed: Duration) -> io::Result<Ran> {
         let mut ran = collect(&self.out)?;
         ran.ended = Some(ended);
@@ -87,16 +103,20 @@ impl Dirs {
     }
 }
 
+/// Which of the tests pytest collects a run keeps.
 pub(crate) enum Select<'a> {
     All,
+    /// Only these, in this order.
     Only(&'a [String]),
+    /// Every other one, in pytest's order.
     Without(&'a [String]),
 }
 
+/// What one run is for.
 pub(crate) enum Mode<'a> {
-    Map {
-        files: &'a [PathBuf],
-    },
+    /// The baseline: record which lines of `files` each test executes.
+    Map { files: &'a [PathBuf] },
+    /// Serve `text` in place of `target`.
     Mutant {
         target: &'a Path,
         text: &'a str,
@@ -104,18 +124,21 @@ pub(crate) enum Mode<'a> {
     },
 }
 
+/// How the test command ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ended {
     Exited(Option<i32>),
     TimedOut,
 }
 
+/// Why a run produced no result.
 #[derive(Debug)]
 pub(crate) enum Stop {
     Interrupted,
     Failed(String),
 }
 
+/// A test's outcome over all its phases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Outcome {
@@ -126,17 +149,22 @@ pub(crate) enum Outcome {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct TestInfo {
+    /// The file pytest collected the test from.
     pub(crate) path: PathBuf,
+    /// The file that holds its function: another one for an inherited or an imported test.
     pub(crate) defined: PathBuf,
+    /// The lines of the function in `defined`.
     pub(crate) span: Option<(u32, u32)>,
 }
 
 impl TestInfo {
+    /// Whether `path` holds the test or its function.
     pub(crate) fn lies_in(&self, path: &Path) -> bool {
         self.path == path || self.defined == path
     }
 }
 
+/// One process's `<pid>.json`.
 #[derive(Debug, Default, Deserialize)]
 struct Record {
     outcomes: BTreeMap<String, Outcome>,
@@ -147,42 +175,56 @@ struct Record {
     testpaths: Vec<PathBuf>,
     #[serde(default)]
     left_out: usize,
+    /// Whether this process compiled the mutated text.
     #[serde(default)]
     compiled: bool,
     #[serde(default)]
     refused: Option<String>,
 }
 
+/// Every record of one run, merged.
 #[derive(Debug, Default)]
 pub(crate) struct Ran {
     pub(crate) ended: Option<Ended>,
+    /// Whether any process wrote a record: pytest got as far as its session's end.
     pub(crate) recorded: bool,
     pub(crate) outcomes: BTreeMap<String, Outcome>,
+    /// Seconds each test took over its phases, in the baseline.
     pub(crate) durations: BTreeMap<String, f64>,
+    /// Node ids pytest failed to collect.
     pub(crate) errors: Vec<String>,
     pub(crate) lines: BTreeMap<String, BTreeMap<PathBuf, BTreeSet<u32>>>,
     pub(crate) tests: BTreeMap<String, TestInfo>,
     pub(crate) testpaths: BTreeSet<PathBuf>,
+    /// How many of the tests pytest collected [`Select`] left out.
     pub(crate) left_out: usize,
+    /// Whether some process compiled the mutated text.
     pub(crate) compiled: bool,
+    /// Whether a process that failed to collect compiled the mutated text itself.
     pub(crate) errors_compiled: bool,
     pub(crate) elapsed: Duration,
+    /// The last lines of the command's combined output.
     pub(crate) output: String,
+    /// Why no fork may check the mutation or, in the baseline, the project.
     pub(crate) refused: Option<String>,
+    /// Why the first record that did not parse was rejected.
     pub(crate) unreadable: Option<String>,
 }
 
 impl Ran {
+    /// Whether pytest ended on its own with exit code `0` or `1`: tests ran, some may have failed.
     pub(crate) fn completed(&self) -> bool {
         matches!(self.ended, Some(Ended::Exited(Some(0 | 1))))
     }
 
+    /// Whether pytest ended on its own and each of `tests` passed.
     pub(crate) fn passed(&self, tests: &[String]) -> bool {
         let passes = |test| self.outcomes.get(test) == Some(&Outcome::Passed);
         self.completed() && tests.iter().all(passes)
     }
 }
 
+/// Runs the project's test command.
 pub(crate) struct Runner<'a> {
     pub(crate) command: &'a [String],
     pub(crate) dir: &'a Path,
@@ -191,6 +233,12 @@ pub(crate) struct Runner<'a> {
 }
 
 impl Runner<'_> {
+    /// One run of the command in `mode`, killed after `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// [`Stop::Interrupted`] after a signal, once the process group is dead;
+    /// [`Stop::Failed`] when the command or the workspace cannot be used.
     pub(crate) fn run(&self, mode: &Mode<'_>, timeout: Option<Duration>) -> Result<Ran, Stop> {
         if self.interrupted.load(Ordering::Relaxed) {
             return Err(Stop::Interrupted);
@@ -202,6 +250,7 @@ impl Runner<'_> {
             .map_err(|error| Stop::Failed(error.to_string()))
     }
 
+    /// The command of one run in `mode`, with its environment, and the directories it uses.
     pub(crate) fn command(&self, mode: &Mode<'_>, kind: &str) -> Result<(Command, Dirs), Stop> {
         let failed = |error: io::Error| Stop::Failed(error.to_string());
         let dirs = self.workspace.dirs(kind).map_err(failed)?;
@@ -267,6 +316,8 @@ impl Runner<'_> {
         Ok((command, dirs))
     }
 
+    /// Starts `command`: the id of its process group and, once it ends, its exit code. What the tests
+    /// left running in the group is killed then, or every mutation would leave another copy.
     pub(crate) fn spawn(
         &self,
         command: &mut Command,
@@ -311,6 +362,8 @@ impl Runner<'_> {
     }
 }
 
+/// `SIGKILL` to every process in the group led by `group`, through the shell's built-in `kill`:
+/// a slim image may have no `kill` executable, and `PATH` may not reach one.
 pub(crate) fn kill_group(group: u32) {
     let _ = Command::new("/bin/sh")
         .args(["-c", "kill -KILL \"-$1\"", "sh", &group.to_string()])
@@ -343,6 +396,7 @@ fn lines<'a>(items: impl Iterator<Item = impl AsRef<str> + 'a>) -> String {
     })
 }
 
+/// The last `count` lines within the last 64 KiB of the file at `path`.
 fn tail(path: &Path, count: usize) -> io::Result<String> {
     let mut file = fs::File::open(path)?;
     let length = file.metadata()?.len();
@@ -397,6 +451,7 @@ mod tests {
         vec!["sh".into(), "-c".into(), script.into()]
     }
 
+    /// Whether `pid` still exists two seconds on: a killed orphan stays a zombie until init reaps it.
     fn alive(pid: &str) -> bool {
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(2) {

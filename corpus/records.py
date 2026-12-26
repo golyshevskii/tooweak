@@ -1,3 +1,10 @@
+"""
+The pinned records of the public corpus, read from `corpus.json` and `locks/`, and the records a run takes.
+
+A record is one public project at one approved pull request: the merge commit is the head, its first
+parent the base. Its lock lists every package of the test environment as a hashed PyPI version.
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -16,15 +23,18 @@ SETS = ("reference", "random", "full")
 
 
 def slug(repository: str) -> str:
+    """Return the name of a repository's files and volume: `owner/Name` gives `owner-name`."""
     return re.sub(r"[^a-z0-9]", "-", repository.lower())
 
 
 class Invalid(Exception):
-    pass
+    """A corpus file that breaks the rules of the corpus."""
 
 
 @dataclass(frozen=True)
 class Record:
+    """One project at one pull request."""
+
     repository: str
     role: str
     kind: str
@@ -49,6 +59,7 @@ class Record:
 
 
 def checked(item: dict[str, Any], root: Path) -> Record:
+    """Return the record of one `corpus.json` entry, or raise `Invalid` naming what is wrong."""
     name = item.get("repository", "?")
     wanted = {field.name for field in fields(Record)} - {"root"}
     if item.keys() != wanted:
@@ -80,6 +91,7 @@ def checked(item: dict[str, Any], root: Path) -> Record:
 
 
 def load(path: Path = HERE / "corpus.json") -> list[Record]:
+    """Return the records of `path` in their order, or raise `Invalid`."""
     records = [checked(item, path.parent) for item in json.loads(path.read_text(encoding="utf-8"))]
     seen: set[str] = set()
     for record in records:
@@ -96,11 +108,13 @@ def load(path: Path = HERE / "corpus.json") -> list[Record]:
 
 
 def results(path: Path) -> Path:
+    """Return the directory of record files that `path` stands for: the attempt a run used, or `path` itself."""
     summary = path / "run.json"
     return path / json.loads(summary.read_text(encoding="utf-8"))["used"] if summary.is_file() else path
 
 
 def chosen(records: list[Record], name: str, commit: str) -> list[Record]:
+    """Return the records of the set `name`; the random five are the lowest hashes of `<commit>:<repository>`."""
     if name == "full":
         return records
     if name == "reference":
