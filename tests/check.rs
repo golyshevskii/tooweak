@@ -2060,11 +2060,11 @@ fn diff_names_the_changed_lines_in_functions_that_no_passing_test_ran() {
                   raise ValueError(days)\n    return paid * 2 - 5\n";
     let old = fs::read_to_string(dir.join("src/lib.py")).expect("readable");
     write(dir, "src/lib.py", &(old + refund));
-    let many = format!(
-        "def many(x):\n{}    return x\n",
-        "    x = x + 1\n".repeat(7)
-    );
-    write(dir, "src/many.py", &many);
+    for (name, sums) in [("many", 7), ("five", 4)] {
+        let sums = "    x = x + 1\n".repeat(sums);
+        let code = format!("def {name}(x):\n{sums}    return x\n");
+        write(dir, &format!("src/{name}.py"), &code);
+    }
     let warned = |args: &[&str]| {
         let out = tooweak(dir, args);
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
@@ -2077,14 +2077,14 @@ fn diff_names_the_changed_lines_in_functions_that_no_passing_test_ran() {
     for more in BOTH {
         assert_eq!(
             warned(&[&["check", "--diff", "main"], more].concat()),
-            ["src/many.py:2, 3, 4, 5, 6, ..., src/lib.py:13, 15"],
+            ["src/many.py:2, 3, 4, 5, 6, ..., src/five.py:2, 3, 4, 5, 6, src/lib.py:13, 15"],
             "neither the constant nor the old `tax`"
         );
     }
     assert!(warned(&["check"]).is_empty());
 
-    let test = "import pytest\n\nfrom lib import refund\nfrom many import many\n\n\ndef test_new():\n    \
-                assert (refund(4, 30), many(0)) == (3, 7)\n    with pytest.raises(ValueError):\n        \
+    let test = "import pytest\n\nfrom five import five\nfrom lib import refund\nfrom many import many\n\n\ndef test_new():\n    \
+                assert (refund(4, 30), many(0), five(0)) == (3, 7, 4)\n    with pytest.raises(ValueError):\n        \
                 refund(4, 31)\n";
     write(dir, "tests/test_new.py", test);
     assert!(warned(&["check", "--diff", "main"]).is_empty());
