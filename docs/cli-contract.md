@@ -1,7 +1,7 @@
 # `tooweak check`
 
 ```console
-$ tooweak check [--diff <rev>] [--jobs <n>] [PATH...]
+$ tooweak check [--diff <rev> [--diff-only]] [--jobs <n>] [PATH...]
 ```
 
 Runs your tests once, then changes one expression at a time, reruns the tests that executed it and
@@ -20,8 +20,8 @@ Every Python file under the current directory, or under `PATH`, that the tests e
 - files that are not UTF-8 or do not parse: stderr warns.
 
 `--diff <rev>` checks the lines changed since the merge base of `<rev>` and `HEAD` first, then the
-lines that changed or new tests execute. Uncommitted and untracked files count.
-
+lines that changed or new tests execute. Uncommitted and untracked files count. With `--diff-only`
+it stops after the first part (a changed test adds mutations to it too); exit code and counts omit the rest.
 - An edit inside a test changes that test; elsewhere in a test file, every test in it.
 - An edit inside a function of a helper in a test directory changes the tests that run it; elsewhere
   in the helper, every test that runs any of its functions.
@@ -35,6 +35,7 @@ lines that changed or new tests execute. Uncommitted and untracked files count.
 pytest = ["uv", "run", "pytest", "tests", "-n", "4"]  # default: ["python", "-m", "pytest"]
 exclude = ["src/generated"]  # files and directories, not patterns; one that does not exist is an error
 fast-mode = false  # default: true; false starts a new pytest process for every change
+diff-only = true  # default: false; true adds `--diff-only` to every check with `--diff`
 ```
 
 ## Rules
