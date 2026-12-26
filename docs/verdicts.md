@@ -20,8 +20,8 @@ src/shop/limits.py:10:12 TWK005 unexecuted
 
 A line is `path:line:column RULE verdict`. The path is relative to the current directory and the
 column is the 1-based column, in characters, where the mutation starts; together with the rule
-they tell every mutation of a file apart. The lines keep the report's order, a mutation no test
-executed in its place in the file. A line holds no time, test name or pytest output, so two runs
+they tell every mutation of a file apart. The lines keep the report's order, with `--diff` the changed
+lines first, and a mutation no test executed stands in its place among them. A line holds no time, test name or pytest output, so two runs
 that agree write the same bytes, with any `--jobs`.
 
 | Verdict | Meaning |

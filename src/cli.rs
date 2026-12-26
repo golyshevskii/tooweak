@@ -12,7 +12,7 @@ directory), reruns the tests that executed it, and reports each change after whi
 test still passed. Test files, conftest.py and `exclude` paths are never changed.
 
 Options:
-      --diff <rev>  Check only the changed lines since the merge base of <rev> and HEAD, and
+      --diff <rev>  Check only the changed lines since the merge base of <rev> and HEAD, then
                     the code that changed or new tests execute
       --jobs <n>    Check <n> mutations at once, each in its own test run (default: 1); the
                     tests must not share ports or files between runs

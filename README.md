@@ -110,7 +110,7 @@ owner settled the disagreements.
 ## Why tooweak
 
 - **Concrete.** A finding is a line, the change your tests missed, and up to three tests that ran it.
-- **Made for pull requests.** `--diff` checks the lines you changed and the code your new and changed tests run.
+- **Made for pull requests.** `--diff` checks the lines you changed first, then the code your new and changed tests run.
 - **Confirmed.** A change is reported only when every test that passed before still passes with it.
 - **Local.** `tooweak` needs no model, network or account, and never edits your source files.
 

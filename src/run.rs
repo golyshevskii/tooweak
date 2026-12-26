@@ -216,6 +216,12 @@ impl Ran {
     pub(crate) fn completed(&self) -> bool {
         matches!(self.ended, Some(Ended::Exited(Some(0 | 1))))
     }
+
+    /// Whether pytest ended on its own and each of `tests` passed.
+    pub(crate) fn passed(&self, tests: &[String]) -> bool {
+        let passes = |test| self.outcomes.get(test) == Some(&Outcome::Passed);
+        self.completed() && tests.iter().all(passes)
+    }
 }
 
 /// Runs the project's test command.
