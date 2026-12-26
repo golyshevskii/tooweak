@@ -14,10 +14,10 @@
 | pypa/wheel | contentful, contentful | 89 | 79 / 10 / 0 / 0 | 0/89 | 10 | 12.89, 12.89 | 89/89 | 4/10 |
 | pytest-dev/iniconfig | contentful, contentful | 39 | 37 / 2 / 0 / 0 | 0/39 | 2 | 2.29, 2.31 | 39/39 | 0/2 |
 | pytest-dev/pluggy | contentful, contentful | 148 | 56 / 8 / 84 / 0 | 84/148 | 8 | 32.4, 32.4 | 148/148 | 6/8 |
-| pytest-dev/pytest-bdd | contentful, contentful | 175 | 145 / 11 / 19 / 0 | 19/175 | 11 | 274.71, 277.48 | 175/175 | 5/11 |
+| pytest-dev/pytest-bdd | contentful, contentful | 175 | 145 / 11 / 19 / 0 | 19/175 | 11 | 274.71, 277.48 | 175/175 | 6/11 |
 | python-attrs/attrs | contentful, contentful | 26 | 24 / 2 / 0 / 0 | 0/26 | 2 | 47.56, 46.14 | 26/26 | 2/2 |
 | python-humanize/humanize | contentful, contentful | 41 | 35 / 6 / 0 / 0 | 0/41 | 6 | 50.69, 52.9 | 41/41 | 5/6 |
 | python-hyper/h2 | contentful, contentful | 347 | 326 / 21 / 0 / 0 | 0/347 | 21 | 220.64, 220.97 | 347/347 | 7/21 |
 | tox-dev/platformdirs | contentful, contentful | 365 | 347 / 18 / 0 / 0 | 0/365 | 18 | 232.25, 229.61 | 365/365 | 12/18 |
 | tox-dev/pyproject-api | contentful, contentful | 13 | 12 / 1 / 0 / 0 | 0/13 | 1 | 23.48, 23.47 | 13/13 | 1/1 |
-| all | | 2427 | 2120 / 192 / 115 / 2 | 115/2427 | 192 | | 2427/2429 | 91/192 |
+| all | | 2427 | 2120 / 192 / 115 / 2 | 115/2427 | 192 | | 2427/2429 | 92/192 |

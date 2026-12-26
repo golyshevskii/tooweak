@@ -68,7 +68,7 @@ address or the host is open; `CORPUS_PROBES="host:port ..."` adds targets of you
 
 | Measure | Result |
 |---|---|
-| Useful findings of the first run, weighted by rule | 47.4%, 91 of 192, all labeled |
+| Useful findings of the first run, weighted by rule | 47.9%, 92 of 192, all labeled |
 | Without a reliable answer | 115 of 2427 mutations in each of the first two runs; 84 of them in pluggy |
 | Stability, four full runs | 2 of 2429 verdicts differ, both by a timeout |
 | Seconds summed over the records, the same runs | 2075 to 2099, a spread of 1.2% |

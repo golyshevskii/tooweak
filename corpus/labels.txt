@@ -160,7 +160,7 @@ jpadilla/pyjwt jwt/utils.py:30:12 TWK001 01bce00d17d7 useful
 jpadilla/pyjwt jwt/utils.py:31:34 TWK006 b1b62fa5afa3 useful
 pytest-dev/pytest-bdd src/pytest_bdd/parser.py:407:49 TWK006 5656c6a4dd0f noise
 pytest-dev/pytest-bdd src/pytest_bdd/plugin.py:80:8 TWK009 bd25c66b5ea7 useful
-pytest-dev/pytest-bdd src/pytest_bdd/plugin.py:81:9 TWK007 5a5674788abb noise
+pytest-dev/pytest-bdd src/pytest_bdd/plugin.py:81:9 TWK007 5a5674788abb useful
 pytest-dev/pytest-bdd src/pytest_bdd/plugin.py:82:5 TWK007 3b73e6fdac49 noise
 pytest-dev/pytest-bdd src/pytest_bdd/scenario.py:107:21 TWK002 e57508bac339 equivalent
 pytest-dev/pytest-bdd src/pytest_bdd/scenario.py:128:8 TWK009 f1f94b488aff useful
