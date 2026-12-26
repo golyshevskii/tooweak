@@ -2077,7 +2077,7 @@ fn diff_names_the_changed_lines_in_functions_that_no_passing_test_ran() {
     for more in BOTH {
         assert_eq!(
             warned(&[&["check", "--diff", "main"], more].concat()),
-            ["src/many.py:2, 3, 4, 5, 6 and 3 more, src/lib.py:13, 15"],
+            ["src/many.py:2, 3, 4, 5, 6, ..., src/lib.py:13, 15"],
             "neither the constant nor the old `tax`"
         );
     }
@@ -2088,6 +2088,43 @@ fn diff_names_the_changed_lines_in_functions_that_no_passing_test_ran() {
                 refund(4, 31)\n";
     write(dir, "tests/test_new.py", test);
     assert!(warned(&["check", "--diff", "main"]).is_empty());
+}
+
+/// The warning names a line of the change, not another one of the same expression, and none on which
+/// something was checked.
+#[test]
+fn diff_names_only_changed_lines_with_nothing_checked() {
+    let call = "def send(post):\n    post(\n        True,\n        False,\n        'a',\n        \
+                retry=True,\n    )\n";
+    let both = "def both(x, y):\n    return (\n        x\n        and y + 1\n    )\n";
+    let project = library(&[
+        ("src/call.py", call),
+        ("src/both.py", both),
+        (
+            "tests/test_both.py",
+            "import call\nfrom both import both\n\n\ndef test_both():\n    assert both(0, 1) == 0\n",
+        ),
+    ]);
+    let dir = project.path();
+    for (file, from, to, line) in [
+        (
+            "src/call.py",
+            "retry=True",
+            "retry=False",
+            Some("src/call.py:6"),
+        ),
+        ("src/call.py", "'a'", "'b'", Some("src/call.py:5")),
+        ("src/call.py", "        'a',\n", "", None),
+        ("src/both.py", "y + 1", "y + 2", None),
+    ] {
+        edit(dir, file, from, to);
+        let out = tooweak(dir, &["check", "--diff", "main"]);
+        let stderr = text(&out.stderr);
+        let named = "warning: not checked, no passing test runs these changed lines: ";
+        let named = stderr.lines().find_map(|line| line.strip_prefix(named));
+        assert_eq!(named, line, "{to}: {stderr}");
+        git(dir, &["checkout", "--quiet", "."]);
+    }
 }
 
 /// `z.py` before `--diff`; [`changed_code`] changes each line that returns.

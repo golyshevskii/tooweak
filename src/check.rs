@@ -406,14 +406,6 @@ fn first_five(names: &[impl Borrow<str>]) -> String {
     names[..names.len().min(5)].join(", ")
 }
 
-/// The [`first_five`] and how many more there are.
-fn five_and_more(names: &[impl Borrow<str>]) -> String {
-    match names.len().saturating_sub(5) {
-        0 => first_five(names),
-        more => format!("{} and {more} more", first_five(names)),
-    }
-}
-
 /// Says how much there is to check, if anything, and what one run of the tests takes.
 fn say_size(err: &mut impl Write, places: &[Place<'_>], diff: bool, baseline: Duration) {
     if places.is_empty() {
@@ -445,7 +437,11 @@ fn name_unchecked(err: &mut impl Write, files: &mut [(usize, String)], diff: boo
     } else {
         "most mutations in functions not checked, no passing test executed them in the pytest process"
     };
-    let _ = writeln!(err, "warning: {what}: {}", five_and_more(&named));
+    let more = match files.len().saturating_sub(5) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    let _ = writeln!(err, "warning: {what}: {}{more}", first_five(&named));
 }
 
 /// The progress: a terminal gets the name of each place with its first answer, a file at most a line a
@@ -1192,12 +1188,11 @@ fn choose<'a>(
                 });
             }
         }
-        let gaps = if changes.is_none() {
-            mostly_unexecuted
-        } else {
-            unexecuted_lines
-        };
-        unchecked.extend(gaps(&shown(dir, path), &found[earlier..]));
+        let (name, here) = (shown(dir, path), &found[earlier..]);
+        unchecked.extend(match changes.map(|changes| changes.get(path)) {
+            None => mostly_unexecuted(&name, here),
+            Some(file) => file.and_then(|file| unexecuted_lines(&name, here, file)),
+        });
     }
     changed_first(&mut found);
     found.retain(|place| place.changed || !diff_only);
@@ -1219,15 +1214,28 @@ fn mostly_unexecuted(file: &str, places: &[Place<'_>]) -> Option<(usize, String)
     (unexecuted > all / 2).then(|| (unexecuted, format!("{file} ({unexecuted} of {all})")))
 }
 
-/// The same with `--diff`, where a place no test executed is on a changed line.
-fn unexecuted_lines(file: &str, places: &[Place<'_>]) -> Option<(usize, String)> {
-    let lines: BTreeSet<u32> = places
-        .iter()
-        .filter(|place| place.mutation.in_function && place.tests.is_empty())
-        .map(|place| place.mutation.line)
-        .collect();
-    let lines: Vec<String> = lines.iter().map(u32::to_string).collect();
-    (!lines.is_empty()).then(|| (lines.len(), format!("{file}:{}", five_and_more(&lines))))
+/// The same with `--diff`: the changed lines of `file` on which only places no test executed lie. An
+/// expression that starts on an unchanged line counts for its first changed one.
+fn unexecuted_lines(
+    file: &str,
+    places: &[Place<'_>],
+    changes: &FileChanges,
+) -> Option<(usize, String)> {
+    let lines = |executed: bool| -> BTreeSet<u32> {
+        places
+            .iter()
+            .filter(|place| place.mutation.in_function && place.tests.is_empty() != executed)
+            .filter_map(|place| {
+                let (line, span) = (place.mutation.line, place.mutation.span);
+                let own = changes.first_in((line, span.1));
+                own.or_else(|| changes.first_in(span))
+            })
+            .collect()
+    };
+    let unexecuted = &lines(false) - &lines(true);
+    let named: Vec<String> = unexecuted.iter().map(u32::to_string).collect();
+    let more = if named.len() > 5 { ", ..." } else { "" };
+    (!named.is_empty()).then(|| (named.len(), format!("{file}:{}{more}", first_five(&named))))
 }
 
 /// The places a test executed, and the verdicts file's line of each other with its position in `found`.
