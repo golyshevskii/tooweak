@@ -1822,6 +1822,24 @@ def read(terminal):
 sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[2:], read)))
 ";
 
+/// `tooweak` with `args` on a [`TERMINAL`], which creates the file `NAMED`.
+fn on_a_terminal(dir: &Path, args: &[&str]) -> Command {
+    let named = dir.join("named");
+    let mut command = Command::new(python313().join("python"));
+    command
+        .args(["-c", TERMINAL])
+        .arg(&named)
+        .arg(env!("CARGO_BIN_EXE_tooweak"))
+        .args(args)
+        .current_dir(dir)
+        .env("PATH", path_with(python313()))
+        .env("NAMED", &named)
+        .env_remove("PYTHONPATH")
+        .env_remove("PYTEST_ADDOPTS")
+        .stdin(Stdio::null());
+    command
+}
+
 /// Under a change of the function that `WAITS` names, its test passes once the file `NAMED` exists. The
 /// other test then fails; when it goes first, a new process repeats that only once the file exists, as
 /// the place must be named before its answer is confirmed. A fork's PID differs from `STARTED`.
@@ -1868,19 +1886,8 @@ fn a_terminal_names_each_place_once_as_soon_as_it_has_an_answer() {
             ),
             ("tests/test_steps.py", STEPS_TEST),
         ]);
-        let named = dir.path().join("named");
-        let out = Command::new(python313().join("python"))
-            .args(["-c", TERMINAL])
-            .arg(&named)
-            .arg(env!("CARGO_BIN_EXE_tooweak"))
-            .args(["check", "--jobs", jobs])
-            .current_dir(dir.path())
-            .env("PATH", path_with(python313()))
-            .env("NAMED", &named)
+        let out = on_a_terminal(dir.path(), &["check", "--jobs", jobs])
             .env("WAITS", waits)
-            .env_remove("PYTHONPATH")
-            .env_remove("PYTEST_ADDOPTS")
-            .stdin(Stdio::null())
             .output()
             .expect("python runs");
         let screen = text(&out.stdout);
@@ -1922,10 +1929,11 @@ def test_child():
     subprocess.run([sys.executable, '-c', code], check=True)
 ";
 
-const UNCHECKED: &str = "no passing test executed a mutation site in the pytest process";
+const UNCHECKED: &str = "warning: most mutations in functions not checked, no passing test executed \
+them in the pytest process: ";
 
 #[test]
-fn a_file_in_which_nothing_was_checked_is_named() {
+fn files_most_of_whose_mutations_no_passing_test_executed_are_named_the_most_first() {
     let dir = modules(&[
         ("child.py", CHILD),
         ("tests/test_child.py", CHILD_TEST),
@@ -1950,7 +1958,8 @@ fn a_file_in_which_nothing_was_checked_is_named() {
     let out = tooweak(dir.path(), &["check"]);
     assert_eq!(
         named(&out),
-        [format!("warning: nothing checked in child.py: {UNCHECKED}")]
+        [format!("{UNCHECKED}child.py (2 of 2)")],
+        "half of the mutations of half.py were executed"
     );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(checked(&out), "checked 1 mutations", "{}", summary(&out));
@@ -1958,11 +1967,17 @@ fn a_file_in_which_nothing_was_checked_is_named() {
     for number in 1..=6 {
         write(dir.path(), &format!("child{number}.py"), CHILD);
     }
+    write(
+        dir.path(),
+        "half.py",
+        "def used(n):\n    return n\n\n\ndef unused(n):\n    return n + n + n\n",
+    );
     let out = tooweak(dir.path(), &["check"]);
     assert_eq!(
         named(&out),
         [format!(
-            "warning: nothing checked in child.py, child1.py, child2.py, child3.py, child4.py and 2 more: {UNCHECKED}"
+            "{UNCHECKED}half.py (3 of 4), child.py (2 of 2), child1.py (2 of 2), child2.py (2 of 2), \
+             child3.py (2 of 2) and 3 more"
         )]
     );
 
@@ -1972,6 +1987,25 @@ fn a_file_in_which_nothing_was_checked_is_named() {
         !stderr.contains("checking") && !stderr.contains(UNCHECKED),
         "no size without mutations, no warning about a constant: {stderr}"
     );
+}
+
+#[test]
+fn code_that_only_a_skipped_test_called_counts_as_not_executed_by_a_passing_one() {
+    let dir = modules(&[
+        ("child.py", CHILD),
+        (
+            "tests/test_skips.py",
+            "import pytest\n\nfrom child import double\n\n\ndef test_skips():\n    double(1)\n    \
+             pytest.skip()\n\n\ndef test_other():\n    pass\n",
+        ),
+    ]);
+    let out = tooweak(dir.path(), &["check"]);
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.ends_with(&format!("{UNCHECKED}child.py (2 of 2)\n")),
+        "{stderr}"
+    );
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
 }
 
 #[test]
@@ -2079,7 +2113,7 @@ src/z.py:10: TWK005 no reliable answer: 1 expected tests
 src/z.py:10: TWK002 no reliable answer: 1 expected tests
   - return x == 7
   + return x != 7
-changed lines done: 4 checked, 2 not noticed
+changed lines done: 4 checked, 2 not noticed, 2 without a reliable answer
 ";
 
 const OTHERS_AFTER: &str = "\
@@ -2216,6 +2250,25 @@ fn diff_keeps_the_answers_on_changed_lines_when_the_forks_do_not_count() {
 }
 
 #[test]
+fn the_counter_starts_over_for_the_changes_whose_fork_answers_do_not_count() {
+    let project = changed_code(TICKETS);
+    let out = on_a_terminal(project.path(), &["check", "--diff", "main"])
+        .output()
+        .expect("python runs");
+    let screen = text(&out.stdout);
+    let (before, after) = screen
+        .split_once("fast mode is off: the tests fail in the last fork")
+        .expect("the forks do not count");
+    for part in [before, after] {
+        assert!(
+            part.contains("[5/6] src/a.py:2: TWK005") && part.contains("[6/6] src/a.py:2: TWK006"),
+            "{screen}"
+        );
+    }
+    assert!(!after.contains("src/z.py"), "{screen}");
+}
+
+#[test]
 fn diff_counts_the_run_that_starts_the_forks_after_the_changed_lines() {
     let project = changed_code("");
     let out = tooweak(project.path(), &["check", "--diff", "main"]);
@@ -2277,7 +2330,9 @@ fn diff_reports_a_line_once_when_a_change_touches_only_some_of_its_mutations() {
         ["src/sums.py:2: TWK005, TWK006", "src/sums.py:3: TWK006"]
     );
     assert!(
-        text(&out.stderr).ends_with("\nchanged lines done: 4 checked, 4 not noticed\n"),
+        text(&out.stderr).ends_with(
+            "\nchanged lines done: 4 checked, 4 not noticed, 0 without a reliable answer\n"
+        ),
         "{}",
         text(&out.stderr)
     );
