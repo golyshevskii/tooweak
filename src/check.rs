@@ -150,7 +150,7 @@ fn run(
     let lines = report.tally.lines(&chosen.unexecuted);
     let times = report.tally.times(baseline.elapsed, started.elapsed());
     publish(verdicts, &lines, &times, interrupted, report)?;
-    report.answer(&chosen, scope, started.elapsed())
+    report.answer(&chosen, scope, started)
 }
 
 /// Why a check with these settings asks no fork.

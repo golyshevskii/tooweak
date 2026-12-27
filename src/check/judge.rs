@@ -62,18 +62,21 @@ impl<'a> Shared<'a> {
 
     fn trial<'r>(&'r self, runner: &'r Runner<'r>, index: usize) -> Trial<'r, 'a> {
         let place = &self.places[index];
-        let text = place.mutation.run(&place.source);
-        let killers = locked(&self.killers);
-        let file = killers
-            .get(place.path.as_path())
-            .map_or(&[][..], Vec::as_slice);
         Trial {
             shared: self,
             runner,
             place,
-            text,
-            ordered: order(&place.tests, file, self.durations),
+            ordered: self.ordered(place),
+            text: place.mutation.run(&place.source),
         }
+    }
+
+    fn ordered(&self, place: &Place<'_>) -> Vec<String> {
+        let killers = locked(&self.killers);
+        let file = killers
+            .get(place.path.as_path())
+            .map_or(&[][..], Vec::as_slice);
+        order(&place.tests, file, self.durations)
     }
 
     fn remember(&self, place: &'a Place<'a>, killed_by: &[&'a String]) {
@@ -338,8 +341,8 @@ impl<'a> Trial<'_, 'a> {
         Ok(judged)
     }
 
-    /// Asks every test of the baseline in a new process about a mutation no test noticed in a fork: only
-    /// that run can make it a finding. Without a clear answer, [`Trial::judge`] decides.
+    /// Asks every test of the baseline in a new process about a mutation no test noticed in a fork. Without
+    /// a clear answer, [`Trial::judge`] decides.
     fn judge_survivor(&self, mut judged: Judged<'a>) -> Result<Judged<'a>, String> {
         if !self.ask_every_test(&mut judged)? {
             let spent = judged.spent;

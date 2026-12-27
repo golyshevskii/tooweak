@@ -133,7 +133,7 @@ impl<'a> Report<'a> {
         &mut self,
         chosen: &Chosen<'_>,
         scope: Scope<'_>,
-        total: Duration,
+        started: Instant,
     ) -> Result<u8, String> {
         let code = exit_code(self.tally.states)?;
         if let Some(rule) = self.tally.first {
@@ -142,7 +142,7 @@ impl<'a> Report<'a> {
                  `# !{rule}` at the end of the line or alone on the line above"
             ));
         }
-        self.print(&self.tally.result(chosen, scope, total))?;
+        self.print(&self.tally.result(chosen, scope, started.elapsed()))?;
         Ok(code)
     }
 }
