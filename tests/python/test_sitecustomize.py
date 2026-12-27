@@ -108,7 +108,7 @@ print(module.VALUE)
 @pytest.mark.parametrize(
     "body",
     [
-        "source_to_code = staticmethod(lambda data, path, **_: compile(data, path, 'exec'))",
+        "source_to_code = staticmethod(lambda data, path, *_, **__: compile(data, path, 'exec'))",
         "get_code = lambda self, name: self.source_to_code(self.get_data(self.path), self.path)",
     ],
 )
@@ -241,7 +241,6 @@ SCRIPT = '''#!{python}
 from __future__ import annotations
 
 import multiprocessing
-import os
 import runpy
 import sys
 
@@ -255,7 +254,7 @@ def value(_: int) -> int:
 
 
 if __name__ == "__main__":
-    print(VALUE, other.VALUE, __doc__, __file__, __spec__, __package__, __cached__, value.__annotations__)
+    print(VALUE, other.VALUE, __doc__, __file__, __spec__, __package__, globals().get("__cached__"), value.__annotations__)
     print(sys.argv, sys.path, sys.modules["__main__"].__dict__ is globals())
     if "spawn" in sys.argv:
         with multiprocessing.get_context("spawn").Pool(1) as pool:
@@ -264,9 +263,7 @@ if __name__ == "__main__":
         print(runpy.run_path(__file__, run_name="tool")["__package__"], sys.path)
     sys.exit(VALUE)
 '''
-RUN_PATH = (
-    "import runpy, sys; {before}found = runpy.run_path({path!r}, run_name={name!r}); print(found['VALUE'], sys.path)"
-)
+RUN_PATH = "import runpy, sys; {before}found = runpy.run_path({path!r}, run_name={name!r}); print(found['VALUE'], found['__loader__'], sys.path)"
 
 
 def ran(project: Path, command: list[str], cwd: str, **served: str) -> tuple[int, str, str]:
@@ -274,7 +271,9 @@ def ran(project: Path, command: list[str], cwd: str, **served: str) -> tuple[int
     environment |= {"PYTHONPATH": str(SRC), "PYTHONDONTWRITEBYTECODE": "1"} | served
     for variable in OWN:
         environment.pop(variable, None)
-    done = subprocess.run(command, cwd=project / cwd, env=environment, capture_output=True, text=True, check=False)
+    done = subprocess.run(
+        command, cwd=project / cwd, env=environment, capture_output=True, text=True, timeout=60, check=False
+    )
     return done.returncode, done.stdout, done.stderr
 
 
@@ -346,6 +345,21 @@ def test_with_a_safe_path_a_script_does_not_find_its_neighbour(project: Path) ->
     )
     assert code == 1
     assert "No module named 'other'" in error
+
+
+@pytest.mark.parametrize("order", [("project", "twin"), ("twin", "project")])
+def test_a_relative_path_is_the_target_only_in_its_directory(project: Path, order: tuple[str, str]) -> None:
+    (project / "twin").mkdir()
+    (project / "twin" / "target.py").write_text("VALUE = 3\n")
+    code = (
+        "import os, runpy, sys\nfor name in sys.argv[1:]:\n"
+        "    os.chdir('../' + name); print(name, runpy.run_path('target.py')['VALUE'])"
+    )
+    served = {"TOOWEAK_PATCH": str(project / "patch.txt"), "TOOWEAK_MARKS": str(project / "marks")}
+    target = os.path.realpath(project / "project" / "target.py")
+    done = ran(project, [sys.executable, "-c", code, *order], "project", TOOWEAK_TARGET=target, **served)
+    values = {"project": 2, "twin": 3}
+    assert done == (0, "".join(f"{name} {values[name]}\n" for name in order), "")
 
 
 def test_the_hook_takes_only_the_main_module_of_the_target(project: Path) -> None:
