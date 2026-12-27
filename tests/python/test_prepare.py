@@ -1,5 +1,3 @@
-"""`corpus/prepare.py`: a ready volume is kept, and a failed step is named and stops the record."""
-
 from __future__ import annotations
 
 import subprocess

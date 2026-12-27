@@ -13,12 +13,10 @@ use std::process::Command;
 pub(crate) struct Changes {
     /// The files that still exist, by canonical path.
     pub(crate) files: BTreeMap<PathBuf, FileChanges>,
-    /// Whether a file was deleted.
     deleted: bool,
 }
 
 impl Changes {
-    /// Why there is nothing to check, if so.
     pub(crate) fn nothing(&self) -> Option<&'static str> {
         match (self.files.is_empty(), self.deleted) {
             (false, _) => None,
@@ -41,7 +39,6 @@ pub(crate) struct FileChanges {
 }
 
 impl FileChanges {
-    /// Whether a change touches the inclusive line range `span`.
     pub(crate) fn touches(&self, span: (u32, u32), with_deletions: bool) -> bool {
         self.lines
             .iter()
@@ -78,11 +75,6 @@ impl FileChanges {
     }
 }
 
-/// The changed `.py` files.
-///
-/// # Errors
-///
-/// A message when `dir` is not in a git repository, `rev` is unknown, or git fails.
 pub(crate) fn changes(dir: &Path, rev: &str) -> Result<Changes, String> {
     let top = PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?.trim_end());
     let base = git(dir, &["merge-base", rev, "HEAD"]).map_err(|error| {
@@ -147,8 +139,8 @@ pub(crate) fn changes(dir: &Path, rev: &str) -> Result<Changes, String> {
     })
 }
 
-/// The canonical `path`, unless it is a link: git compares the name it holds, not the file behind it.
 fn regular(path: &Path) -> Option<PathBuf> {
+    // Git compares the name a link holds, not the file behind it.
     if path.is_symlink() {
         return None;
     }

@@ -1,21 +1,19 @@
 """
 Prepares the Docker volume of each corpus record, so that a run only has to start `tooweak`.
 
-Usage: `python corpus/prepare.py [--fresh] [REPOSITORY...]`, every record without names. First both
-container modes are probed: if a container could open a private address, the host or the internet
-past the proxy, nothing is prepared. Then, for each record:
+Usage: `python corpus/prepare.py [--fresh] [REPOSITORY...]`, every record without names. Nothing is
+prepared if a container can open a private address, the host or the internet past the proxy. For
+each record:
 
-1. Through the proxy: clone at the head, check that the base is its first parent, fetch the base's
-   files for `--diff`, install the lock's wheels by hash. No project code runs.
-2. Without a network: install the project itself in editable mode; the tree must stay clean.
-3. Without a network: run its tests once; the number and fingerprint of the passed tests must equal
-   the pinned ones.
+1. Through the proxy: clone at the head, whose first parent must be the base, and install the lock's
+   wheels by hash. No project code runs.
+2. Without a network: install the project in editable mode; the tree must stay clean.
+3. Without a network: run its tests; the number and fingerprint of those that pass must match.
 
-A volume prepared from the same head and lock is kept unless `--fresh`. `CORPUS_PROBES` adds
-`host:port` targets to the probe, such as an address of your own network.
+A volume prepared from the same head and lock is kept unless `--fresh`.
 
-Exit code: 0 when every record is ready, 1 when one is not (each named with its reason), 2 when the
-probe finds an opening, Docker fails or a name is wrong.
+Exit code: 0 when every record is ready, 1 when one is not, 2 when the probe finds an opening, Docker
+fails or a name is wrong.
 """
 
 from __future__ import annotations

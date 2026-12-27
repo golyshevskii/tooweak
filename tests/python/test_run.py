@@ -1,5 +1,3 @@
-"""`corpus/run.py`: the outcome of a record, the fingerprints of its findings and the commit of the random set."""
-
 from __future__ import annotations
 
 import json

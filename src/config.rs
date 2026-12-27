@@ -28,12 +28,6 @@ impl Default for Config {
     }
 }
 
-/// Reads `pyproject.toml` in `dir`.
-///
-/// # Errors
-///
-/// A message naming the file and the offending key when the file or the table is malformed, or an
-/// `exclude` entry that does not exist: a mistyped one would protect nothing.
 pub(crate) fn load(dir: &Path) -> Result<Config, String> {
     let path = dir.join("pyproject.toml");
     match std::fs::read_to_string(&path) {
@@ -45,11 +39,11 @@ pub(crate) fn load(dir: &Path) -> Result<Config, String> {
     }
 }
 
-/// `config` with canonical `exclude` paths. The path is looked up as written first: macOS resolves
-/// `file.py/..`, which does not exist.
+/// `config` with canonical `exclude` paths.
 fn resolved(dir: &Path, mut config: Config) -> Result<Config, String> {
     for entry in &mut config.exclude {
         let path = dir.join(&*entry);
+        // Looked up as written first: macOS resolves `file.py/..`, which does not exist.
         let real = match path.metadata() {
             _ if entry.as_os_str().is_empty() => Err("an empty path".into()),
             Ok(_) => path.canonicalize().map_err(|error| error.to_string()),

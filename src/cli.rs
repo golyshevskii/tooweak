@@ -1,6 +1,3 @@
-//! The command line: `tooweak check [--diff <rev> [--diff-only]] [--jobs <n>] [PATH...]`, `--help`
-//! and `--version`.
-
 use std::ffi::{OsStr, OsString};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -62,11 +59,6 @@ pub(crate) struct Check {
     pub(crate) jobs: Option<NonZeroUsize>,
 }
 
-/// Parses the arguments after the program name.
-///
-/// # Errors
-///
-/// A message naming the argument that is unknown, misplaced or missing its value.
 pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut args = args.into_iter();
     let mut check = Check::default();

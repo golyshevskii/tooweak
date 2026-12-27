@@ -158,14 +158,7 @@ class Server:
         return None
 
     def requests(self) -> Iterator[Request]:
-        """
-        Yield, in each fork, the request it must answer; end in the server once tooweak hangs up.
-
-        A fork leads its own process group, whose processes die with it, and waits until tooweak
-        answers that it knows its PID: a killed server leaves no fork behind. The group is killed
-        before the fork is reaped, so its PID cannot belong to another; macOS lacks `waitid` before
-        Python 3.13, and there it is reaped first.
-        """
+        """Yield, in each fork, the request it must answer; end in the server once tooweak hangs up."""
         import socket
 
         client = socket.socket(socket.AF_UNIX)
@@ -187,6 +180,7 @@ class Server:
             pid = os.fork()
             if pid == 0:
                 os.close(go)
+                # Waits until tooweak knows this PID, so a killed server leaves no fork behind.
                 started = os.read(wait, 1)
                 os.close(wait)
                 os.close(stream)
@@ -200,6 +194,8 @@ class Server:
             if known:
                 os.write(go, b"1")
             os.close(go)
+            # The group is killed before the fork is reaped, so its PID cannot belong to another. macOS lacks
+            # `waitid` before Python 3.13: there the fork is reaped first.
             waits = hasattr(os, "waitid") and os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
             reaped = None if waits else os.waitpid(pid, 0)
             with contextlib.suppress(OSError):
@@ -231,8 +227,7 @@ class Server:
         Run the text of `patch` in place of `target`; return whether loaded code was changed.
 
         Every function made from the changed lines gets its new code. Later imports and reloads get
-        the text as in a new process, and so do child interpreters, from the file `TOOWEAK_FORK`
-        names until the fork ends: the environment stays as the project saw it before.
+        the text as in a new process, and so do child interpreters.
         """
         first, last = span
         ran = self.ran.get(target)
@@ -240,18 +235,15 @@ class Server:
             raise Refused("the line ran before the first test")
         if ran:
             self._swap(target, patch, first, last)
+        # Child interpreters read this file: the environment stays as the project saw it before.
         with open(self.forked, "wb") as file:
             file.write(b"\0".join(map(os.fsencode, (target, patch, marks))))
         self.install(target, patch, marks)
         return bool(ran)
 
     def _swap(self, target: str, patch: str, first: int, last: int) -> None:
-        """
-        Give the functions of `target` their new code.
-
-        Old code this misses makes a mutation look unnoticed, which a new process always checks;
-        what could make it look noticed is refused.
-        """
+        # Old code this misses makes a mutation look unnoticed, which a new process always checks; what
+        # could make it look noticed is refused.
         with open(target, "rb") as file:
             source = file.read()
         with open(patch, "rb") as file:
@@ -279,9 +271,9 @@ def leave(session: pytest.Session, write: Callable[[], None], shared: Path | Non
     """
     End a fork: tear the fixtures down, call `write` and exit without the hooks that end pytest.
 
-    A `tmp_path` root made in the fork goes with it. An error leaves no record, so a new process
-    decides.
+    A `tmp_path` root made in the fork goes with it.
     """
+    # An error leaves no record, so a new process decides.
     code = 3
     try:
         session._setupstate.teardown_exact(None)
