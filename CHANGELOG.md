@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1](https://github.com/golyshevskii/tooweak/compare/v0.8.0...v0.8.1) - 2026-12-27
+
+### Added
+
+- *(diff)* name the changed lines that no passing test ran ([#28](https://github.com/golyshevskii/tooweak/pull/28))
+- *(diff)* stop after the changed lines with --diff-only ([#26](https://github.com/golyshevskii/tooweak/pull/26))
+- *(check)* name the gaps in what was checked ([#25](https://github.com/golyshevskii/tooweak/pull/25))
+
+### Fixed
+
+- *(check)* stop copying the names of tests for every mutation ([#27](https://github.com/golyshevskii/tooweak/pull/27))
+
+### Other
+
+- guard how test processes are killed and the change is served ([#30](https://github.com/golyshevskii/tooweak/pull/30))
+- limit comments to 50 words and docstrings to 150 ([#29](https://github.com/golyshevskii/tooweak/pull/29))
+- *(corpus)* add five projects, baseline on 0.8.0 ([#24](https://github.com/golyshevskii/tooweak/pull/24))
+- update release-plz to 0.5.0 ([#22](https://github.com/golyshevskii/tooweak/pull/22))
+
 ## [0.8.0](https://github.com/golyshevskii/tooweak/compare/v0.7.1...v0.8.0) - 2026-12-26
 
 ### Added
