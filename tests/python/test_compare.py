@@ -147,6 +147,17 @@ def test_a_saved_stdout_adds_an_indicative_time_row(tmp_path: Path) -> None:
     assert table + "| total s (baseline s), indicative | 12.0 (1.5) | 9.2 (1.4) |\n\n" in compare(old, new).stdout
 
 
+def test_the_time_of_a_new_run_comes_from_its_stderr_and_of_an_old_one_from_its_stdout(tmp_path: Path) -> None:
+    old, new = files(tmp_path, "a.py:1:5 TWK001 noticed\n", "a.py:1:5 TWK001 noticed\n")
+    (tmp_path / "old.stdout").write_text(SUMMARY.format(baseline="1.5", total="12.0"))
+    (tmp_path / "new.stdout").write_text("ok: 1 mutation, noticed by the tests (9.2s)\n")
+    (tmp_path / "new.stderr").write_text(
+        "warning: x\ntimes: baseline 1.4s, 1 mapped run (1 in fast mode) 0.1s, 1 confirmation run 0.5s, total 9.2s; "
+        "fast mode off: a thread is running\n"
+    )
+    assert "| total s (baseline s), indicative | 12.0 (1.5) | 9.2 (1.4) |\n" in compare(old, new).stdout
+
+
 def test_a_missing_input_exits_two(tmp_path: Path) -> None:
     old, _ = files(tmp_path, "a.py:1:5 TWK001 noticed\n", "")
     done = compare(old, tmp_path / "absent.verdicts")

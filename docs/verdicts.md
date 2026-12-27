@@ -7,8 +7,12 @@ Everything here is internal and may change in any release; it is not part of the
 ## The verdicts file
 
 With the environment variable `TOOWEAK_VERDICTS=<file>`, `tooweak check` writes one line per
-checked mutation, including those no test executed. Without it nothing changes: stdout, stderr
-and the exit code are the same. The test processes never see the variable.
+checked mutation, including those no test executed. It also adds one line to stderr before the last line of the output; stdout and the exit code stay the
+same. The test processes never see the variable.
+
+```text
+times: baseline 0.2s, 2 mapped runs (2 in fast mode) 0.0s, 3 confirmation runs 0.3s, total 0.6s
+```
 
 ```text
 src/shop/tax.py:2:18 TWK006 noticed
@@ -46,11 +50,12 @@ cannot be created, the check exits `2` before running any test and names the pat
 ## Comparing two builds
 
 Build both revisions with `cargo build --release` and keep the two binaries. Run each twice on
-the same tree, saving the stdout next to the verdicts file under the same name:
+the same tree, saving stderr next to the verdicts file under the same name (up to `0.8.1`, stdout has the
+times: save it as `.stdout`):
 
 ```console
-$ TOOWEAK_VERDICTS=runs/old-1.verdicts old/tooweak check > runs/old-1.stdout
-$ TOOWEAK_VERDICTS=runs/old-2.verdicts old/tooweak check > runs/old-2.stdout
+$ TOOWEAK_VERDICTS=runs/old-1.verdicts old/tooweak check 2> runs/old-1.stderr
+$ TOOWEAK_VERDICTS=runs/old-2.verdicts old/tooweak check 2> runs/old-2.stderr
 $ cmp runs/old-1.verdicts runs/old-2.verdicts
 $ python scripts/compare.py runs/old-1.verdicts runs/new-1.verdicts
 ```
@@ -58,7 +63,7 @@ $ python scripts/compare.py runs/old-1.verdicts runs/new-1.verdicts
 `cmp` of two repeats proves the build answers the same way twice; without that, a difference
 between builds may be noise. `scripts/compare.py` takes two files, or two directories whose
 `*.verdicts` files it matches by name, and prints a Markdown report: the counts of each verdict,
-the time from the saved stdouts (indicative only), and every mutation whose verdict changed:
+the time from the saved outputs (indicative only), and every mutation whose verdict changed:
 
 | Transition | Section |
 |---|---|
@@ -69,7 +74,7 @@ the time from the saved stdouts (indicative only), and every mutation whose verd
 It exits `1` when anything blocks, `2` when an input is missing, repeats a key or has a line it
 cannot read, or when the two directories do not hold the same runs, else `0`. Sums alone hide two changes in opposite directions; the report lists each.
 
-On the synthetic loads, `scripts/bench.py --verdicts DIR` writes a verdicts file and the stdout
+On the synthetic loads, `scripts/bench.py --verdicts DIR` writes a verdicts file and the output
 of every run and fails when a build writes no verdicts file or the repeats of a load disagree; compare two such directories, one per
 build. Paste the report into the pull request description: that is the record. Reports are not
 committed.

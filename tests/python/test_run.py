@@ -13,7 +13,8 @@ SUMMARY = (
     "checked {checked} mutations: {noticed} noticed by the tests, {missed} not noticed, 0 without a reliable "
     "answer; 1 not executed by any test; baseline 1.0s, 2 mapped runs 3.0s, 1 confirmation runs 0.5s, total 5.0s\n"
 )
-FINDING = "src/a.py:{line}: TWK001 the tests passed with this change\n  - {before}\n  + {after}\n  executed by: t\n"
+OLD_FINDING = "src/a.py:{line}: TWK001 the tests passed with this change\n  - {before}\n  + {after}\n  executed by: t\n"
+FINDING = "src/a.py:{line}: mutation not noticed by the tests\n  -        {before}\n  + TWK001 {after}\n  run by tests/a.py::t\n"
 
 
 @pytest.mark.parametrize(
@@ -25,6 +26,14 @@ FINDING = "src/a.py:{line}: TWK001 the tests passed with this change\n  - {befor
         (0, SUMMARY.format(checked=3, noticed=3, missed=0), "contentful"),
         (0, SUMMARY.format(checked=0, noticed=0, missed=0), "empty"),
         (0, "nothing to check: no Python file changed since abc\n", "empty"),
+        (0, "ok: 2 mutations, all noticed by the tests (0.6s)\n", "contentful"),
+        (0, "1 mutation, noticed by the tests; 1 file skipped (0.6s)\n", "contentful"),
+        (
+            1,
+            FINDING.format(line=2, before="x", after="y") + "1 mutation: 1 not noticed by the tests (1.0s)\n",
+            "contentful",
+        ),
+        (0, "nothing was checked: 42 mutations in changed code, not run by any test (0.2s)\n", "empty"),
         (2, "", "no answer"),
         (2, SUMMARY.format(checked=2, noticed=0, missed=0), "no answer"),
     ],
@@ -55,6 +64,25 @@ def test_each_finding_gets_its_key_and_the_fingerprint_of_its_lines() -> None:
         FINDING.format(line=2, before="return a < b", after="return a >= b"), "src/a.py:2:12 TWK001 missed\n"
     )
     assert other[0].split()[-1] != first.split()[-1]
+
+
+def test_a_finding_has_the_same_fingerprint_as_in_the_output_of_0_8_0() -> None:
+    texts = {"line": 2, "before": "return a < b", "after": "return a <= b"}
+    old, new = (findings(form.format(**texts), "src/a.py:2:12 TWK001 missed\n") for form in (OLD_FINDING, FINDING))
+    assert old == new
+
+
+def test_the_rules_of_a_new_finding_must_match_the_verdicts_one_by_one() -> None:
+    stdout = (
+        "src/a.py:2: 3 mutations in changed code not noticed by the tests\n  -        a - b\n  + TWK005 None\n"
+        "  + TWK006 a + b\n  + TWK006 b\n"
+    )
+    places = ["src/a.py:2:1 TWK005", "src/a.py:2:7 TWK006", "src/a.py:2:9 TWK006"]
+    found = findings(stdout, "".join(f"{place} missed\n" for place in places))
+    assert [line.rsplit(" ", 1)[0] for line in found] == places
+    places[1:] = ["src/a.py:2:7 TWK005", "src/a.py:2:9 TWK006"]
+    with pytest.raises(ValueError, match="the finding at src/a.py:2 is not"):
+        findings(stdout, "".join(f"{place} missed\n" for place in places))
 
 
 def test_each_change_of_a_line_reported_as_one_finding_gets_its_own_fingerprint() -> None:

@@ -24,7 +24,7 @@ use crate::cli;
 use crate::config::{self, Config};
 use crate::diff::{self, FileChanges};
 use crate::fork::{self, Mutant, Server};
-use crate::mutate::{self, Function, Mutation};
+use crate::mutate::{self, Function, Mutation, Rule};
 use crate::run::{Ended, Mode, Outcome, Ran, Runner, Select, Stop, TestInfo, Workspace};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,17 +34,46 @@ enum Verdict {
     /// a control run without it collected.
     NoticedByCollection,
     Survived,
-    /// No reliable answer, and the message that explains it.
-    Unknown(Reason, String),
+    /// No reliable answer.
+    Unknown(Reason),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Reason {
     Timeout,
-    Collect,
-    Unfinished,
+    /// What pytest could not collect.
+    Collect(String),
+    /// The last line pytest printed.
+    Unfinished(String),
     NotRun,
     NotCompiled,
+}
+
+impl Reason {
+    /// Whether one message says both: how pytest ended is an example, not a part of the reason.
+    fn is_like(&self, other: &Reason) -> bool {
+        matches!(
+            (self, other),
+            (Reason::Unfinished(_), Reason::Unfinished(_))
+        ) || self == other
+    }
+
+    fn message(&self) -> String {
+        match self {
+            Reason::Timeout => "timed out".into(),
+            Reason::Collect(files) => {
+                format!("pytest could not collect {files}, perhaps not because of the mutation")
+            }
+            Reason::Unfinished(last) if last.is_empty() => {
+                "pytest did not finish its session".into()
+            }
+            Reason::Unfinished(last) => {
+                format!("pytest did not finish its session (the first ended with: {last})")
+            }
+            Reason::NotRun => "tests that passed before were skipped or did not run".into(),
+            Reason::NotCompiled => "no test process loaded the mutated file".into(),
+        }
+    }
 }
 
 impl Verdict {
@@ -54,11 +83,11 @@ impl Verdict {
             Verdict::Noticed => "noticed",
             Verdict::NoticedByCollection => "noticed collect",
             Verdict::Survived => "missed",
-            Verdict::Unknown(Reason::Timeout, _) => "unknown timeout",
-            Verdict::Unknown(Reason::Collect, _) => "unknown collect",
-            Verdict::Unknown(Reason::Unfinished, _) => "unknown unfinished",
-            Verdict::Unknown(Reason::NotRun, _) => "unknown not-run",
-            Verdict::Unknown(Reason::NotCompiled, _) => "unknown not-compiled",
+            Verdict::Unknown(Reason::Timeout) => "unknown timeout",
+            Verdict::Unknown(Reason::Collect(_)) => "unknown collect",
+            Verdict::Unknown(Reason::Unfinished(_)) => "unknown unfinished",
+            Verdict::Unknown(Reason::NotRun) => "unknown not-run",
+            Verdict::Unknown(Reason::NotCompiled) => "unknown not-compiled",
         }
     }
 }
@@ -107,10 +136,66 @@ struct Chosen<'a> {
     /// The verdicts file's line of each chosen mutation no test executed, with its position among
     /// the chosen mutations.
     unexecuted: Vec<(usize, String)>,
-    /// The files most of whose mutations in functions no passing test executed: the number of these and
-    /// the file with both numbers. With `--diff`, the files with such mutations on changed lines: the
-    /// number of these lines and the file with them.
-    unchecked: Vec<(usize, String)>,
+    /// How many of `unexecuted` lie in functions, with `--diff` all in changed code. An import runs the others.
+    unexecuted_in_functions: usize,
+    /// What to warn about, the files with the most first: those most of whose mutations in functions no
+    /// passing test executed or, with `--diff`, the changed lines with only such mutations.
+    unchecked: Vec<String>,
+    /// How many files do not parse or are not UTF-8.
+    skipped: usize,
+    /// Whether there is a file that is neither a test file nor excluded.
+    any_code: bool,
+}
+
+/// What a check looks at.
+#[derive(Clone, Copy)]
+struct Scope<'a> {
+    /// The revision of `--diff`.
+    rev: Option<&'a str>,
+    /// `--diff-only`.
+    only: bool,
+}
+
+impl Scope<'_> {
+    /// Whether the check goes on after the changed code, so that messages must tell the two apart.
+    fn both(self) -> bool {
+        self.rev.is_some() && !self.only
+    }
+}
+
+/// How many mutations ended in each way.
+#[derive(Debug, Default, Clone, Copy)]
+struct States {
+    missed: usize,
+    /// Those in functions only.
+    unexecuted: usize,
+    unknown: usize,
+    noticed: usize,
+}
+
+impl States {
+    fn all(self) -> usize {
+        self.unexecuted + self.checked()
+    }
+
+    fn checked(self) -> usize {
+        self.missed + self.unknown + self.noticed
+    }
+
+    /// The states with a mutation, the problems first.
+    fn list(self, missed: &str, unexecuted: &str) -> String {
+        let states = [
+            (self.missed, missed),
+            (self.unexecuted, unexecuted),
+            (self.unknown, "without a reliable answer"),
+            (self.noticed, "noticed"),
+        ];
+        let named = states.iter().filter(|(count, _)| *count > 0);
+        let named: Vec<String> = named
+            .map(|(count, what)| format!("{count} {what}"))
+            .collect();
+        named.join(", ")
+    }
 }
 
 /// The passing tests of the baseline and the lines each executed, by file.
@@ -126,13 +211,14 @@ pub(crate) fn check(
     match run(args, None, interrupted, &mut tally, out, err) {
         Ok(code) => code,
         Err(message) => {
+            tally.say_unanswered(err);
             // Only the last line is the error: those before it are the output of pytest or git.
             let (above, reason) = message.rsplit_once('\n').unwrap_or(("", &message));
             if !above.is_empty() {
                 let _ = writeln!(err, "{above}");
             }
             // Every test passed with the mutation of a finding, whatever happened later.
-            let stand = if tally.found {
+            let stand = if tally.first.is_some() {
                 "; the findings above stand"
             } else {
                 ""
@@ -176,6 +262,10 @@ fn run(
         None => None,
     };
     let changes = changes.as_ref();
+    let scope = Scope {
+        rev: args.diff.as_deref(),
+        only,
+    };
     let files = candidates(&dir, &args.paths, &config)?;
     let watched = watched(&files, changes);
     let workspace = Workspace::new().map_err(|error| no_workspace(&error))?;
@@ -195,15 +285,13 @@ fn run(
         Some(before) => still_pass(before, &baseline)?,
         None => baseline_tests(&baseline).map_err(|why| why.message(None))?,
     };
-    let Chosen {
-        places,
-        unexecuted,
-        mut unchecked,
-    } = choose(&dir, &files, &baseline, &passed, changes, only, err)?;
-    say_size(err, &places, changes.is_some(), baseline.elapsed);
+    let chosen = choose(&dir, &files, &baseline, &passed, changes, only, err)?;
+    let places = &chosen.places;
+    say_size(err, places, changes.is_some(), baseline.elapsed);
     let extra = more_workspaces(args.jobs, places.len())?;
     let shared = Shared {
-        places: &places,
+        places,
+        scope,
         forks,
         stop: AtomicBool::new(false),
         killers: Mutex::new(BTreeMap::new()),
@@ -215,6 +303,7 @@ fn run(
     };
     let mut counter = Counter::new(&dir, places.len());
     let runners = runners(&runner, &extra);
+    tally.states.unexecuted = chosen.unexecuted_in_functions;
     let first = judge_changed(&shared, &runners, &mut counter, tally, out, err)?;
     let rest = first..places.len();
     if forks && edited && !rest.is_empty() {
@@ -235,17 +324,21 @@ fn run(
     if interrupted.load(Ordering::Relaxed) {
         return Err(stopped(Stop::Interrupted));
     }
-    name_unchecked(err, &mut unchecked, changes.is_some());
-    let summary = tally.summary(places.len(), unexecuted.len(), baseline.elapsed, started);
+    tally.say_unanswered(err);
+    name_unchecked(err, &chosen.unchecked, scope);
     if let Some(verdicts) = verdicts {
-        let mut lines = std::mem::take(&mut tally.verdicts);
-        for (position, line) in unexecuted {
-            lines.insert(position, line);
-        }
-        verdicts.write(&lines.concat())?;
+        verdicts.write(&tally.lines(&chosen.unexecuted))?;
+        let _ = writeln!(err, "{}", tally.times(baseline.elapsed, started.elapsed()));
     }
-    let code = exit_code(tally.noticed, tally.missed, tally.unknown)?;
-    print(out, &summary)?;
+    let code = exit_code(tally.states)?;
+    if let Some(rule) = tally.first {
+        let _ = writeln!(
+            err,
+            "hint: write a test that fails with the mutation, or, if the difference does not matter, \
+             put `# !{rule}` at the end of the line or alone on the line above"
+        );
+    }
+    print(out, &tally.result(&chosen, scope, started.elapsed()))?;
     Ok(code)
 }
 
@@ -287,7 +380,8 @@ fn touched(files: &[PathBuf], changes: Option<&BTreeMap<PathBuf, FileChanges>>) 
     })
 }
 
-/// Judges the places on changed lines, says so on `err` and returns their number.
+/// Judges the places on changed lines, says on `err` how they ended if others follow, and returns their
+/// number.
 fn judge_changed(
     shared: &Shared<'_>,
     runners: &[Runner<'_>],
@@ -300,15 +394,21 @@ fn judge_changed(
     let first = changed.count();
     if first > 0 {
         judge_all(shared, 0..first, runners, counter, tally, out, err)?;
-        let (missed, unknown) = (tally.missed, tally.unknown);
+    }
+    tally.missed_in_changed = tally.states.missed;
+    let (states, more) = (tally.states, shared.places.len() - first);
+    if shared.scope.both() && states.all() > 0 && more > 0 {
         let _ = writeln!(
             err,
-            "changed lines done: {first} checked, {missed} not noticed, {unknown} without a \
-             reliable answer"
+            "changed code: {}, {}; next, {more} more in {OTHER_CODE}",
+            counted(states.all(), "mutation"),
+            states.list("not noticed", "not run by any test")
         );
     }
     Ok(first)
 }
+
+const OTHER_CODE: &str = "other code that new or changed tests run";
 
 /// The process to fork from after the changed lines, if every test of the baseline passes in its fork.
 fn later_server<'a>(
@@ -344,7 +444,7 @@ fn last_control(
     timeout: Duration,
     tally: &mut Tally,
 ) -> Result<(), String> {
-    if tally.noticed == 0 {
+    if tally.states.noticed == 0 {
         return Ok(());
     }
     // If a mutation, or anything else, broke what the tests need, they notice every later mutation,
@@ -435,18 +535,36 @@ fn say_size(err: &mut impl Write, places: &[Place<'_>], diff: bool, baseline: Du
     );
 }
 
-fn name_unchecked(err: &mut impl Write, files: &mut [(usize, String)], diff: bool) {
+fn name_unchecked(err: &mut impl Write, files: &[String], scope: Scope<'_>) {
     if files.is_empty() {
         return;
     }
-    files.sort_by_key(|(unexecuted, _)| Reverse(*unexecuted));
-    let named: Vec<&str> = files.iter().map(|(_, file)| file.as_str()).collect();
-    let what = if diff {
-        "not checked, no passing test runs these changed lines"
+    let what = if scope.rev.is_some() {
+        "these changed lines"
     } else {
-        "most mutations in functions not checked, no passing test executed them in the pytest process"
+        "most of this code"
     };
-    let _ = writeln!(err, "warning: {what}: {}", first_five(&named));
+    let _ = writeln!(
+        err,
+        "warning: no passing test runs {what} inside pytest (a child process does not count): {}",
+        five_files(files)
+    );
+}
+
+/// At most five of `files`, each with what is said about it, and how many more there are.
+fn five_files(files: &[String]) -> String {
+    let first = files[..files.len().min(5)].join("; ");
+    match files.len().saturating_sub(5) {
+        0 => first,
+        more => format!("{first}; and {}", counted(more, "more file")),
+    }
+}
+
+/// `file:1, 2`, at most five lines.
+fn at_lines(file: &str, lines: &BTreeSet<u32>) -> String {
+    let first: Vec<String> = lines.iter().take(5).map(u32::to_string).collect();
+    let more = if lines.len() > 5 { ", ..." } else { "" };
+    format!("{file}:{}{more}", first.join(", "))
 }
 
 /// The progress: a terminal gets the name of each place with its first answer, a file at most a line a
@@ -581,14 +699,18 @@ fn cannot_write(path: &Path, error: &std::io::Error) -> String {
     format!("cannot write the verdicts file {}: {error}", path.display())
 }
 
-fn exit_code(noticed: usize, missed: usize, unknown: usize) -> Result<u8, String> {
-    if unknown > 0 && noticed + missed == 0 {
-        return Err(match unknown {
-            1 => "the only mutation got no reliable answer".into(),
-            _ => format!("none of the {unknown} mutations got a reliable answer"),
-        });
+fn exit_code(states: States) -> Result<u8, String> {
+    match states.unknown {
+        0 => {}
+        count if count < states.checked() => {}
+        1 => return Err("the only mutation got no reliable answer".into()),
+        count => {
+            return Err(format!(
+                "none of the {count} mutations got a reliable answer"
+            ));
+        }
     }
-    Ok(u8::from(missed > 0))
+    Ok(u8::from(states.missed > 0))
 }
 
 /// Whether a file's control run collected and ran tests, set once by the first thread to need it.
@@ -596,6 +718,7 @@ type Control = OnceLock<Result<bool, String>>;
 
 struct Shared<'a> {
     places: &'a [Place<'a>],
+    scope: Scope<'a>,
     /// Whether the check is in fast mode.
     forks: bool,
     /// Set when a run failed: no thread takes another place.
@@ -679,7 +802,7 @@ fn ask_forks(
         let mut judged = Judged::mapped(&ran, place);
         if !matches!(
             judged.verdict,
-            Verdict::Noticed | Verdict::Survived | Verdict::Unknown(Reason::Timeout, _)
+            Verdict::Noticed | Verdict::Survived | Verdict::Unknown(Reason::Timeout)
         ) {
             continue;
         }
@@ -776,55 +899,161 @@ fn work<'a>(
     }
 }
 
+/// The mutations that got no answer for one reason, with their lines by file in the report's order.
+struct Unanswered {
+    reason: Reason,
+    count: usize,
+    files: Vec<(String, BTreeSet<u32>)>,
+}
+
 #[derive(Default)]
 struct Tally {
-    noticed: usize,
-    /// Of `noticed`, those noticed only by a collection error.
-    by_collection: usize,
-    missed: usize,
-    unknown: usize,
-    /// Whether a finding is printed.
-    found: bool,
+    states: States,
+    /// Of the missed ones, those in the changed code.
+    missed_in_changed: usize,
+    /// The rule that the first printed finding starts with.
+    first: Option<Rule>,
+    unanswered: Vec<Unanswered>,
     spent: Spent,
     /// One line of the verdicts file per reported place.
     verdicts: Vec<String>,
 }
 
 impl Tally {
-    /// The last line of stdout.
-    fn summary(
-        &self,
-        checked: usize,
-        unexecuted: usize,
-        baseline: Duration,
-        started: Instant,
-    ) -> String {
-        let total = started.elapsed();
-        let part = |count: usize, what: &str| match count {
+    fn no_answer(&mut self, reason: Reason, path: String, line: u32) {
+        self.states.unknown += 1;
+        let mut groups = self.unanswered.iter();
+        let same = groups.position(|group| group.reason.is_like(&reason));
+        let at = same.unwrap_or_else(|| {
+            self.unanswered.push(Unanswered {
+                reason,
+                count: 0,
+                files: Vec::new(),
+            });
+            self.unanswered.len() - 1
+        });
+        let group = &mut self.unanswered[at];
+        group.count += 1;
+        match group.files.iter_mut().find(|(file, _)| *file == path) {
+            Some((_, lines)) => {
+                lines.insert(line);
+            }
+            None => group.files.push((path, BTreeSet::from([line]))),
+        }
+    }
+
+    /// Says once, in a line per reason, which mutations got no answer.
+    fn say_unanswered(&mut self, err: &mut impl Write) {
+        for group in std::mem::take(&mut self.unanswered) {
+            let files = group.files.iter();
+            let files: Vec<String> = files.map(|(file, lines)| at_lines(file, lines)).collect();
+            let _ = writeln!(
+                err,
+                "no reliable answer for {}, {}: {}",
+                counted(group.count, "mutation"),
+                group.reason.message(),
+                five_files(&files)
+            );
+        }
+    }
+
+    /// The text of the verdicts file.
+    fn lines(&mut self, unexecuted: &[(usize, String)]) -> String {
+        for (position, line) in unexecuted {
+            self.verdicts.insert(*position, line.clone());
+        }
+        self.verdicts.concat()
+    }
+
+    fn times(&self, baseline: Duration, total: Duration) -> String {
+        let forks = match self.spent.forks {
             0 => String::new(),
-            count => format!(" ({count} {what})"),
+            count => format!(" ({count} in fast mode)"),
         };
         format!(
-            "checked {checked} mutations: {} noticed by the tests{}, {} not noticed, {} without a \
-             reliable answer; {unexecuted} not executed by any test; baseline {:.1}s, {} mapped \
-             runs{} {:.1}s, {} confirmation runs {:.1}s, total {:.1}s",
-            self.noticed,
-            part(self.by_collection, "of them by a collection error"),
-            self.missed,
-            self.unknown,
+            "times: baseline {:.1}s, {}{forks} {:.1}s, {} {:.1}s, total {:.1}s",
             baseline.as_secs_f64(),
-            self.spent.mapped,
-            part(self.spent.forks, "in fast mode"),
+            counted(self.spent.mapped, "mapped run"),
             self.spent.mapped_time.as_secs_f64(),
-            self.spent.confirmations,
+            counted(self.spent.confirmations, "confirmation run"),
             self.spent.confirmation_time.as_secs_f64(),
             total.as_secs_f64()
         )
     }
+
+    /// The last line of stdout. It starts with `ok:` only if the tests noticed every mutation and no file
+    /// was skipped.
+    fn result(&self, chosen: &Chosen<'_>, scope: Scope<'_>, total: Duration) -> String {
+        let states = self.states;
+        let skipped = match chosen.skipped {
+            0 => String::new(),
+            count => format!("; {} skipped", counted(count, "file")),
+        };
+        let end = format!("{skipped} ({:.1}s)", total.as_secs_f64());
+        let mut mutations = counted(states.all(), "mutation");
+        if scope.only || (scope.rev.is_some() && states.checked() == 0) {
+            mutations += " in changed code";
+        }
+        if states.checked() == 0 {
+            return if states.unexecuted > 0 {
+                format!("nothing was checked: {mutations}, not run by any test{end}")
+            } else {
+                nothing(chosen, scope, &skipped)
+            };
+        }
+        if states.noticed == states.all() {
+            let ok = if skipped.is_empty() { "ok: " } else { "" };
+            let all = if states.noticed == 1 { "" } else { "all " };
+            return format!("{ok}{mutations}, {all}noticed by the tests{end}");
+        }
+        let (mut missed, mut unexecuted) = (
+            "not noticed by the tests".to_owned(),
+            "not run by any test".to_owned(),
+        );
+        if scope.both() {
+            let changed = self.missed_in_changed;
+            let parts = [
+                (changed, "changed code"),
+                (states.missed - changed, OTHER_CODE),
+            ];
+            let parts = parts.iter().filter(|(count, _)| *count > 0);
+            let parts: Vec<String> = parts
+                .map(|(count, code)| format!("{count} in {code}"))
+                .collect();
+            let _ = write!(missed, " ({})", parts.join(", "));
+            unexecuted.insert_str(0, "in changed code ");
+        }
+        format!("{mutations}: {}{end}", states.list(&missed, &unexecuted))
+    }
 }
 
-/// Judges the places of `part` on one thread per runner and reports the verdicts in the places'
-/// order: a finding on `out`, a mutation without an answer on `err`.
+/// The last line of a check without a mutation that a test could notice.
+fn nothing(chosen: &Chosen<'_>, scope: Scope<'_>, skipped: &str) -> String {
+    let import = match chosen.unexecuted.len() {
+        0 if chosen.skipped > 0 => {
+            return format!("nothing was checked: {}", skipped.trim_start_matches("; "));
+        }
+        0 if !chosen.any_code => {
+            return "nothing to check: every Python file here is a test file or excluded".into();
+        }
+        0 => {
+            let code = match scope.rev {
+                None => "the Python files to check".to_owned(),
+                Some(rev) if scope.only => format!("the code changed since {rev}"),
+                Some(rev) => format!(
+                    "the code changed since {rev} or to the code that new or changed tests run"
+                ),
+            };
+            return format!("nothing to check: no mutation applies to {code}");
+        }
+        1 => "mutation runs",
+        _ => "mutations run",
+    };
+    format!("nothing was checked: the {import} only at import, not in a test{skipped}")
+}
+
+/// Judges the places of `part` on one thread per runner, counts the verdicts in the places' order and
+/// prints the findings on `out`.
 ///
 /// # Errors
 ///
@@ -851,22 +1080,28 @@ fn judge_all(
         drop(sender);
         let mut done: Vec<Option<Judged<'_>>> = shared.places.iter().map(|_| None).collect();
         let mut reported = part.start;
-        for (index, judged) in receiver {
-            match judged {
-                Ok(judged) => {
+        // The last round is for a failure: a place before some with an answer has none.
+        for answer in receiver.into_iter().map(Some).chain([None]) {
+            let ended = answer.is_none();
+            match answer {
+                None => {}
+                Some((index, Ok(judged))) => {
                     counter.name(index, &shared.places[index], Instant::now(), err);
                     done[index] = Some(judged);
                 }
-                Err(message) => {
+                Some((_, Err(message))) => {
                     shared.stop.store(true, Ordering::Relaxed);
                     failure.get_or_insert(message);
                 }
             }
-            while let Some(judged) = done.get_mut(reported).and_then(Option::take) {
-                let place = &shared.places[reported];
+            while reported < part.end && (ended || done[reported].is_some()) {
+                let (place, judged) = (&shared.places[reported], done[reported].take());
                 reported += 1;
+                let Some(judged) = judged else {
+                    continue;
+                };
                 if line.first().is_some_and(|first| !first.shares_line(place)) {
-                    tally.found |= print_finding(out, dir, &mut line)?;
+                    print_finding(out, dir, shared.scope, &mut line, tally)?;
                 }
                 tally.spent.add(judged.spent);
                 tally.verdicts.push(format!(
@@ -875,47 +1110,43 @@ fn judge_all(
                     judged.verdict.word()
                 ));
                 match judged.verdict {
-                    Verdict::Noticed => tally.noticed += 1,
-                    Verdict::NoticedByCollection => {
-                        tally.noticed += 1;
-                        tally.by_collection += 1;
-                    }
+                    Verdict::Noticed | Verdict::NoticedByCollection => tally.states.noticed += 1,
                     Verdict::Survived => {
-                        tally.missed += 1;
+                        tally.states.missed += 1;
                         line.push(place);
                     }
-                    Verdict::Unknown(_, reason) => {
-                        tally.unknown += 1;
-                        let label = label(dir, place);
-                        let _ = writeln!(
-                            err,
-                            "{label} no reliable answer: {reason}\n  - {}\n  + {}",
-                            nth(&place.source, place.mutation.line),
-                            nth(&place.mutation.apply(&place.source), place.mutation.line)
-                        );
+                    Verdict::Unknown(reason) => {
+                        tally.no_answer(reason, shown(dir, &place.path), place.mutation.line);
                     }
                 }
             }
         }
-        tally.found |= print_finding(out, dir, &mut line)?;
-        Ok(())
+        print_finding(out, dir, shared.scope, &mut line, tally)
     })?;
     failure.map_or(Ok(()), Err)
 }
 
-/// Prints the unnoticed mutations of one line as one finding and forgets them; `false` without any.
+/// Prints the unnoticed mutations of one line as one finding and forgets them.
 fn print_finding(
     out: &mut impl Write,
     dir: &Path,
+    scope: Scope<'_>,
     line: &mut Vec<&Place<'_>>,
-) -> Result<bool, String> {
+    tally: &mut Tally,
+) -> Result<(), String> {
     let Some(first) = line.first() else {
-        return Ok(false);
+        return Ok(());
     };
-    let text = finding(&shown(dir, &first.path), line);
+    let rule = first.mutation.rule;
+    let text = finding(
+        &shown(dir, &first.path),
+        line,
+        scope.both() && first.changed,
+    );
     line.clear();
     print(out, &text)?;
-    Ok(true)
+    tally.first.get_or_insert(rule);
+    Ok(())
 }
 
 fn failures(ran: &Ran) -> impl Iterator<Item = &String> {
@@ -987,7 +1218,7 @@ fn ask_every_test(
     judged.spent.confirmation_time += ran.elapsed;
     let expected: Vec<&String> = shared.passed.iter().collect();
     let found = verdict(&ran, &expected);
-    let clear = !matches!(found, Verdict::Unknown(..));
+    let clear = !matches!(found, Verdict::Unknown(_));
     if clear {
         judged.verdict = found;
     }
@@ -1013,7 +1244,7 @@ fn judge<'a>(
         )
         .map_err(stopped)?;
     let mut judged = Judged::mapped(&mapped, place);
-    if matches!(judged.verdict, Verdict::Unknown(Reason::Collect, _)) && mapped.errors_compiled {
+    if matches!(judged.verdict, Verdict::Unknown(Reason::Collect(_))) && mapped.errors_compiled {
         let cell = Arc::clone(
             shared
                 .controls
@@ -1089,6 +1320,22 @@ fn watched(files: &[PathBuf], changes: Option<&BTreeMap<PathBuf, FileChanges>>) 
     all.into_iter().cloned().collect()
 }
 
+/// The text of a file and its mutations.
+type Source = (Arc<str>, Vec<Mutation>);
+
+/// `None`, with a warning on `err`, if tooweak cannot parse the file.
+fn read(dir: &Path, path: &Path, err: &mut impl Write) -> Result<Option<Source>, String> {
+    let bytes =
+        fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let found = String::from_utf8(bytes)
+        .map_err(|_| "not UTF-8".to_owned())
+        .and_then(|source| mutate::mutations(&source).map(|found| (source.into(), found)));
+    if let Err(why) = &found {
+        let _ = writeln!(err, "warning: {} skipped: {why}", shown(dir, path));
+    }
+    Ok(found.ok())
+}
+
 /// The mutations to check, with the tests that executed each, those no test executed, and the files
 /// with few to check.
 ///
@@ -1115,7 +1362,7 @@ fn choose<'a>(
         }
     }
     let mut found: Vec<Place<'_>> = Vec::new();
-    let mut unchecked = Vec::new();
+    let (mut unchecked, mut skipped) = (Vec::new(), 0);
     let code_files: Vec<&PathBuf> = files
         .iter()
         .filter(|file| {
@@ -1123,10 +1370,12 @@ fn choose<'a>(
                 && !baseline.testpaths.iter().any(|root| file.starts_with(root))
         })
         .collect();
-    if !code_files
-        .iter()
-        .any(|file| coverage.contains_key(file.as_path()))
-    {
+    let any_code = !code_files.is_empty();
+    let none_ran = any_code
+        && !code_files
+            .iter()
+            .any(|file| coverage.contains_key(file.as_path()));
+    if none_ran {
         let _ = writeln!(
             err,
             "warning: no passing test ran any of the Python files to check; files under pytest's \
@@ -1142,20 +1391,9 @@ fn choose<'a>(
         {
             continue;
         }
-        let source: Arc<str> = match fs::read(path).map(String::from_utf8) {
-            Ok(Ok(source)) => source.into(),
-            Ok(Err(_)) => {
-                let _ = writeln!(err, "warning: {} skipped: not UTF-8", shown(dir, path));
-                continue;
-            }
-            Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
-        };
-        let mutations = match mutate::mutations(&source) {
-            Ok(mutations) => mutations,
-            Err(error) => {
-                let _ = writeln!(err, "warning: {} skipped: {error}", shown(dir, path));
-                continue;
-            }
+        let Some((source, mutations)) = read(dir, path, err)? else {
+            skipped += 1;
+            continue;
         };
         let earlier = found.len();
         for mutation in mutations {
@@ -1179,28 +1417,42 @@ fn choose<'a>(
         }
         let (name, here) = (shown(dir, path), &found[earlier..]);
         unchecked.extend(match changes.map(|changes| changes.get(path)) {
+            None if none_ran => None,
             None => mostly_unexecuted(&name, here),
             Some(file) => file.and_then(|file| unexecuted_lines(&name, here, file)),
         });
     }
     changed_first(&mut found);
     found.retain(|place| place.changed || !diff_only);
+    let unexecuted = found.iter().filter(|place| place.tests.is_empty());
+    let unexecuted_in_functions = unexecuted
+        .filter(|place| place.mutation.in_function)
+        .count();
     let (places, unexecuted) = executed_apart(dir, found);
+    unchecked.sort_by_key(|(unexecuted, _)| Reverse(*unexecuted));
     Ok(Chosen {
         places,
         unexecuted,
-        unchecked,
+        unexecuted_in_functions,
+        unchecked: unchecked.into_iter().map(|(_, file)| file).collect(),
+        skipped,
+        any_code,
     })
 }
 
-/// The entry of [`Chosen::unchecked`] for a file with these `places`, if it is one.
+/// The entry of [`Chosen::unchecked`] for a file with these `places`, if it is one, and its number of
+/// mutations no passing test executed.
 fn mostly_unexecuted(file: &str, places: &[Place<'_>]) -> Option<(usize, String)> {
     let (mut all, mut unexecuted) = (0, 0);
     for place in places.iter().filter(|place| place.mutation.in_function) {
         all += 1;
         unexecuted += usize::from(place.tests.is_empty());
     }
-    (unexecuted > all / 2).then(|| (unexecuted, format!("{file} ({unexecuted} of {all})")))
+    (unexecuted > all / 2).then(|| {
+        let all = counted(all, "mutation");
+        let said = format!("{file} ({unexecuted} of {all} in functions)");
+        (unexecuted, said)
+    })
 }
 
 /// The same with `--diff`: the changed lines of `file` on which only places no test executed lie. An
@@ -1222,10 +1474,7 @@ fn unexecuted_lines(
             .collect()
     };
     let unexecuted = &lines(false) - &lines(true);
-    let named: Vec<String> = unexecuted.iter().map(u32::to_string).collect();
-    let more = if named.len() > 5 { ", ..." } else { "" };
-    let first = named[..named.len().min(5)].join(", ");
-    (!named.is_empty()).then(|| (named.len(), format!("{file}:{first}{more}")))
+    (!unexecuted.is_empty()).then(|| (unexecuted.len(), at_lines(file, &unexecuted)))
 }
 
 /// The places a test executed, and the verdicts file's line of each other with its position in `found`.
@@ -1522,16 +1771,10 @@ fn changed_calls(
 
 fn verdict(ran: &Ran, expected: &[&String]) -> Verdict {
     if ran.ended == Some(Ended::TimedOut) {
-        return Verdict::Unknown(
-            Reason::Timeout,
-            "timed out, the test processes were killed".into(),
-        );
+        return Verdict::Unknown(Reason::Timeout);
     }
     if !ran.errors.is_empty() {
-        return Verdict::Unknown(
-            Reason::Collect,
-            format!("pytest could not collect {}", ran.errors.join(", ")),
-        );
+        return Verdict::Unknown(Reason::Collect(first_five(&ran.errors)));
     }
     if ran
         .outcomes
@@ -1541,71 +1784,55 @@ fn verdict(ran: &Ran, expected: &[&String]) -> Verdict {
         return if ran.compiled {
             Verdict::Noticed
         } else {
-            Verdict::Unknown(
-                Reason::NotCompiled,
-                "a test failed, but no test process compiled the mutated file".into(),
-            )
+            Verdict::Unknown(Reason::NotCompiled)
         };
     }
     if !ran.recorded || !ran.completed() {
-        let last = ran.output.lines().last().unwrap_or_default();
-        return Verdict::Unknown(
-            Reason::Unfinished,
-            format!("pytest did not finish its session: {last}"),
-        );
+        let mut lines = ran.output.lines().rev().map(str::trim);
+        let last = lines.find(|line| !line.is_empty()).unwrap_or_default();
+        return Verdict::Unknown(Reason::Unfinished(last.chars().take(120).collect()));
     }
-    let missing = expected
+    if expected
         .iter()
-        .filter(|test| ran.outcomes.get(**test) != Some(&Outcome::Passed))
-        .count();
-    if missing > 0 {
-        let last = ran.output.lines().last().unwrap_or_default();
-        return Verdict::Unknown(
-            Reason::NotRun,
-            format!("{missing} expected tests did not pass or run: {last}"),
-        );
+        .any(|test| ran.outcomes.get(*test) != Some(&Outcome::Passed))
+    {
+        return Verdict::Unknown(Reason::NotRun);
     }
     if !ran.compiled {
-        return Verdict::Unknown(
-            Reason::NotCompiled,
-            "no test process compiled the mutated file".into(),
-        );
+        return Verdict::Unknown(Reason::NotCompiled);
     }
     Verdict::Survived
 }
 
-/// One finding: the unnoticed mutations of one line of `path`, each with its own changed line.
-fn finding(path: &str, line: &[&Place<'_>]) -> String {
+/// One finding: the unnoticed mutations of one line of `path`, each with its rule and its changed line.
+fn finding(path: &str, line: &[&Place<'_>], in_changed: bool) -> String {
     let number = line[0].mutation.line;
-    let (mut rules, mut tests) = (Vec::new(), Vec::new());
-    let mut seen = BTreeSet::new();
-    let mut changes = String::new();
-    for place in line {
-        let rule = place.mutation.rule.to_string();
-        if !rules.contains(&rule) {
-            rules.push(rule);
-        }
-        let _ = writeln!(
-            changes,
-            "  + {}",
-            nth(&place.mutation.apply(&place.source), number)
-        );
-        for test in &place.tests {
-            if seen.insert(test) {
-                tests.push(test.as_str());
-            }
-        }
-    }
-    let change = if line.len() == 1 { "this" } else { "each" };
+    let what = match line.len() {
+        1 => "mutation".to_owned(),
+        count => counted(count, "mutation"),
+    };
+    let scope = if in_changed { " in changed code" } else { "" };
     let mut text = format!(
-        "{path}:{number}: {} the tests passed with {change} change\n  - {}\n{changes}",
-        rules.join(", "),
+        "{path}:{number}: {what}{scope} not noticed by the tests\n  -        {}",
         nth(&line[0].source, number)
     );
-    let shown = tests.len().min(3);
-    let _ = write!(text, "  executed by: {}", tests[..shown].join(", "));
-    if tests.len() > shown {
-        let _ = write!(text, " and {} more", tests.len() - shown);
+    for place in line {
+        let after = nth(&place.mutation.apply(&place.source), number);
+        let _ = write!(text, "\n  + {} {after}", place.mutation.rule);
+    }
+    let tests: BTreeSet<&str> = line
+        .iter()
+        .flat_map(|place| place.tests.iter().map(|test| test.as_str()))
+        .collect();
+    let functions: BTreeSet<&str> = tests.iter().map(|test| function(test)).collect();
+    // One of several tests would be a guess at which one is weak.
+    let runs = match (tests.len(), functions.len()) {
+        (1, _) => tests.first(),
+        (_, 1) => functions.first(),
+        _ => None,
+    };
+    if let Some(test) = runs {
+        let _ = write!(text, "\n  run by {test}");
     }
     text
 }
@@ -1730,12 +1957,231 @@ mod tests {
     }
 
     #[test]
-    fn a_finding_names_three_tests_and_counts_the_rest() {
-        let names = ["t1", "t2", "t3", "t4", "t5"].map(String::from);
-        let place = place(&names);
+    fn a_finding_names_a_test_only_when_one_function_ran_the_line() {
+        for (names, runs) in [
+            (&["t1", "t2"][..], ""),
+            (&["t1"], "\n  run by t1"),
+            (&["t[1]"], "\n  run by t[1]"),
+            (&["t[1]", "t[2]"], "\n  run by t"),
+            (&["t[1]", "t[2]", "u"], ""),
+        ] {
+            let names: Vec<String> = names.iter().map(ToString::to_string).collect();
+            let place = place(&names);
+            let after = "x = a or b\n  + TWK004 x = b";
+            assert_eq!(
+                finding("a.py", &[&place], false),
+                format!("a.py:1: mutation not noticed by the tests\n  -        {after}{runs}")
+            );
+            assert_eq!(
+                finding("a.py", &[&place, &place], true),
+                format!(
+                    "a.py:1: 2 mutations in changed code not noticed by the tests\n  -        \
+                     {after}\n  + TWK004 x = b{runs}"
+                )
+            );
+        }
+    }
+
+    const WHOLE: Scope<'_> = Scope {
+        rev: None,
+        only: false,
+    };
+    const DIFF: Scope<'_> = Scope {
+        rev: Some("main"),
+        only: false,
+    };
+    const ONLY: Scope<'_> = Scope {
+        rev: Some("main"),
+        only: true,
+    };
+
+    /// The last line for `[missed, unexecuted, unknown, noticed]`, `at_import` mutations outside functions
+    /// and `skipped` files; `missed_in_changed` is one less than all missed ones.
+    fn result(states: [usize; 4], at_import: usize, skipped: usize, scope: Scope<'_>) -> String {
+        let [missed, unexecuted, unknown, noticed] = states;
+        let tally = Tally {
+            states: States {
+                missed,
+                unexecuted,
+                unknown,
+                noticed,
+            },
+            missed_in_changed: missed.saturating_sub(1),
+            ..Tally::default()
+        };
+        let chosen = Chosen {
+            places: Vec::new(),
+            unexecuted: vec![(0, String::new()); unexecuted + at_import],
+            unexecuted_in_functions: unexecuted,
+            unchecked: Vec::new(),
+            skipped,
+            any_code: true,
+        };
+        tally.result(&chosen, scope, Duration::from_millis(1260))
+    }
+
+    #[test]
+    fn the_last_line_names_every_state_that_is_not_zero_the_problems_first() {
+        for (states, scope, line) in [
+            (
+                [0, 0, 0, 2],
+                WHOLE,
+                "ok: 2 mutations, all noticed by the tests",
+            ),
+            ([0, 0, 0, 1], DIFF, "ok: 1 mutation, noticed by the tests"),
+            (
+                [0, 0, 0, 2],
+                ONLY,
+                "ok: 2 mutations in changed code, all noticed by the tests",
+            ),
+            (
+                [1, 2, 3, 4],
+                WHOLE,
+                "10 mutations: 1 not noticed by the tests, 2 not run by any test, \
+                 3 without a reliable answer, 4 noticed",
+            ),
+            (
+                [3, 2, 1, 4],
+                DIFF,
+                "10 mutations: 3 not noticed by the tests (2 in changed code, 1 in other code that new \
+                 or changed tests run), 2 in changed code not run by any test, 1 without a reliable \
+                 answer, 4 noticed",
+            ),
+            (
+                [1, 0, 0, 0],
+                DIFF,
+                "1 mutation: 1 not noticed by the tests (1 in other code that new or changed tests run)",
+            ),
+            (
+                [1, 1, 0, 0],
+                ONLY,
+                "2 mutations in changed code: 1 not noticed by the tests, 1 not run by any test",
+            ),
+            (
+                [0, 1, 0, 0],
+                WHOLE,
+                "nothing was checked: 1 mutation, not run by any test",
+            ),
+            (
+                [0, 42, 0, 0],
+                DIFF,
+                "nothing was checked: 42 mutations in changed code, not run by any test",
+            ),
+            (
+                [0, 1, 0, 0],
+                ONLY,
+                "nothing was checked: 1 mutation in changed code, not run by any test",
+            ),
+        ] {
+            assert_eq!(result(states, 0, 0, scope), format!("{line} (1.3s)"));
+            assert_eq!(result(states, 5, 0, scope), format!("{line} (1.3s)"));
+            let line = line.trim_start_matches("ok: ");
+            for (skipped, files) in [(1, "1 file"), (2, "2 files")] {
+                assert_eq!(
+                    result(states, 0, skipped, scope),
+                    format!("{line}; {files} skipped (1.3s)")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_last_line_says_why_nothing_was_checked() {
+        let none = [0; 4];
+        for (at_import, skipped, scope, line) in [
+            (
+                2,
+                0,
+                WHOLE,
+                "nothing was checked: the mutations run only at import, not in a test",
+            ),
+            (
+                1,
+                1,
+                DIFF,
+                "nothing was checked: the mutation runs only at import, not in a test; 1 file skipped",
+            ),
+            (0, 2, WHOLE, "nothing was checked: 2 files skipped"),
+            (
+                0,
+                0,
+                WHOLE,
+                "nothing to check: no mutation applies to the Python files to check",
+            ),
+            (
+                0,
+                0,
+                DIFF,
+                "nothing to check: no mutation applies to the code changed since main or to the code \
+                 that new or changed tests run",
+            ),
+            (
+                0,
+                0,
+                ONLY,
+                "nothing to check: no mutation applies to the code changed since main",
+            ),
+        ] {
+            assert_eq!(result(none, at_import, skipped, scope), line);
+        }
+    }
+
+    #[test]
+    fn mutations_without_an_answer_take_one_line_per_reason() {
+        let mut tally = Tally::default();
+        for file in 1..=6 {
+            for line in 1..=14 {
+                let ended = Reason::Unfinished(format!("end {file} {line}"));
+                tally.no_answer(ended, format!("{file}.py"), line);
+            }
+        }
+        tally.no_answer(Reason::Timeout, "a.py".into(), 4);
+        for file in ["x", "y", "x"] {
+            tally.no_answer(Reason::Collect(file.into()), "b.py".into(), 5);
+        }
+        tally.no_answer(Reason::NotRun, "b.py".into(), 6);
+        tally.no_answer(Reason::NotCompiled, "b.py".into(), 7);
+        assert_eq!(tally.states.unknown, 90);
+        let mut err = Vec::new();
+        tally.say_unanswered(&mut err);
+        tally.say_unanswered(&mut err);
         assert_eq!(
-            finding("a.py", &[&place]),
-            "a.py:1: TWK004 the tests passed with this change\n  - x = a or b\n  + x = b\n  executed by: t1, t2, t3 and 2 more"
+            String::from_utf8(err).expect("UTF-8"),
+            "no reliable answer for 84 mutations, pytest did not finish its session (the first ended \
+             with: end 1 1): 1.py:1, 2, 3, 4, 5, ...; 2.py:1, 2, 3, 4, 5, ...; 3.py:1, 2, 3, 4, 5, ...; \
+             4.py:1, 2, 3, 4, 5, ...; 5.py:1, 2, 3, 4, 5, ...; and 1 more file\n\
+             no reliable answer for 1 mutation, timed out: a.py:4\n\
+             no reliable answer for 2 mutations, pytest could not collect x, perhaps not because of the \
+             mutation: b.py:5\n\
+             no reliable answer for 1 mutation, pytest could not collect y, perhaps not because of the \
+             mutation: b.py:5\n\
+             no reliable answer for 1 mutation, tests that passed before were skipped or did not run: \
+             b.py:6\n\
+             no reliable answer for 1 mutation, no test process loaded the mutated file: b.py:7\n"
+        );
+    }
+
+    #[test]
+    fn the_end_of_an_unfinished_session_is_cut_to_120_characters() {
+        let ended = |output: &str| {
+            let ran = Ran {
+                output: output.into(),
+                ..ran(&[], true, Ended::Exited(Some(3)))
+            };
+            match verdict(&ran, &[]) {
+                Verdict::Unknown(reason) => reason.message(),
+                other => panic!("{other:?}"),
+            }
+        };
+        let start = "pytest did not finish its session";
+        assert_eq!(ended(" \n"), start);
+        assert_eq!(
+            ended("a\n b \n\n"),
+            format!("{start} (the first ended with: b)")
+        );
+        assert_eq!(
+            ended(&"\u{e9}".repeat(121)),
+            format!("{start} (the first ended with: {})", "\u{e9}".repeat(120))
         );
     }
 
@@ -1769,17 +2215,25 @@ mod tests {
 
     #[test]
     fn unanswered_mutations_change_the_exit_code_only_when_nothing_else_answered() {
-        assert_eq!(exit_code(0, 1, 9), Ok(1));
-        assert_eq!(exit_code(9, 0, 1), Ok(0));
+        let code = |missed, unknown, noticed| {
+            exit_code(States {
+                missed,
+                unexecuted: 7,
+                unknown,
+                noticed,
+            })
+        };
+        assert_eq!(code(1, 9, 0), Ok(1));
+        assert_eq!(code(0, 1, 9), Ok(0));
         assert_eq!(
-            exit_code(0, 0, 3),
+            code(0, 3, 0),
             Err("none of the 3 mutations got a reliable answer".into())
         );
         assert_eq!(
-            exit_code(0, 0, 1),
+            code(0, 1, 0),
             Err("the only mutation got no reliable answer".into())
         );
-        assert_eq!(exit_code(0, 0, 0), Ok(0));
+        assert_eq!(code(0, 0, 0), Ok(0));
     }
 
     /// The error of a run without a mutation that is no baseline, or none after mutations ran.

@@ -5,8 +5,8 @@ Every load has `MODULES` modules of `FUNCTIONS` small functions, five mutations 
 `docs/performance.md` says what each load stands for.
 
 Usage: `python scripts/bench.py --tooweak target/release/tooweak [--jobs N]... [--load NAME]...
-[--verdicts DIR]`. With `--verdicts`, every run saves its verdicts file and stdout in `DIR` as
-`<load>-jobs<N>-<repeat>.verdicts` and `.stdout`, and the script fails when the repeats of one load
+[--verdicts DIR]`. With `--verdicts`, every run saves its verdicts file and output in `DIR` as
+`<load>-jobs<N>-<repeat>.verdicts`, `.stdout` and `.stderr`, and the script fails when the repeats of one load
 wrote different verdicts. The script builds a virtual environment with uv once, with the pytest and
 pytest-xdist versions the end-to-end tests pin.
 """
@@ -26,12 +26,10 @@ MODULES = 6
 FUNCTIONS = 4
 PACKAGES = ["pytest==9.2.0", "pytest-xdist==3.9.0"]
 LOADS = ["fast", "slow-start", "survivors", "xdist", "shared", "hot"]
-SUMMARY = re.compile(
-    r"checked (?P<checked>\d+) mutations: (?P<noticed>\d+) noticed by the tests"
-    r"(?: \(\d+ of them by a collection error\))?, (?P<missed>\d+) not noticed, "
-    r"(?P<unknown>\d+) without a reliable answer; .*baseline (?P<baseline>[\d.]+)s, (?P<mapped>\d+) mapped runs "
-    r"(?:\(\d+ in fast mode\) )?(?P<mapped_time>[\d.]+)s, (?P<confirmations>\d+) confirmation runs (?P<confirmation_time>[\d.]+)s, "
-    r"total (?P<total>[\d.]+)s"
+# In the `times:` line of stderr or, up to 0.8.1, in the last line of stdout.
+TIMES = re.compile(
+    r"baseline (?P<baseline>[\d.]+)s, (?P<mapped>\d+) mapped runs? (?:\(\d+ in fast mode\) )?(?P<mapped_time>[\d.]+)s, "
+    r"(?P<confirmations>\d+) confirmation runs? (?P<confirmation_time>[\d.]+)s, total (?P<total>[\d.]+)s"
 )
 
 KEYED = re.compile(r"(.+ TWK\d{3}) (.+)")
@@ -150,28 +148,30 @@ def project(root: Path, load: str, python: Path) -> None:
 
 def measure(tooweak: Path, load: str, jobs: int, python: Path, verdicts: Path | None = None) -> dict[str, float]:
     """
-    Run `tooweak check` on a fresh project of `load` and return the numbers of its summary line.
+    Run `tooweak check` on a fresh project of `load` and return its times and the counts of its verdicts.
 
-    With `verdicts`, the path of the verdicts file to write; the stdout is saved next to it.
+    With `verdicts`, the path to keep the verdicts file at; stdout and stderr are saved next to it.
     """
-    environment = dict(os.environ)
-    if verdicts is not None:
-        environment["TOOWEAK_VERDICTS"] = str(verdicts)
-        verdicts.unlink(missing_ok=True)
-    with tempfile.TemporaryDirectory() as directory:
+    with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as own:
         root = Path(directory)
         project(root, load, python)
+        path = verdicts or Path(own) / "verdicts"
+        path.unlink(missing_ok=True)
         args = [str(tooweak), "check"] + (["--jobs", str(jobs)] if jobs > 1 else [])
+        environment = {**os.environ, "TOOWEAK_VERDICTS": str(path)}
         done = subprocess.run(args, check=False, cwd=root, capture_output=True, text=True, env=environment)
-    if verdicts is not None:
-        verdicts.with_suffix(".stdout").write_text(done.stdout)
-        if not verdicts.is_file():
+        if verdicts is not None:
+            verdicts.with_suffix(".stdout").write_text(done.stdout)
+            verdicts.with_suffix(".stderr").write_text(done.stderr)
+        if not path.is_file():
             sys.exit(f"{load}: {tooweak} wrote no verdicts file (exit {done.returncode}):\n{done.stderr}")
-    last = done.stdout.strip().splitlines()[-1] if done.stdout.strip() else ""
-    match = SUMMARY.search(last)
+        kinds = [keyed(line)[1].split()[0] for line in path.read_text().splitlines()]
+    match = TIMES.search(done.stderr) or TIMES.search(done.stdout)
     if match is None:
-        sys.exit(f"{load}: no summary line (exit {done.returncode}):\n{done.stdout}\n{done.stderr}")
-    return {key: float(value) for key, value in match.groupdict().items()}
+        sys.exit(f"{load}: no times (exit {done.returncode}):\n{done.stdout}\n{done.stderr}")
+    counts = {kind: float(kinds.count(kind)) for kind in ("noticed", "missed")}
+    checked = float(len(kinds) - kinds.count("unexecuted"))
+    return {"checked": checked, **counts, **{key: float(value) for key, value in match.groupdict().items()}}
 
 
 def keyed(line: str) -> tuple[str, str]:
