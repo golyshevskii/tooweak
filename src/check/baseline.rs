@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::report::Tally;
-use super::stopped;
 use super::text::{counted, first_five, function};
 use crate::fork::Server;
 use crate::run::{Ended, Mode, Outcome, Ran, Runner};
@@ -18,11 +17,8 @@ pub(super) fn later_server<'a>(
     tally: &mut Tally,
 ) -> Result<Option<Server<'a>>, String> {
     let select: Vec<String> = passed.iter().cloned().collect();
-    let (ran, server) = runner
-        .serve(files, Some(&select), SILENCE)
-        .map_err(stopped)?;
-    tally.spent.confirmations += 1;
-    tally.spent.confirmation_time += ran.elapsed;
+    let (ran, server) = runner.serve(files, Some(&select), SILENCE)?;
+    tally.spent.confirm(ran.elapsed);
     if ran.refused.is_some() {
         tally.fast_off = ran.refused;
         return Ok(server);
@@ -48,11 +44,8 @@ pub(super) fn last_control(
     }
     // If a mutation, or anything else, broke what the tests need, they notice every later mutation,
     // whatever they check.
-    let ran = runner
-        .run(&Mode::Map { files: &[] }, Some(timeout))
-        .map_err(stopped)?;
-    tally.spent.confirmations += 1;
-    tally.spent.confirmation_time += ran.elapsed;
+    let ran = runner.run(&Mode::Map { files: &[] }, Some(timeout))?;
+    tally.spent.confirm(ran.elapsed);
     still_pass(passed, &ran).map(|_| ())
 }
 
@@ -109,7 +102,7 @@ pub(super) fn first_run<'a>(
     tally: &mut Tally,
 ) -> Result<(Ran, Option<Server<'a>>), String> {
     if forks {
-        let (ran, server) = runner.serve(files, None, SILENCE).map_err(stopped)?;
+        let (ran, server) = runner.serve(files, None, SILENCE)?;
         tally.fast_off.clone_from(&ran.refused);
         if ran.refused.is_some() || baseline_tests(&ran).is_ok() {
             return Ok((ran, server));
@@ -118,7 +111,7 @@ pub(super) fn first_run<'a>(
             server.finish();
         }
     }
-    let ran = runner.run(&Mode::Map { files }, None).map_err(stopped)?;
+    let ran = runner.run(&Mode::Map { files }, None)?;
     if forks && baseline_tests(&ran).is_ok() {
         tally.fast_off = Some(ONLY_WITHOUT.into());
     }

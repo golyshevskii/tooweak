@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::stopped;
+use super::report::Report;
 use crate::run::Stop;
 
 /// Writes the verdicts file and says the `times` that go with it, unless a signal came while the check
@@ -15,14 +15,14 @@ pub(super) fn publish(
     lines: &str,
     times: &str,
     interrupted: &AtomicBool,
-    err: &mut impl Write,
+    report: &mut Report<'_>,
 ) -> Result<(), String> {
     if interrupted.load(Ordering::Relaxed) {
-        return Err(stopped(Stop::Interrupted));
+        return Err(Stop::Interrupted.into());
     }
     if let Some(verdicts) = verdicts {
         verdicts.write(lines)?;
-        let _ = writeln!(err, "{times}");
+        report.say(times);
     }
     Ok(())
 }

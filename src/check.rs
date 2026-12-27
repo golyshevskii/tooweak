@@ -14,55 +14,47 @@ mod text;
 mod verdict;
 mod verdicts_file;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::cli;
 use crate::config::{self, Config};
 use crate::diff;
-use crate::run::{Runner, Stop, Workspace};
+use crate::run::{Runner, Workspace};
 use baseline::{baseline_tests, first_run, last_control, later_server, still_pass};
 use choose::{Scope, candidates, choose, touched, watched};
 use judge::{Shared, forked, judge_all, timeout};
-use report::{Counter, OTHER_CODE, Tally, exit_code, print, say_hint};
+use report::{OTHER_CODE, Report};
 use text::counted;
 use verdicts_file::{publish, verdicts_file};
 
 pub(crate) fn check(
     args: &cli::Check,
     interrupted: &Arc<AtomicBool>,
-    out: &mut impl Write,
-    err: &mut impl Write,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
 ) -> u8 {
-    let mut tally = Tally::default();
-    match run(
-        args,
-        None,
-        Instant::now(),
-        interrupted,
-        &mut tally,
-        out,
-        err,
-    ) {
+    let mut report = Report::new(out, err);
+    match run(args, None, Instant::now(), interrupted, &mut report) {
         Ok(code) => code,
         Err(message) => {
-            tally.say_rest(err);
+            report.say_rest();
             // Only the last line is the error: those before it are the output of pytest or git.
             let (above, reason) = message.rsplit_once('\n').unwrap_or(("", &message));
             if !above.is_empty() {
-                let _ = writeln!(err, "{above}");
+                report.say(above);
             }
             // Every test passed with the mutation of a finding, whatever happened later.
-            let stand = if tally.first.is_some() {
+            let stand = if report.tally.first.is_some() {
                 "; the findings above stand"
             } else {
                 ""
             };
-            let _ = writeln!(err, "error: {reason}{stand}");
+            report.say(&format!("error: {reason}{stand}"));
             2
         }
     }
@@ -75,9 +67,7 @@ fn run(
     before: Option<&BTreeSet<String>>,
     started: Instant,
     interrupted: &Arc<AtomicBool>,
-    tally: &mut Tally,
-    out: &mut impl Write,
-    err: &mut impl Write,
+    report: &mut Report<'_>,
 ) -> Result<u8, String> {
     let verdicts = verdicts_file()?;
     let dir = std::env::current_dir()
@@ -90,9 +80,9 @@ fn run(
         Some(rev) => {
             let changes = diff::changes(&dir, rev)?;
             if let Some(why) = changes.nothing().filter(|_| !only) {
-                let times = tally.times(Duration::ZERO, started.elapsed());
-                publish(verdicts, "", &times, interrupted, err)?;
-                print(out, &format!("nothing to check: {why} since {rev}"))?;
+                let times = report.tally.times(Duration::ZERO, started.elapsed());
+                publish(verdicts, "", &times, interrupted, report)?;
+                report.print(&format!("nothing to check: {why} since {rev}"))?;
                 return Ok(0);
             }
             Some(changes.files)
@@ -116,71 +106,51 @@ fn run(
     let forks =
         before.is_none() && config.fast_mode && args.jobs.is_none_or(|jobs| jobs.get() == 1);
     if before.is_none() {
-        tally.fast_off = not_asked(&config, forks, only).map(str::to_owned);
+        report.tally.fast_off = not_asked(&config, forks, only).map(str::to_owned);
     }
     // The changed lines are judged first and only by new processes, the baseline included, so nothing a
     // fork says can take back what is printed.
     let edited = only || touched(&files, changes);
-    let (baseline, mut server) = first_run(&runner, &watched, forks && !edited, tally)?;
+    let (baseline, mut server) = first_run(&runner, &watched, forks && !edited, &mut report.tally)?;
     let passed = match before {
         Some(before) => still_pass(before, &baseline)?,
         None => baseline_tests(&baseline).map_err(|why| why.message(None))?,
     };
     let mut chosen = choose(&dir, &files, &baseline, &passed, changes, only)?;
-    tally.warnings = std::mem::take(&mut chosen.warnings);
+    report.tally.warnings = std::mem::take(&mut chosen.warnings);
     let places = &chosen.places;
     let extra = more_workspaces(args.jobs, places.len())?;
-    let shared = Shared {
-        dir: &dir,
-        places,
-        scope,
-        forks,
-        stop: AtomicBool::new(false),
-        killers: Mutex::new(BTreeMap::new()),
-        controls: Mutex::new(BTreeMap::new()),
-        durations: &baseline.durations,
-        passed: &passed,
-        timeout: timeout(baseline.elapsed),
-        forked: Mutex::new(BTreeMap::new()),
-    };
-    let mut counter = Counter::start(places, scope, baseline.elapsed, err);
+    let shared = Shared::new(&dir, places, scope, forks, &baseline, &passed);
+    report.start(places, scope, baseline.elapsed);
     let runners = runners(&runner, &extra);
-    tally.states.unexecuted = chosen.unexecuted_in_functions;
-    let first = judge_changed(&shared, &runners, &mut counter, tally, out, err)?;
+    report.tally.states.unexecuted = chosen.unexecuted_in_functions;
+    let first = judge_changed(&shared, &runners, report)?;
     let rest = first..places.len();
     if forks && edited && !rest.is_empty() {
         // Started earlier, it could hold what the sessions that judged the changed lines need.
-        server = later_server(&runner, &watched, &passed, tally)?;
+        server = later_server(&runner, &watched, &passed, &mut report.tally)?;
     }
     if let Some(server) = server
-        && !forked(
-            &shared,
-            rest.clone(),
-            server,
-            &runner,
-            &mut counter,
-            tally,
-            err,
-        )?
+        && !forked(&shared, rest.clone(), server, &runner, report)?
         && !edited
     {
         drop(verdicts);
         // Nothing the forks' process said counts, what the tests execute included. Only the tests that
         // passed are remembered, as a mutation may have broken what some of them need.
-        return run(args, Some(&passed), started, interrupted, tally, out, err);
+        return run(args, Some(&passed), started, interrupted, report);
     }
-    judge_all(&shared, rest, &runners, &mut counter, tally, out, err)?;
-    last_control(&runner, &passed, shared.timeout, tally)?;
-    tally.say_rest(err);
-    let lines = tally.lines(&chosen.unexecuted);
-    let times = tally.times(baseline.elapsed, started.elapsed());
-    publish(verdicts, &lines, &times, interrupted, err)?;
-    let code = exit_code(tally.states)?;
-    if let Some(rule) = tally.first {
-        say_hint(err, rule);
-    }
-    print(out, &tally.result(&chosen, scope, started.elapsed()))?;
-    Ok(code)
+    judge_all(&shared, rest, &runners, report)?;
+    last_control(
+        &runner,
+        &passed,
+        timeout(baseline.elapsed),
+        &mut report.tally,
+    )?;
+    report.say_rest();
+    let lines = report.tally.lines(&chosen.unexecuted);
+    let times = report.tally.times(baseline.elapsed, started.elapsed());
+    publish(verdicts, &lines, &times, interrupted, report)?;
+    report.answer(&chosen, scope, started.elapsed())
 }
 
 /// Why a check with these settings asks no fork.
@@ -213,43 +183,32 @@ fn runners<'a>(first: &Runner<'a>, extra: &'a [Workspace]) -> Vec<Runner<'a>> {
         .collect()
 }
 
-/// Judges the places on changed lines, says on `err` how they ended if others follow, and returns their
+/// Judges the places on changed lines, says how they ended if others follow, and returns their
 /// number.
 fn judge_changed(
     shared: &Shared<'_>,
     runners: &[Runner<'_>],
-    counter: &mut Counter,
-    tally: &mut Tally,
-    out: &mut impl Write,
-    err: &mut impl Write,
+    report: &mut Report<'_>,
 ) -> Result<usize, String> {
     let changed = shared.places.iter().take_while(|place| place.changed);
     let first = changed.count();
     if first > 0 {
-        judge_all(shared, 0..first, runners, counter, tally, out, err)?;
+        judge_all(shared, 0..first, runners, report)?;
     }
-    tally.missed_in_changed = tally.states.missed;
-    let (states, more) = (tally.states, shared.places.len() - first);
+    report.tally.missed_in_changed = report.tally.states.missed;
+    let (states, more) = (report.tally.states, shared.places.len() - first);
     if shared.scope.both() && states.all() > 0 && more > 0 {
-        let _ = writeln!(
-            err,
+        report.say(&format!(
             "changed code: {}, {}; next, {more} more in {OTHER_CODE}",
             counted(states.all(), "mutation"),
             states.list("not noticed", "not run by any test")
-        );
+        ));
     }
     Ok(first)
 }
 
 fn no_workspace(error: &std::io::Error) -> String {
     format!("cannot create a temporary directory: {error}")
-}
-
-fn stopped(stop: Stop) -> String {
-    match stop {
-        Stop::Interrupted => "interrupted, the check is not finished".into(),
-        Stop::Failed(message) => message,
-    }
 }
 
 /// What the tests of the submodules share.

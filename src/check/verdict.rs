@@ -82,6 +82,11 @@ pub(super) struct Spent {
 }
 
 impl Spent {
+    pub(super) fn confirm(&mut self, time: Duration) {
+        self.confirmations += 1;
+        self.confirmation_time += time;
+    }
+
     pub(super) fn add(&mut self, other: Spent) {
         self.forks += other.forks;
         self.mapped += other.mapped;
@@ -130,11 +135,7 @@ pub(super) fn verdict(ran: &Ran, expected: &[&String]) -> Verdict {
     if !ran.errors.is_empty() {
         return Verdict::Unknown(Reason::Collect(first_five(&ran.errors)));
     }
-    if ran
-        .outcomes
-        .values()
-        .any(|outcome| *outcome == Outcome::Failed)
-    {
+    if failures(ran).next().is_some() {
         return if ran.compiled {
             Verdict::Noticed
         } else {

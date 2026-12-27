@@ -18,7 +18,7 @@ pub(super) struct States {
     pub(super) missed: usize,
     /// Those in functions only.
     pub(super) unexecuted: usize,
-    pub(super) unknown: usize,
+    unknown: usize,
     pub(super) noticed: usize,
 }
 
@@ -27,7 +27,7 @@ impl States {
         self.unexecuted + self.checked()
     }
 
-    pub(super) fn checked(self) -> usize {
+    fn checked(self) -> usize {
         self.missed + self.unknown + self.noticed
     }
 
@@ -47,23 +47,111 @@ impl States {
     }
 }
 
-pub(super) fn say_hint(err: &mut impl Write, rule: Rule) {
-    let _ = writeln!(
-        err,
-        "hint: write a test that fails with the mutation, or, if the difference does not matter, put \
-         `# !{rule}` at the end of the line or alone on the line above"
-    );
+/// Everything a check says and what it counted.
+pub(super) struct Report<'a> {
+    pub(super) tally: Tally,
+    counter: Counter,
+    out: &'a mut dyn Write,
+    err: &'a mut dyn Write,
 }
 
-pub(super) fn print(out: &mut impl Write, text: &str) -> Result<(), String> {
-    writeln!(out, "{text}").map_err(|error| format!("cannot write to stdout: {error}"))
+impl<'a> Report<'a> {
+    pub(super) fn new(out: &'a mut dyn Write, err: &'a mut dyn Write) -> Report<'a> {
+        Report {
+            tally: Tally::default(),
+            counter: Counter::new(0),
+            out,
+            err,
+        }
+    }
+
+    /// Starts the progress and says on a terminal how much there is to check.
+    pub(super) fn start(&mut self, places: &[Place<'_>], scope: Scope<'_>, baseline: Duration) {
+        if std::io::stderr().is_terminal() && !places.is_empty() {
+            let changed = if scope.rev.is_some() {
+                let count = places.iter().filter(|place| place.changed).count();
+                format!(", {count} of them in changed code")
+            } else {
+                String::new()
+            };
+            self.say(&format!(
+                "checking {}{changed}; one run of the tests took {:.1}s",
+                counted(places.len(), "mutation"),
+                baseline.as_secs_f64()
+            ));
+        }
+        self.counter = Counter::new(places.len());
+    }
+
+    /// Counts the place at `index` as tried.
+    pub(super) fn tried(&mut self, index: usize) {
+        self.counter.name(index, Instant::now(), self.err);
+    }
+
+    /// Starts the progress over for the places from `first` on.
+    pub(super) fn forget(&mut self, first: usize) {
+        self.counter.forget(first);
+    }
+
+    /// Says a line that is no result.
+    pub(super) fn say(&mut self, line: &str) {
+        let _ = writeln!(self.err, "{line}");
+    }
+
+    pub(super) fn say_rest(&mut self) {
+        self.tally.say_rest(self.err);
+    }
+
+    pub(super) fn print(&mut self, text: &str) -> Result<(), String> {
+        writeln!(self.out, "{text}").map_err(|error| format!("cannot write to stdout: {error}"))
+    }
+
+    /// Prints the unnoticed mutations of one line as one finding and forgets them.
+    pub(super) fn finding(
+        &mut self,
+        dir: &Path,
+        scope: Scope<'_>,
+        line: &mut Vec<&Place<'_>>,
+    ) -> Result<(), String> {
+        let Some(first) = line.first() else {
+            return Ok(());
+        };
+        let rule = first.mutation.rule;
+        let text = finding(
+            &shown(dir, &first.path),
+            line,
+            scope.both() && first.changed,
+        );
+        line.clear();
+        self.print(&text)?;
+        self.tally.first.get_or_insert(rule);
+        Ok(())
+    }
+
+    /// The answer, on the last line.
+    pub(super) fn answer(
+        &mut self,
+        chosen: &Chosen<'_>,
+        scope: Scope<'_>,
+        total: Duration,
+    ) -> Result<u8, String> {
+        let code = exit_code(self.tally.states)?;
+        if let Some(rule) = self.tally.first {
+            self.say(&format!(
+                "hint: write a test that fails with the mutation, or, if the difference does not matter, put \
+                 `# !{rule}` at the end of the line or alone on the line above"
+            ));
+        }
+        self.print(&self.tally.result(chosen, scope, total))?;
+        Ok(code)
+    }
 }
 
 pub(super) const OTHER_CODE: &str = "other code that new or changed tests run";
 
 /// The progress: the number of places with a first answer, at most once in `gap`. A fork's answer may not
-/// count in the end, see [`forked`].
-pub(super) struct Counter {
+/// count in the end, see [`forked`](super::judge::forked).
+struct Counter {
     gap: Duration,
     named: BTreeSet<usize>,
     places: usize,
@@ -72,37 +160,17 @@ pub(super) struct Counter {
 }
 
 impl Counter {
-    /// Says on a terminal how much there is to check.
-    pub(super) fn start(
-        places: &[Place<'_>],
-        scope: Scope<'_>,
-        baseline: Duration,
-        err: &mut impl Write,
-    ) -> Counter {
+    fn new(places: usize) -> Counter {
         let terminal = std::io::stderr().is_terminal();
-        if terminal && !places.is_empty() {
-            let changed = if scope.rev.is_some() {
-                let count = places.iter().filter(|place| place.changed).count();
-                format!(", {count} of them in changed code")
-            } else {
-                String::new()
-            };
-            let _ = writeln!(
-                err,
-                "checking {}{changed}; one run of the tests took {:.1}s",
-                counted(places.len(), "mutation"),
-                baseline.as_secs_f64()
-            );
-        }
         Counter {
             gap: Duration::from_secs(if terminal { 10 } else { 60 }),
             named: BTreeSet::new(),
-            places: places.len(),
+            places,
             said: Instant::now(),
         }
     }
 
-    pub(super) fn name(&mut self, index: usize, now: Instant, err: &mut impl Write) {
+    fn name(&mut self, index: usize, now: Instant, err: &mut dyn Write) {
         if self.named.insert(index) && now.duration_since(self.said) >= self.gap {
             self.said = now;
             let _ = writeln!(
@@ -115,12 +183,12 @@ impl Counter {
     }
 
     /// Starts over for the places from `first` on.
-    pub(super) fn forget(&mut self, first: usize) {
+    fn forget(&mut self, first: usize) {
         self.named.retain(|&index| index < first);
     }
 }
 
-pub(super) fn exit_code(states: States) -> Result<u8, String> {
+fn exit_code(states: States) -> Result<u8, String> {
     match states.unknown {
         0 => {}
         count if count < states.checked() => {}
@@ -203,7 +271,7 @@ impl Tally {
 
     /// Says once what stands before the last line, whether that is a result or an error: in a line per
     /// reason, which mutations got no answer, then the warnings.
-    pub(super) fn say_rest(&mut self, err: &mut impl Write) {
+    fn say_rest(&mut self, err: &mut dyn Write) {
         for group in std::mem::take(&mut self.unanswered) {
             let files = group.files.iter();
             let files: Vec<String> = files.map(|(file, lines)| at_lines(file, lines)).collect();
@@ -248,7 +316,7 @@ impl Tally {
 
     /// The last line of stdout. It starts with `ok:` only if the tests noticed every mutation and no file
     /// was skipped.
-    pub(super) fn result(&self, chosen: &Chosen<'_>, scope: Scope<'_>, total: Duration) -> String {
+    fn result(&self, chosen: &Chosen<'_>, scope: Scope<'_>, total: Duration) -> String {
         let states = self.states;
         let skipped = match chosen.skipped {
             0 => String::new(),
@@ -315,29 +383,6 @@ fn nothing(chosen: &Chosen<'_>, scope: Scope<'_>, skipped: &str) -> String {
         _ => "mutations run",
     };
     format!("nothing was checked: the {import} only at import, not in a test{skipped}")
-}
-
-/// Prints the unnoticed mutations of one line as one finding and forgets them.
-pub(super) fn print_finding(
-    out: &mut impl Write,
-    dir: &Path,
-    scope: Scope<'_>,
-    line: &mut Vec<&Place<'_>>,
-    tally: &mut Tally,
-) -> Result<(), String> {
-    let Some(first) = line.first() else {
-        return Ok(());
-    };
-    let rule = first.mutation.rule;
-    let text = finding(
-        &shown(dir, &first.path),
-        line,
-        scope.both() && first.changed,
-    );
-    line.clear();
-    print(out, &text)?;
-    tally.first.get_or_insert(rule);
-    Ok(())
 }
 
 /// One finding: the unnoticed mutations of one line of `path`, each with its rule and its changed line.

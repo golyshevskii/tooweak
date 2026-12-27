@@ -129,6 +129,15 @@ pub(crate) enum Stop {
     Failed(String),
 }
 
+impl From<Stop> for String {
+    fn from(stop: Stop) -> String {
+        match stop {
+            Stop::Interrupted => "interrupted, the check is not finished".into(),
+            Stop::Failed(message) => message,
+        }
+    }
+}
+
 /// A test's outcome over all its phases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]

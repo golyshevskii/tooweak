@@ -1,58 +1,110 @@
 //! The runs with a mutation: in forks, in new processes, on several threads.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::choose::{Place, Scope};
-use super::report::{Counter, Tally, print_finding};
-use super::stopped;
-use super::verdict::{Judged, Reason, Verdict, failures, verdict};
+use super::report::Report;
+use super::verdict::{Judged, Reason, Spent, Verdict, failures, verdict};
 use crate::fork::{self, Mutant, Server};
-use crate::run::{Mode, Outcome, Runner, Select};
+use crate::run::{Mode, Ran, Runner, Select, Stop};
 
 /// Whether a file's control run collected and ran tests, set once by the first thread to need it.
 type Control = OnceLock<Result<bool, String>>;
 
+/// What every thread needs to judge the places, and what they learn from each other.
 pub(super) struct Shared<'a> {
-    pub(super) dir: &'a Path,
     pub(super) places: &'a [Place<'a>],
     pub(super) scope: Scope<'a>,
+    dir: &'a Path,
     /// Whether the check is in fast mode.
-    pub(super) forks: bool,
+    forks: bool,
     /// Set when a run failed: no thread takes another place.
-    pub(super) stop: AtomicBool,
+    stop: AtomicBool,
     /// The tests that noticed an earlier mutation, by file, latest first.
-    pub(super) killers: Mutex<BTreeMap<&'a Path, Vec<&'a String>>>,
-    pub(super) controls: Mutex<BTreeMap<&'a Path, Arc<Control>>>,
-    pub(super) durations: &'a BTreeMap<String, f64>,
-    pub(super) passed: &'a BTreeSet<String>,
-    pub(super) timeout: Duration,
+    killers: Mutex<BTreeMap<&'a Path, Vec<&'a String>>>,
+    controls: Mutex<BTreeMap<&'a Path, Arc<Control>>>,
+    durations: &'a BTreeMap<String, f64>,
+    passed: &'a BTreeSet<String>,
+    timeout: Duration,
     /// What forks answered, by the index of the place.
-    pub(super) forked: Mutex<BTreeMap<usize, Judged<'a>>>,
+    forked: Mutex<BTreeMap<usize, Judged<'a>>>,
+}
+
+impl<'a> Shared<'a> {
+    pub(super) fn new(
+        dir: &'a Path,
+        places: &'a [Place<'a>],
+        scope: Scope<'a>,
+        forks: bool,
+        baseline: &'a Ran,
+        passed: &'a BTreeSet<String>,
+    ) -> Shared<'a> {
+        Shared {
+            places,
+            scope,
+            dir,
+            forks,
+            stop: AtomicBool::new(false),
+            killers: Mutex::default(),
+            controls: Mutex::default(),
+            durations: &baseline.durations,
+            passed,
+            timeout: timeout(baseline.elapsed),
+            forked: Mutex::default(),
+        }
+    }
+
+    fn trial<'r>(&'r self, runner: &'r Runner<'r>, index: usize) -> Trial<'r, 'a> {
+        let place = &self.places[index];
+        let text = place.mutation.run(&place.source);
+        let killers = locked(&self.killers);
+        let file = killers
+            .get(place.path.as_path())
+            .map_or(&[][..], Vec::as_slice);
+        Trial {
+            shared: self,
+            runner,
+            place,
+            text,
+            ordered: order(&place.tests, file, self.durations),
+        }
+    }
+
+    fn remember(&self, place: &'a Place<'a>, killed_by: &[&'a String]) {
+        let mut killers = locked(&self.killers);
+        let file = killers.entry(&place.path).or_default();
+        for test in killed_by {
+            file.retain(|killer| killer != test);
+            file.insert(0, test);
+        }
+    }
+}
+
+/// What `mutex` holds, also after another thread panicked with it.
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Asks forks about the places of `part` and ends their process. Returns whether their answers count; if
-/// not, says so on `err`, keeps none and starts `counter` over for these places.
+/// not, says so, keeps none and starts the progress over for these places.
 pub(super) fn forked(
     shared: &Shared<'_>,
     part: Range<usize>,
     mut server: Server<'_>,
     runner: &Runner<'_>,
-    counter: &mut Counter,
-    tally: &mut Tally,
-    err: &mut impl Write,
+    report: &mut Report<'_>,
 ) -> Result<bool, String> {
     let (first, asks) = (part.start, !part.is_empty());
     let asked = if part.is_empty() {
         Ok(())
     } else {
-        ask_forks(shared, part, &mut server, runner, counter, err)?
+        ask_forks(shared, part, &mut server, runner, report)?
     };
     let why = if server.finish() {
         asked.err()
@@ -62,20 +114,18 @@ pub(super) fn forked(
     let Some(why) = why else {
         return Ok(true);
     };
-    tally.fast_off = Some(why.into());
+    report.tally.fast_off = Some(why.into());
     if asks {
-        let _ = writeln!(err, "checking again without fast mode");
+        report.say("checking again without fast mode");
     }
-    let answers = shared.forked.lock();
-    answers.unwrap_or_else(PoisonError::into_inner).clear();
-    let killers = shared.killers.lock();
-    killers.unwrap_or_else(PoisonError::into_inner).clear();
-    counter.forget(first);
+    locked(&shared.forked).clear();
+    locked(&shared.killers).clear();
+    report.forget(first);
     Ok(false)
 }
 
 /// Asks a fork about each place of `part`: an answer that a test noticed it or that it hangs is kept, one
-/// that no test did is left to [`judge_survivor`], and a refusal to [`judge`].
+/// that no test did is left to [`Trial::judge_survivor`], and a refusal to [`Trial::judge`].
 ///
 /// A new process repeats the first noticed mutation of each file, and a last fork runs the tests
 /// that noticed anything without a mutation. Only then do the answers reach [`Shared::forked`]; the
@@ -85,23 +135,21 @@ fn ask_forks(
     part: Range<usize>,
     server: &mut Server<'_>,
     runner: &Runner<'_>,
-    counter: &mut Counter,
-    err: &mut impl Write,
+    report: &mut Report<'_>,
 ) -> Result<Result<(), &'static str>, String> {
     let mut answers = BTreeMap::new();
     let mut repeated = BTreeSet::new();
     let mut failed = BTreeSet::new();
     for index in part {
-        let place = &shared.places[index];
-        let ordered = shared.ordered(place);
-        let text = place.mutation.run(&place.source);
+        let trial = shared.trial(runner, index);
+        let place = trial.place;
         let asked = Mutant {
             target: &place.path,
-            text: &text,
+            text: &trial.text,
             span: place.mutation.span,
-            select: &ordered,
+            select: &trial.ordered,
         };
-        let Some(ran) = server.mutant(&asked, shared.timeout).map_err(stopped)? else {
+        let Some(ran) = server.mutant(&asked, shared.timeout)? else {
             return Ok(Err(fork::BROKEN));
         };
         if ran.refused.is_some() {
@@ -114,16 +162,10 @@ fn ask_forks(
         ) {
             continue;
         }
-        counter.name(index, Instant::now(), err);
+        report.tried(index);
         if judged.verdict == Verdict::Noticed && repeated.insert(&place.path) {
-            let again = runner
-                .run(
-                    &mutant(&place.path, &text, Select::Only(&ordered)),
-                    Some(shared.timeout),
-                )
-                .map_err(stopped)?;
-            judged.spent.confirmations = 1;
-            judged.spent.confirmation_time = again.elapsed;
+            let again = trial.run(&trial.text, Select::Only(&trial.ordered))?;
+            judged.spent.confirm(again.elapsed);
             if verdict(&again, &place.tests) != Verdict::Noticed {
                 return Ok(Err("a new process does not confirm what a fork noticed"));
             }
@@ -134,37 +176,17 @@ fn ask_forks(
         answers.insert(index, judged);
     }
     let failed: Vec<String> = failed.into_iter().collect();
-    let Some(control) = server.control(&failed, shared.timeout).map_err(stopped)? else {
+    let Some(control) = server.control(&failed, shared.timeout)? else {
         return Ok(Err(fork::BROKEN));
     };
     if !control.passed(&failed) {
         return Ok(Err("the tests fail in the last fork"));
     }
     if let Some(one) = answers.values_mut().next() {
-        one.spent.confirmations += 1;
-        one.spent.confirmation_time += control.elapsed;
+        one.spent.confirm(control.elapsed);
     }
-    *shared.forked.lock().unwrap_or_else(PoisonError::into_inner) = answers;
+    *locked(&shared.forked) = answers;
     Ok(Ok(()))
-}
-
-impl<'a> Shared<'a> {
-    fn ordered(&self, place: &Place<'_>) -> Vec<String> {
-        let killers = self.killers.lock().unwrap_or_else(PoisonError::into_inner);
-        let file = killers
-            .get(place.path.as_path())
-            .map_or(&[][..], Vec::as_slice);
-        order(&place.tests, file, self.durations)
-    }
-
-    fn remember(&self, place: &'a Place<'a>, killed_by: &[&'a String]) {
-        let mut killers = self.killers.lock().unwrap_or_else(PoisonError::into_inner);
-        let file = killers.entry(&place.path).or_default();
-        for test in killed_by {
-            file.retain(|killer| killer != test);
-            file.insert(0, test);
-        }
-    }
 }
 
 /// Judges the places from `next` to `end` one at a time until none is left or another thread failed,
@@ -181,25 +203,14 @@ fn work<'a>(
         if index >= end {
             return;
         }
-        let place = &shared.places[index];
-        let forked = shared
-            .forked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&index);
+        let forked = locked(&shared.forked).remove(&index);
         let judged = match forked {
             Some(judged) if judged.verdict != Verdict::Survived => Ok(judged),
-            forked => {
-                let ordered = shared.ordered(place);
-                let text = place.mutation.run(&place.source);
-                match forked {
-                    Some(judged) => judge_survivor(runner, shared, place, &text, &ordered, judged),
-                    None => judge(runner, shared, place, &text, &ordered),
-                }
-            }
+            Some(judged) => shared.trial(runner, index).judge_survivor(judged),
+            None => shared.trial(runner, index).judge(),
         };
         if let Ok(judged) = &judged {
-            shared.remember(place, &judged.killed_by);
+            shared.remember(&shared.places[index], &judged.killed_by);
         }
         if sender.send((index, judged)).is_err() {
             return;
@@ -208,7 +219,7 @@ fn work<'a>(
 }
 
 /// Judges the places of `part` on one thread per runner, counts the verdicts in the places' order and
-/// prints the findings on `out`.
+/// prints the findings.
 ///
 /// # Errors
 ///
@@ -217,10 +228,7 @@ pub(super) fn judge_all(
     shared: &Shared<'_>,
     part: Range<usize>,
     runners: &[Runner<'_>],
-    counter: &mut Counter,
-    tally: &mut Tally,
-    out: &mut impl Write,
-    err: &mut impl Write,
+    report: &mut Report<'_>,
 ) -> Result<(), String> {
     let dir = shared.dir;
     let next = AtomicUsize::new(part.start);
@@ -241,7 +249,7 @@ pub(super) fn judge_all(
             match answer {
                 None => {}
                 Some((index, Ok(judged))) => {
-                    counter.name(index, Instant::now(), err);
+                    report.tried(index);
                     done[index] = Some(judged);
                 }
                 Some((_, Err(message))) => {
@@ -252,14 +260,14 @@ pub(super) fn judge_all(
             while reported < part.end && (ended || done[reported].is_some()) {
                 let place = &shared.places[reported];
                 if let Some(judged) = done[reported].take()
-                    && tally.count(dir, place, judged)
+                    && report.tally.count(dir, place, judged)
                 {
                     line.push(place);
                 }
                 reported += 1;
                 let next = shared.places[..part.end].get(reported);
                 if next.is_none_or(|next| !next.shares_line(place))
-                    && let Err(message) = print_finding(out, dir, shared.scope, &mut line, tally)
+                    && let Err(message) = report.finding(dir, shared.scope, &mut line)
                 {
                     shared.stop.store(true, Ordering::Relaxed);
                     failure.get_or_insert(message);
@@ -270,130 +278,107 @@ pub(super) fn judge_all(
     failure.map_or(Ok(()), Err)
 }
 
-/// Asks every test of the baseline in a new process about a mutation no test noticed in a fork: only
-/// that run can make it a finding. Without a clear answer, [`judge`] decides.
-fn judge_survivor<'a>(
-    runner: &Runner<'_>,
-    shared: &Shared<'a>,
+/// A mutation about to be judged.
+struct Trial<'r, 'a> {
+    shared: &'r Shared<'a>,
+    runner: &'r Runner<'r>,
     place: &'a Place<'a>,
-    text: &str,
-    ordered: &[String],
-    mut judged: Judged<'a>,
-) -> Result<Judged<'a>, String> {
-    if !ask_every_test(runner, shared, place, text, &mut judged)? {
-        let spent = judged.spent;
-        judged = judge(runner, shared, place, text, ordered)?;
-        judged.spent.add(spent);
-    }
-    Ok(judged)
+    /// The mutated file.
+    text: String,
+    /// The mapped tests in the order to run them.
+    ordered: Vec<String>,
 }
 
-/// Runs every test of the baseline together with a mutation the mapped tests passed with, and returns
-/// whether `judged` now holds a clear answer.
-fn ask_every_test(
-    runner: &Runner<'_>,
-    shared: &Shared<'_>,
-    place: &Place<'_>,
-    text: &str,
-    judged: &mut Judged<'_>,
-) -> Result<bool, String> {
-    let ran = runner
-        .run(
-            &mutant(&place.path, text, Select::All),
-            Some(shared.timeout),
-        )
-        .map_err(stopped)?;
-    judged.spent.confirmations += 1;
-    judged.spent.confirmation_time += ran.elapsed;
-    let expected: Vec<&String> = shared.passed.iter().collect();
-    let found = verdict(&ran, &expected);
-    let clear = !matches!(found, Verdict::Unknown(_));
-    if clear {
-        judged.verdict = found;
+impl<'a> Trial<'_, 'a> {
+    /// One run with `text` in place of the file.
+    fn run(&self, text: &str, select: Select<'_>) -> Result<Ran, Stop> {
+        let mode = Mode::Mutant {
+            target: &self.place.path,
+            text,
+            select,
+        };
+        self.runner.run(&mode, Some(self.shared.timeout))
     }
-    Ok(clear)
-}
 
-/// The mapped tests first, in `ordered`; only a mutation they all pass with meets the rest of the
-/// passing tests.
-///
-/// A collection error under a mutation the failing process compiled counts as noticed once a
-/// control run of the same selection with the file's own text collects; one control per file.
-fn judge<'a>(
-    runner: &Runner<'_>,
-    shared: &Shared<'a>,
-    place: &'a Place<'a>,
-    text: &str,
-    ordered: &[String],
-) -> Result<Judged<'a>, String> {
-    let mapped = runner
-        .run(
-            &mutant(&place.path, text, Select::Only(ordered)),
-            Some(shared.timeout),
-        )
-        .map_err(stopped)?;
-    let mut judged = Judged::mapped(&mapped, place);
-    if matches!(judged.verdict, Verdict::Unknown(Reason::Collect(_))) && mapped.errors_compiled {
-        let cell = Arc::clone(
-            shared
-                .controls
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .entry(&place.path)
-                .or_default(),
-        );
-        let mut ran_control = None;
-        let collects = cell
-            .get_or_init(|| {
-                let control = runner
-                    .run(
-                        &mutant(&place.path, &place.source, Select::Only(ordered)),
-                        Some(shared.timeout),
-                    )
-                    .map_err(stopped)?;
-                ran_control = Some(control.elapsed);
-                Ok(control.errors.is_empty() && !control.outcomes.is_empty())
-            })
-            .clone()?;
-        if let Some(elapsed) = ran_control {
-            judged.spent.confirmations += 1;
-            judged.spent.confirmation_time += elapsed;
-        }
-        if collects {
+    /// The mapped tests first; only a mutation they all pass with meets the rest of the passing tests.
+    fn judge(&self) -> Result<Judged<'a>, String> {
+        let (shared, place) = (self.shared, self.place);
+        let mapped = self.run(&self.text, Select::Only(&self.ordered))?;
+        let mut judged = Judged::mapped(&mapped, place);
+        if matches!(judged.verdict, Verdict::Unknown(Reason::Collect(_)))
+            && mapped.errors_compiled
+            && self.collects_unchanged(&mut judged.spent)?
+        {
             judged.verdict = Verdict::NoticedByCollection;
         }
+        if judged.verdict != Verdict::Survived {
+            return Ok(judged);
+        }
+        // In fast mode `judge_survivor` confirms the other lines with every test; a changed one gets the same.
+        if shared.forks && place.changed && self.ask_every_test(&mut judged)? {
+            return Ok(judged);
+        }
+        let mapped_tests: BTreeSet<&String> = place.tests.iter().copied().collect();
+        let expected: Vec<&String> = shared
+            .passed
+            .iter()
+            .filter(|test| !mapped_tests.contains(test))
+            .collect();
+        if expected.is_empty() && mapped.left_out == 0 {
+            return Ok(judged);
+        }
+        // The mapped tests already passed with this mutation. The rest run in pytest's order, also a test that
+        // only the mutation adds, as a new parameter.
+        let mut confirmation = self.run(&self.text, Select::Without(&self.ordered))?;
+        // The mapped run compiled the mutated file.
+        let none_failed = failures(&confirmation).next().is_none();
+        confirmation.compiled |= none_failed;
+        judged.verdict = verdict(&confirmation, &expected);
+        judged.spent.confirm(confirmation.elapsed);
+        Ok(judged)
     }
-    if judged.verdict != Verdict::Survived {
-        return Ok(judged);
+
+    /// Asks every test of the baseline in a new process about a mutation no test noticed in a fork: only
+    /// that run can make it a finding. Without a clear answer, [`Trial::judge`] decides.
+    fn judge_survivor(&self, mut judged: Judged<'a>) -> Result<Judged<'a>, String> {
+        if !self.ask_every_test(&mut judged)? {
+            let spent = judged.spent;
+            judged = self.judge()?;
+            judged.spent.add(spent);
+        }
+        Ok(judged)
     }
-    // In fast mode `judge_survivor` confirms the other lines with every test; a changed one gets the same.
-    if shared.forks && place.changed && ask_every_test(runner, shared, place, text, &mut judged)? {
-        return Ok(judged);
+
+    /// Runs every test of the baseline together with a mutation the mapped tests passed with, and returns
+    /// whether `judged` now holds a clear answer.
+    fn ask_every_test(&self, judged: &mut Judged<'_>) -> Result<bool, String> {
+        let ran = self.run(&self.text, Select::All)?;
+        judged.spent.confirm(ran.elapsed);
+        let expected: Vec<&String> = self.shared.passed.iter().collect();
+        let found = verdict(&ran, &expected);
+        let clear = !matches!(found, Verdict::Unknown(_));
+        if clear {
+            judged.verdict = found;
+        }
+        Ok(clear)
     }
-    let mapped_tests: BTreeSet<&String> = place.tests.iter().copied().collect();
-    let expected: Vec<&String> = shared
-        .passed
-        .iter()
-        .filter(|test| !mapped_tests.contains(test))
-        .collect();
-    if expected.is_empty() && mapped.left_out == 0 {
-        return Ok(judged);
+
+    /// Whether the mapped tests collect with the file's own text, so that a collection error under the
+    /// mutation is its doing. One run answers for every mutation of the file.
+    fn collects_unchanged(&self, spent: &mut Spent) -> Result<bool, String> {
+        let control = Arc::clone(
+            locked(&self.shared.controls)
+                .entry(&self.place.path)
+                .or_default(),
+        );
+        control
+            .get_or_init(|| {
+                let ran = self.run(&self.place.source, Select::Only(&self.ordered))?;
+                spent.confirm(ran.elapsed);
+                Ok(ran.errors.is_empty() && !ran.outcomes.is_empty())
+            })
+            .clone()
     }
-    // The mapped tests already passed with this mutation. The rest run in pytest's order, also a test that
-    // only the mutation adds, as a new parameter.
-    let mut confirmation = runner
-        .run(
-            &mutant(&place.path, text, Select::Without(ordered)),
-            Some(shared.timeout),
-        )
-        .map_err(stopped)?;
-    let failed = |outcome: &Outcome| *outcome == Outcome::Failed;
-    // The mapped run compiled the mutated file.
-    confirmation.compiled |= !confirmation.outcomes.values().any(failed);
-    judged.verdict = verdict(&confirmation, &expected);
-    judged.spent.confirmations += 1;
-    judged.spent.confirmation_time += confirmation.elapsed;
-    Ok(judged)
 }
 
 /// The order to run `tests` in: those that noticed an earlier mutation of the file, latest first,
@@ -415,14 +400,6 @@ fn order(tests: &[&String], killers: &[&String], durations: &BTreeMap<String, f6
 
 pub(super) fn timeout(baseline: Duration) -> Duration {
     Duration::from_secs(10) + baseline * 2
-}
-
-fn mutant<'a>(path: &'a Path, text: &'a str, select: Select<'a>) -> Mode<'a> {
-    Mode::Mutant {
-        target: path,
-        text,
-        select,
-    }
 }
 
 #[cfg(test)]

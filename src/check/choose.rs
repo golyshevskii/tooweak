@@ -122,16 +122,7 @@ pub(super) fn choose<'a>(
     diff_only: bool,
 ) -> Result<Chosen<'a>, String> {
     let tests_changed = changes.map(|changes| changed_tests(dir, baseline, changes));
-    let mut coverage: Coverage<'_> = BTreeMap::new();
-    for (test, files) in baseline
-        .lines
-        .iter()
-        .filter(|(test, _)| passed.contains(*test))
-    {
-        for (path, lines) in files {
-            coverage.entry(path).or_default().push((test, lines));
-        }
-    }
+    let coverage = coverage(baseline, passed);
     let mut found: Vec<Place<'_>> = Vec::new();
     let (mut unchecked, mut warnings, mut skipped) = (Vec::new(), Vec::new(), 0);
     let code_files: Vec<&PathBuf> = files
@@ -156,8 +147,8 @@ pub(super) fn choose<'a>(
     }
     for path in code_files {
         let executed = coverage.get(path.as_path()).map_or(&[][..], Vec::as_slice);
-        if let (Some(changes), Some(changed)) = (changes, &tests_changed)
-            && !changes.contains_key(path)
+        let change = changes.and_then(|changes| changes.get(path));
+        if let (None, Some(changed)) = (change, &tests_changed)
             && (diff_only || !executed.iter().any(|(test, _)| changed.contains(*test)))
         {
             continue;
@@ -173,9 +164,7 @@ pub(super) fn choose<'a>(
         let earlier = found.len();
         for mutation in mutations {
             let tests = covering(executed, mutation.span);
-            let edited = changes
-                .and_then(|changes| changes.get(path))
-                .is_some_and(|file| file.touches(mutation.span, false));
+            let edited = change.is_some_and(|file| file.touches(mutation.span, false));
             let chosen = edited
                 || tests_changed
                     .as_ref()
@@ -191,10 +180,10 @@ pub(super) fn choose<'a>(
             }
         }
         let (name, here) = (shown(dir, path), &found[earlier..]);
-        unchecked.extend(match changes.map(|changes| changes.get(path)) {
-            None if none_ran => None,
+        unchecked.extend(match change {
+            Some(file) => unexecuted_lines(&name, here, file),
+            None if none_ran || changes.is_some() => None,
             None => mostly_unexecuted(&name, here),
-            Some(file) => file.and_then(|file| unexecuted_lines(&name, here, file)),
         });
     }
     changed_first(&mut found);
@@ -213,6 +202,18 @@ pub(super) fn choose<'a>(
         skipped,
         any_code,
     })
+}
+
+fn coverage<'a>(baseline: &'a Ran, passed: &BTreeSet<String>) -> Coverage<'a> {
+    let mut found: Coverage<'a> = BTreeMap::new();
+    for (test, files) in &baseline.lines {
+        if passed.contains(test) {
+            for (path, lines) in files {
+                found.entry(path).or_default().push((test, lines));
+            }
+        }
+    }
+    found
 }
 
 /// The warning about `files`, each after its number of mutations or lines without a test, if there are any.
