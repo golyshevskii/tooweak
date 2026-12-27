@@ -4547,3 +4547,87 @@ fn a_file_with_carriage_returns_alone_shows_its_lines() {
         );
     }
 }
+
+// Nobody reads stderr at first, so the warnings about so many files fill the pipe and the check waits.
+#[test]
+fn an_interrupt_while_warnings_are_printed_takes_the_result_back() {
+    let dir = shop(PATH, LOSES_DATA, false);
+    for number in 0..1500 {
+        write(dir.path(), &format!("bad/file_{number}.py"), "def f(:\n");
+    }
+    write(
+        dir.path(),
+        "shop.py",
+        "def path():\n    return 'data.txt'  # !TWK005\n",
+    );
+    let own = tempfile::tempdir().expect("a temp dir");
+    let verdicts = own.path().join("verdicts");
+    let mut child = command(dir.path(), python313(), &["check"])
+        .env("TOOWEAK_VERDICTS", &verdicts)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("tooweak starts");
+    let mut stderr = child.stderr.take().expect("piped");
+    let mut first = [0; 9];
+    std::io::Read::read_exact(&mut stderr, &mut first).expect("a warning");
+    assert_eq!(&first, b"warning: ");
+    let sent = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(sent.success());
+    thread::sleep(Duration::from_millis(200));
+    let rest = std::io::read_to_string(stderr).expect("UTF-8");
+    let out = child.wait_with_output().expect("tooweak ends");
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(text(&out.stdout), "");
+    assert!(
+        rest.ends_with("\nerror: interrupted, the check is not finished\n"),
+        "{}",
+        rest.lines().last().unwrap_or_default()
+    );
+    assert!(!verdicts.exists(), "the verdicts of an interrupted check");
+}
+
+#[test]
+fn a_check_that_does_not_count_still_names_the_files_it_skipped() {
+    let dir = shop(PATH, LOSES_DATA, false);
+    write(dir.path(), "bad.py", "def f(:\n");
+    let stderr = text(&tooweak(dir.path(), &["check"]).stderr);
+    let (warning, error) = stderr.split_once('\n').expect("two lines");
+    assert!(
+        warning.starts_with("warning: bad.py skipped: line 1: "),
+        "{stderr}"
+    );
+    assert!(
+        error.starts_with("error: the check does not count: "),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn the_times_say_why_fast_mode_is_off_and_stand_in_every_finished_check() {
+    let test = "from lib import fee\n\n\ndef test_fee():\n    assert fee(1) == 2\n";
+    let project = library(&[("tests/test_lib.py", test)]);
+    let dir = project.path();
+    let off = |args: &[&str]| {
+        let times = times(&timed(dir, args));
+        let (_, why) = times.split_once("; fast mode off: ").unwrap_or_default();
+        why.to_owned()
+    };
+    assert_eq!(off(&["check"]), "");
+    assert_eq!(off(&["check", "--jobs", "2"]), "`--jobs` is above 1");
+    let nothing = times(&timed(dir, &["check", "--diff", "main"]));
+    assert!(
+        nothing.starts_with("times: baseline 0.0s, 0 mapped runs 0.0s, 0 confirmation runs 0.0s, "),
+        "{nothing}"
+    );
+    write(dir, "src/lib.py", "def fee(x):\n    return 1 + x\n");
+    assert_eq!(
+        off(&["check", "--diff", "main", "--diff-only"]),
+        "only changed code is checked"
+    );
+    set_forks(dir, false);
+    assert_eq!(off(&["check"]), "`fast-mode = false`");
+}

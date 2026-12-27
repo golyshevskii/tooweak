@@ -218,7 +218,7 @@ pub(crate) fn check(
     ) {
         Ok(code) => code,
         Err(message) => {
-            tally.say_unanswered(err);
+            tally.say_rest(err);
             // Only the last line is the error: those before it are the output of pytest or git.
             let (above, reason) = message.rsplit_once('\n').unwrap_or(("", &message));
             if !above.is_empty() {
@@ -258,9 +258,8 @@ fn run(
         Some(rev) => {
             let changes = diff::changes(&dir, rev)?;
             if let Some(why) = changes.nothing().filter(|_| !only) {
-                if let Some(verdicts) = verdicts {
-                    verdicts.write("")?;
-                }
+                let times = tally.times(Duration::ZERO, started.elapsed());
+                publish(verdicts, "", &times, interrupted, err)?;
                 print(out, &format!("nothing to check: {why} since {rev}"))?;
                 return Ok(0);
             }
@@ -284,6 +283,9 @@ fn run(
     };
     let forks =
         before.is_none() && config.fast_mode && args.jobs.is_none_or(|jobs| jobs.get() == 1);
+    if before.is_none() {
+        tally.fast_off = not_asked(&config, forks, only).map(str::to_owned);
+    }
     // The changed lines are judged first and only by new processes, the baseline included, so nothing a
     // fork says can take back what is printed.
     let edited = only || touched(&files, changes);
@@ -292,7 +294,8 @@ fn run(
         Some(before) => still_pass(before, &baseline)?,
         None => baseline_tests(&baseline).map_err(|why| why.message(None))?,
     };
-    let chosen = choose(&dir, &files, &baseline, &passed, changes, only)?;
+    let mut chosen = choose(&dir, &files, &baseline, &passed, changes, only)?;
+    tally.warnings = std::mem::take(&mut chosen.warnings);
     let places = &chosen.places;
     let extra = more_workspaces(args.jobs, places.len())?;
     let shared = Shared {
@@ -336,23 +339,45 @@ fn run(
     }
     judge_all(&shared, rest, &runners, &mut counter, tally, out, err)?;
     last_control(&runner, &passed, shared.timeout, tally)?;
-    if interrupted.load(Ordering::Relaxed) {
-        return Err(stopped(Stop::Interrupted));
-    }
-    tally.say_unanswered(err);
-    for warning in &chosen.warnings {
-        let _ = writeln!(err, "warning: {warning}");
-    }
-    if let Some(verdicts) = verdicts {
-        verdicts.write(&tally.lines(&chosen.unexecuted))?;
-        let _ = writeln!(err, "{}", tally.times(baseline.elapsed, started.elapsed()));
-    }
+    tally.say_rest(err);
+    let lines = tally.lines(&chosen.unexecuted);
+    let times = tally.times(baseline.elapsed, started.elapsed());
+    publish(verdicts, &lines, &times, interrupted, err)?;
     let code = exit_code(tally.states)?;
     if let Some(rule) = tally.first {
         say_hint(err, rule);
     }
     print(out, &tally.result(&chosen, scope, started.elapsed()))?;
     Ok(code)
+}
+
+/// Why a check with these settings asks no fork.
+fn not_asked(config: &Config, forks: bool, only: bool) -> Option<&'static str> {
+    match (config.fast_mode, forks, only) {
+        (false, ..) => Some("`fast-mode = false`"),
+        (_, false, _) => Some("`--jobs` is above 1"),
+        (.., true) => Some("only changed code is checked"),
+        _ => None,
+    }
+}
+
+/// Writes the verdicts file and says the `times` that go with it, unless a signal came while the check
+/// still ran or printed its warnings.
+fn publish(
+    verdicts: Option<Verdicts>,
+    lines: &str,
+    times: &str,
+    interrupted: &AtomicBool,
+    err: &mut impl Write,
+) -> Result<(), String> {
+    if interrupted.load(Ordering::Relaxed) {
+        return Err(stopped(Stop::Interrupted));
+    }
+    if let Some(verdicts) = verdicts {
+        verdicts.write(lines)?;
+        let _ = writeln!(err, "{times}");
+    }
+    Ok(())
 }
 
 fn say_hint(err: &mut impl Write, rule: Rule) {
@@ -922,6 +947,7 @@ struct Tally {
     /// The rule that the first printed finding starts with.
     first: Option<Rule>,
     unanswered: Vec<Unanswered>,
+    warnings: Vec<String>,
     spent: Spent,
     /// Why no fork checked the rest of the mutations.
     fast_off: Option<String>,
@@ -973,8 +999,9 @@ impl Tally {
         }
     }
 
-    /// Says once, in a line per reason, which mutations got no answer.
-    fn say_unanswered(&mut self, err: &mut impl Write) {
+    /// Says once what stands before the last line, whether that is a result or an error: in a line per
+    /// reason, which mutations got no answer, then the warnings.
+    fn say_rest(&mut self, err: &mut impl Write) {
         for group in std::mem::take(&mut self.unanswered) {
             let files = group.files.iter();
             let files: Vec<String> = files.map(|(file, lines)| at_lines(file, lines)).collect();
@@ -985,6 +1012,9 @@ impl Tally {
                 group.reason.message(),
                 five_files(&files)
             );
+        }
+        for warning in std::mem::take(&mut self.warnings) {
+            let _ = writeln!(err, "warning: {warning}");
         }
     }
 
@@ -2187,8 +2217,8 @@ mod tests {
         tally.no_answer(Reason::NotCompiled, "b.py".into(), 7);
         assert_eq!(tally.states.unknown, 90);
         let mut err = Vec::new();
-        tally.say_unanswered(&mut err);
-        tally.say_unanswered(&mut err);
+        tally.say_rest(&mut err);
+        tally.say_rest(&mut err);
         assert_eq!(
             String::from_utf8(err).expect("UTF-8"),
             "no reliable answer for 84 mutations, pytest did not finish its session (the first ended \
