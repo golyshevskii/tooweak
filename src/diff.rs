@@ -50,6 +50,15 @@ impl FileChanges {
                     .any(|&line| span.0 <= line.max(1) && line.max(1) <= span.1))
     }
 
+    /// The first changed line in the inclusive line range `span`.
+    pub(crate) fn first_in(&self, span: (u32, u32)) -> Option<u32> {
+        self.lines
+            .iter()
+            .filter(|(first, last)| *first <= span.1 && span.0 <= *last)
+            .map(|(first, _)| *first.max(&span.0))
+            .min()
+    }
+
     /// The changed ranges and, as one line each, the places of deletions.
     pub(crate) fn ranges(&self) -> impl Iterator<Item = (u32, u32)> {
         let deleted = self.deleted_after.iter().map(|&line| line.max(1));
