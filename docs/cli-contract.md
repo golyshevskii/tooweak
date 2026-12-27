@@ -94,7 +94,7 @@ or need hooks such as `pytest_sessionfinish`, which do not run there.
 
 - Tests that share a port, a file or an order can make a mutation look noticed, above all with `--jobs`.
 - Code that runs only at collection, as most module-level code, is neither checked nor counted.
-- Code that runs only in a child process is not checked. One with `-I`, `-E`, `-S` or its own environment,
-  and a file run by its path, run the original code; so does code that reads its own source file.
+- Code that runs only in a child process is not checked. One with `-I`, `-E`, `-S` or its own environment runs
+  the original code; so does code that reads its own source file.
 - A project installed without `-e` runs from `site-packages`: nothing is checked, stderr says so.
 - Files your test command writes, such as `.coverage`, hold the last run. `--junitxml` is ignored.
