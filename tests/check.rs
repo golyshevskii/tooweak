@@ -263,11 +263,10 @@ fn reports_only_the_mutation_no_test_notices() {
     let stderr = text(&out.stderr);
     let lines: Vec<&str> = stderr.lines().collect();
     assert!(
-        lines.len() == 3
-            && lines[0].starts_with("checking 11 mutations; one run of the tests took ")
-            && lines[1].starts_with("times: baseline ")
-            && lines[2].starts_with("hint: ")
-            && lines[2].contains("`# !TWK004`"),
+        lines.len() == 2
+            && lines[0].starts_with("times: baseline ")
+            && lines[1].starts_with("hint: ")
+            && lines[1].contains("`# !TWK004`"),
         "{stderr}"
     );
     let stdout = text(&out.stdout);
@@ -652,13 +651,13 @@ fn a_busy_monitoring_tool_id_is_skipped_and_none_free_is_an_error() {
             "{conftest}\nimport sys\n\nfor _tool in (4, 5):\n    sys.monitoring.use_tool_id(_tool, \"other\")\n"
         ),
     );
-    let out = tooweak(dir, &["check", "src/shop/config.py"]);
+    let out = timed(dir, &["check", "src/shop/config.py"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     assert_eq!(findings(&out), ["src/shop/config.py:5: TWK004"]);
-    assert_eq!(
-        text(&out.stderr).lines().next(),
-        Some("fast mode is off: the tests pass only without it"),
-        "the process forks come from holds an id the project takes"
+    assert!(
+        times(&out).ends_with("s; fast mode off: the tests pass only without it"),
+        "the process forks come from holds an id the project takes: {}",
+        times(&out)
     );
 
     write(
@@ -1785,44 +1784,38 @@ def test_left():
 ";
 
 #[test]
-fn a_check_says_its_size_before_the_first_change_and_shows_the_change_without_an_answer() {
+fn only_a_terminal_hears_the_size_of_the_check_and_that_before_the_first_answer() {
     let dir = modules(&[("spare.py", SPARE), ("tests/test_spare.py", SPARE_TEST)]);
     set_forks(dir.path(), false);
-    let log = tempfile::NamedTempFile::new().expect("a temp file");
-    let mut child = command(dir.path(), python313(), &["check"])
-        .stdout(Stdio::null())
-        .stderr(log.reopen().expect("opened"))
-        .spawn()
-        .expect("tooweak starts");
-    let read = || fs::read_to_string(log.path()).expect("readable");
-    let size = "checking 2 mutations; one run of the tests took ";
-    let started = Instant::now();
-    while !read().contains(size) {
-        assert!(
-            started.elapsed() < Duration::from_secs(9),
-            "nothing said while a change hangs: {}",
-            read()
-        );
-        thread::sleep(Duration::from_millis(50));
-    }
-    assert!(child.try_wait().expect("asked").is_none(), "{}", read());
-    assert_eq!(child.wait().expect("tooweak ends").code(), Some(0));
-    let stderr = read();
-    let (first, rest) = stderr.split_once('\n').expect("two messages");
+    let out = tooweak(dir.path(), &["check"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stderr),
+        "no reliable answer for 1 mutation, timed out: spare.py:2\n"
+    );
+    let out = on_a_terminal(dir.path(), &["check"])
+        .output()
+        .expect("python runs");
+    let screen = text(&out.stdout);
+    let (first, rest) = screen.split_once("\r\n").expect("several lines");
     let time = first
-        .strip_prefix(size)
+        .strip_prefix("checking 2 mutations; one run of the tests took ")
         .and_then(|time| time.strip_suffix('s'));
     assert!(
         time.is_some_and(|time| time.parse::<f64>().is_ok()),
-        "{stderr}"
+        "{screen}"
     );
-    assert_eq!(
-        rest, "no reliable answer for 1 mutation, timed out: spare.py:2\n",
-        "and a file gets no counter"
+    assert!(
+        rest.starts_with(
+            "tried 1 of 2 mutations\r\nno reliable answer for 1 mutation, timed out: spare.py:2\r\n"
+        ) || rest.starts_with(
+            "tried 1 of 2 mutations\r\ntried 2 of 2 mutations\r\nno reliable answer for 1 mutation, "
+        ),
+        "the first answer took over ten seconds: {screen}"
     );
 }
 
-/// Runs its arguments but the first on a terminal and creates that file at the first `[1/`.
+/// Runs its arguments but the first on a terminal and creates that file at the first `tried `.
 const TERMINAL: &str = "
 import os, pathlib, pty, sys
 seen = b''
@@ -1830,7 +1823,7 @@ def read(terminal):
     global seen
     data = os.read(terminal, 1024)
     seen += data
-    if b'[1/' in seen:
+    if b'tried ' in seen:
         pathlib.Path(sys.argv[1]).touch()
     return data
 sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[2:], read)))
@@ -1853,80 +1846,27 @@ fn on_a_terminal(dir: &Path, args: &[&str]) -> Command {
     command
 }
 
-/// Under a change of the function that `WAITS` names, its test passes once the file `NAMED` exists.
-// The other test then fails; when it goes first, a new process repeats that only once the file exists,
-// as the place must be named before its answer is confirmed. A fork's PID differs from `STARTED`.
-const STEPS_TEST: &str = "\
-import os
-import time
-
-from steps import first, second
-
-STARTED = os.getpid()
-
-
-def named():
-    end = time.monotonic() + 5
-    while not os.path.exists(os.environ['NAMED']) and time.monotonic() < end:
-        time.sleep(0.01)
-    return os.path.exists(os.environ['NAMED'])
-
-
-def check(function):
-    if not function():
-        if function.__name__ == os.environ['WAITS']:
-            assert named()
-        else:
-            confirms = os.getpid() == STARTED and os.environ['WAITS'] == 'second'
-            assert confirms and not named()
-
-
-def test_first():
-    check(first)
-
-
-def test_second():
-    check(second)
-";
-
+// The mutated fork takes over ten seconds. The new process that repeats its answer confirms it only once
+// the progress is on the screen.
 #[test]
-fn a_terminal_names_each_place_once_as_soon_as_it_has_an_answer() {
-    for (jobs, waits, order) in [("1", "second", [2, 6]), ("2", "first", [6, 2])] {
-        let dir = modules(&[
-            (
-                "steps.py",
-                "def first():\n    return 1\n\n\ndef second():\n    return 2\n",
-            ),
-            ("tests/test_steps.py", STEPS_TEST),
-        ]);
-        let out = on_a_terminal(dir.path(), &["check", "--jobs", jobs])
-            .env("WAITS", waits)
-            .output()
-            .expect("python runs");
-        let screen = text(&out.stdout);
-        let counter: Vec<&str> = screen
-            .lines()
-            .map(str::trim_end)
-            .filter(|line| line.starts_with('['))
-            .collect();
-        assert_eq!(
-            counter,
-            [
-                format!("[1/2] steps.py:{}: TWK005", order[0]),
-                format!("[2/2] steps.py:{}: TWK005", order[1])
-            ],
-            "--jobs {jobs}: {screen}"
-        );
-        assert!(
-            screen.contains(&format!(
-                "steps.py:{}: mutation not noticed by the tests",
-                order[1]
-            )),
-            "--jobs {jobs}: the other place was not named at its first answer: {screen}"
-        );
-        assert!(!screen.contains("fast mode is off"), "{screen}");
-        assert_eq!(out.status.code(), Some(1), "{screen}");
-    }
+fn an_answer_of_a_fork_counts_as_progress_before_it_is_confirmed() {
+    let test = "import os\nimport time\n\nfrom shop import one\n\nSTARTED = os.getpid()\n\n\n\
+                def test_one():\n    time.sleep(1)\n    if one() is None:\n        \
+                if os.getpid() != STARTED:\n            time.sleep(10)\n            assert False\n        \
+                end = time.monotonic() + 5\n        \
+                while not os.path.exists(os.environ['NAMED']) and time.monotonic() < end:\n            \
+                time.sleep(0.01)\n        assert not os.path.exists(os.environ['NAMED'])\n";
+    let dir = shop("def one():\n    return 1\n", test, true);
+    let out = on_a_terminal(dir.path(), &["check", "shop.py"])
+        .output()
+        .expect("python runs");
+    let screen = text(&out.stdout);
+    assert!(screen.contains("\r\ntried 1 of 1 mutation\r\n"), "{screen}");
+    assert!(!screen.contains("checking again"), "{screen}");
+    assert!(
+        screen.contains("\nok: 1 mutation, noticed by the tests ("),
+        "{screen}"
+    );
 }
 
 // Its function runs only in a child process of the test.
@@ -2061,7 +2001,7 @@ fn code_that_only_a_skipped_test_called_counts_as_not_executed_by_a_passing_one(
 }
 
 #[test]
-fn diff_says_how_many_mutations_the_changed_lines_hold_and_names_no_unchecked_file() {
+fn diff_says_how_the_mutations_in_changed_code_ended_and_names_no_unchecked_file() {
     let project = library(&[("child.py", CHILD), ("tests/test_child.py", CHILD_TEST)]);
     let dir = project.path();
     set_forks(dir, false);
@@ -2075,9 +2015,8 @@ fn diff_says_how_many_mutations_the_changed_lines_hold_and_names_no_unchecked_fi
     let out = tooweak(dir, &["check", "--diff", "main"]);
     let stderr = text(&out.stderr);
     assert!(
-        stderr.starts_with(
-            "checking 4 mutations, 2 of them on changed lines; one run of the tests took "
-        ) && !stderr.contains(UNCHECKED)
+        !stderr.contains("checking ")
+            && !stderr.contains(UNCHECKED)
             && stderr.ends_with(&format!(
                 "changed code: 4 mutations, 2 not run by any test, 2 noticed; next, 2 more in \
                      other code that new or changed tests run\n{UNCHECKED_LINES}child.py:2\n"
@@ -2226,8 +2165,7 @@ fn in_order(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
         if line.starts_with("times: ") {
             continue;
         }
-        let end = line.find("; one run").or_else(|| {
-            let (start, time) = line.rsplit_once(" (")?;
+        let end = line.rsplit_once(" (").and_then(|(start, time)| {
             let time = time.strip_suffix("s)")?;
             time.parse::<f64>().is_ok().then_some(start.len())
         });
@@ -2239,7 +2177,6 @@ fn in_order(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
 }
 
 const CHANGED_FIRST: &str = "\
-checking 6 mutations, 4 of them on changed lines
 src/z.py:2: 2 mutations in changed code not noticed by the tests
   -        return x + 7
   + TWK005 return None
@@ -2374,18 +2311,14 @@ def pytest_sessionfinish():
 
 #[test]
 fn diff_keeps_the_answers_on_changed_lines_when_the_forks_do_not_count() {
-    for (conftest, reason) in [
-        (TICKETS, "the tests fail in the last fork"),
-        (
-            NO_TEST,
-            "the process that forks did not end its session well",
-        ),
-    ] {
+    for conftest in [TICKETS, NO_TEST] {
         let project = changed_code(conftest);
         let (code, printed, verdicts) = in_order(project.path(), &[]);
         assert_eq!(
             printed,
-            format!("{CHANGED_FIRST}fast mode is off: {reason}\n{OTHERS_AFTER}{NO_ANSWER}{LAST}")
+            format!(
+                "{CHANGED_FIRST}checking again without fast mode\n{OTHERS_AFTER}{NO_ANSWER}{LAST}"
+            )
         );
         assert_eq!(verdicts, CHANGED_FIRST_VERDICTS);
         assert_eq!(code, Some(1));
@@ -2393,22 +2326,73 @@ fn diff_keeps_the_answers_on_changed_lines_when_the_forks_do_not_count() {
 }
 
 #[test]
-fn the_counter_starts_over_for_the_changes_whose_fork_answers_do_not_count() {
-    let project = changed_code(TICKETS);
-    let out = on_a_terminal(project.path(), &["check", "--diff", "main"])
-        .output()
-        .expect("python runs");
-    let screen = text(&out.stdout);
-    let (before, after) = screen
-        .split_once("fast mode is off: the tests fail in the last fork")
-        .expect("the forks do not count");
-    for part in [before, after] {
-        assert!(
-            part.contains("[5/6] src/a.py:2: TWK005") && part.contains("[6/6] src/a.py:2: TWK006"),
-            "{screen}"
-        );
-    }
-    assert!(!after.contains("] src/z.py"), "{screen}");
+fn the_time_of_a_check_that_starts_again_includes_the_discarded_part() {
+    let test = "import time\n\nfrom lib import fee\n\n\ndef test_fee():\n    time.sleep(1)\n    \
+                assert fee(1) == 2\n";
+    let project = library(&[("tests/conftest.py", NO_TEST), ("tests/test_lib.py", test)]);
+    let out = timed(project.path(), &["check", "src/lib.py"]);
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.starts_with("checking again without fast mode\ntimes: "),
+        "{stderr}"
+    );
+    assert!(
+        times(&out)
+            .ends_with("; fast mode off: the process that forks did not end its session well"),
+        "{stderr}"
+    );
+    let counted: f64 = ["baseline", "mapped runs", "confirmation run"]
+        .iter()
+        .map(|label| seconds(&out, label))
+        .sum();
+    // With forks, the first run, two mutations and a repeat of the first took a second each too.
+    assert!(seconds(&out, "total") > counted + 3.0, "{stderr}");
+}
+
+#[test]
+fn a_check_that_starts_again_warns_once() {
+    let test = "from lib import fee\n\n\ndef test_fee():\n    assert fee(1) == 2\n";
+    let project = library(&[
+        ("tests/conftest.py", NO_TEST),
+        ("tests/test_lib.py", test),
+        ("src/bad.py", "def f(:\n"),
+    ]);
+    let out = tooweak(project.path(), &["check"]);
+    assert_eq!(
+        text(&out.stderr),
+        "checking again without fast mode\n\
+         warning: src/bad.py skipped: line 1: Expected a parameter or the end of the parameter list\n"
+    );
+}
+
+// With the forks refused before any answer, only the variable for work on tooweak itself says so.
+#[test]
+fn a_check_whose_forks_were_refused_at_once_prints_nothing_but_the_result() {
+    let project = library(&[
+        (
+            "tests/conftest.py",
+            "FILE = open(__file__, encoding='utf-8')\n",
+        ),
+        (
+            "tests/test_lib.py",
+            "from lib import fee, tax\n\n\ndef test_both():\n    assert (fee(1), tax(1)) == (2, 3)\n",
+        ),
+    ]);
+    let out = tooweak(project.path(), &["check"]);
+    assert_eq!(text(&out.stderr), "");
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.starts_with("ok: 4 mutations, all noticed by the tests (")
+            && stdout.lines().count() == 1,
+        "{stdout}"
+    );
+    let out = timed(project.path(), &["check"]);
+    assert!(
+        times(&out).ends_with("s; fast mode off: a file or a socket is open"),
+        "{}",
+        times(&out)
+    );
+    assert_eq!(text(&out.stderr).lines().count(), 1);
 }
 
 #[test]
@@ -2445,8 +2429,7 @@ fn diff_with_only_tests_changed_has_no_changed_lines_to_finish() {
     );
     let (_, printed, _) = in_order(dir, &[]);
     assert!(
-        printed.starts_with("checking 6 mutations, 0 of them on changed lines\nsrc/a.py:2: ")
-            && !printed.contains("changed code"),
+        printed.starts_with("src/a.py:2: ") && !printed.contains("changed code"),
         "{printed}"
     );
 }
@@ -2502,9 +2485,7 @@ fn diff_only_reports_nothing_but_the_changed_lines() {
         let (finding, _) = CHANGED_FIRST
             .split_once("changed code: ")
             .expect("two parts");
-        let finding = finding
-            .replace("checking 6", "checking 4")
-            .replace(" in changed code", "");
+        let finding = finding.replace(" in changed code", "");
         assert_eq!(
             printed,
             format!(
@@ -2708,7 +2689,10 @@ fn a_check_that_starts_again_does_not_turn_diff_only_on() {
     let test = "from lib import fee\n\n\ndef test_fee():\n    fee(1)\n";
     write(project.path(), "tests/test_new.py", test);
     let (code, printed, verdicts) = in_order(project.path(), &[]);
-    assert!(printed.contains("fast mode is off: "), "{printed}");
+    assert!(
+        printed.starts_with("checking again without fast mode\n"),
+        "{printed}"
+    );
     assert_eq!(code, Some(1), "{printed}");
     assert_eq!(verdicts.lines().count(), 2, "{verdicts}");
 }
@@ -2779,7 +2763,7 @@ fn diff_only_keeps_no_answer_when_a_change_broke_what_the_tests_need() {
     );
     let (code, printed, verdicts) = in_order(dir, &["--diff-only"]);
     assert!(
-        printed.starts_with("checking 1 mutation") && printed.contains("the check does not count"),
+        printed.starts_with("error: the check does not count: "),
         "{printed}"
     );
     assert_eq!((code, verdicts.as_str()), (Some(2), "no file"), "{printed}");
@@ -3159,11 +3143,13 @@ fn a_failure_reported_under_another_name_is_checked_without_a_mutation() {
     let code = "def strong():\n    return 42\n\n\ndef weak():\n    return 42\n";
     write(project.path(), "src/lazy.py", code);
     let out = command(project.path(), python313(), &["check"])
+        .env("TOOWEAK_VERDICTS", "verdicts")
         .output()
         .expect("tooweak runs");
     let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
     assert!(
-        stderr.contains("fast mode is off: the tests fail in the last fork"),
+        stderr.contains("checking again without fast mode\n")
+            && times(&out).ends_with("; fast mode off: the tests fail in the last fork"),
         "{stderr}"
     );
     assert!(stdout.contains("src/lazy.py:6: "), "{stdout}{stderr}");
@@ -3788,12 +3774,14 @@ fn a_file_a_late_plugin_opened_turns_fast_mode_off() {
     )
     .env("PYTHONPATH", project.path().join("late"))
     .env("PYTEST_PLUGINS", "opener")
+    .env("TOOWEAK_VERDICTS", "verdicts")
     .output()
     .expect("tooweak runs");
     assert_eq!(findings(&out), ["src/shop/config.py:5: TWK004"]);
-    assert_eq!(
-        text(&out.stderr).lines().next(),
-        Some("fast mode is off: a file or a socket is open")
+    assert!(
+        times(&out).ends_with("; fast mode off: a file or a socket is open"),
+        "{}",
+        times(&out)
     );
 }
 
@@ -4331,10 +4319,7 @@ fn a_changed_constant_and_a_skipped_file_in_the_last_line() {
     let code = fs::read_to_string(dir.join("src/lib.py")).expect("readable");
     write(dir, "src/lib.py", &(code + "\n\nLIMIT = 10 * 60\n"));
     let (code, printed, verdicts) = in_order(dir, &[]);
-    assert!(
-        printed.ends_with("\nok: 1 mutation, noticed by the tests\n"),
-        "{printed}"
-    );
+    assert_eq!(printed, "ok: 1 mutation, noticed by the tests\n");
     assert_eq!(code, Some(0));
     assert!(
         verdicts.ends_with("src/lib.py:9:12 TWK006 unexecuted\n"),
@@ -4414,7 +4399,7 @@ fn an_interrupted_check_says_which_mutations_got_no_answer() {
     let out = child.wait_with_output().expect("tooweak ends");
     let stderr = text(&out.stderr);
     assert!(
-        stderr.contains("\nno reliable answer for 1 mutation, pytest did not finish its session (")
+        stderr.contains("no reliable answer for 1 mutation, pytest did not finish its session (")
             && stderr.ends_with("): shop.py:6\nerror: interrupted, the check is not finished\n"),
         "{stderr}"
     );

@@ -5,15 +5,14 @@ use std::path::PathBuf;
 pub(crate) const USAGE: &str = "\
 Usage: tooweak check [--diff <rev> [--diff-only]] [--jobs <n>] [PATH...]
 
-Changes one expression at a time in the Python code under PATH (default: the current
-directory), reruns the tests that executed it, and reports each change after which every
-test still passed. Test files, conftest.py and `exclude` paths are never changed.
+Makes one small change (a mutation) at a time in the Python code under PATH (default: the
+current directory), reruns the tests that executed it, and reports each mutation with which
+every test still passed. Test files, conftest.py and `exclude` paths are never mutated.
 
 Options:
-      --diff <rev>  Check only the changed lines since the merge base of <rev> and HEAD, then
-                    the code that changed or new tests execute
-      --diff-only
-                    With --diff, stop after the changed lines; the exit code is about them alone
+      --diff <rev>  Check only the code changed since the merge base of <rev> and HEAD, then
+                    the other code that new or changed tests run
+      --diff-only   With --diff, stop after the changed code; the exit code is about it alone
       --jobs <n>    Check <n> mutations at once, each in its own test run (default: 1); the
                     tests must not share ports or files between runs
   -h, --help        Print this help
@@ -21,14 +20,15 @@ Options:
 
 Settings: [tool.tooweak] in ./pyproject.toml
   pytest     the test command as a list (default: [\"python\", \"-m\", \"pytest\"])
-  exclude    files and directories that are never changed; each must exist
-  fast-mode  start pytest once and check each change in a copy of it (default: true)
+  exclude    files and directories that are never mutated; each must exist
+  fast-mode  start pytest once and check each mutation in a copy of it (default: true)
   diff-only  add --diff-only to every check with --diff (default: false)
 
-A line ending in `# !TWK0NN`, or below a comment line holding it, is not changed by rule TWK0NN.
+A comment `# !TWK0NN` at the end of a line, or alone on the line above, switches rule TWK0NN
+off for that line.
 
-Exit codes: 0 no change went unnoticed, 1 at least one did,
-2 the check failed or no change got a reliable answer (the reason is on stderr).";
+Exit codes: 0 no mutation went unnoticed, but some may be unchecked: the last line says so,
+1 at least one went unnoticed, 2 the check failed or no mutation got a reliable answer.";
 
 /// Every option the parser accepts; the help text must name each.
 #[cfg(test)]

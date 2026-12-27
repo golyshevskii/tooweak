@@ -138,9 +138,8 @@ struct Chosen<'a> {
     unexecuted: Vec<(usize, String)>,
     /// How many of `unexecuted` lie in functions, with `--diff` all in changed code. An import runs the others.
     unexecuted_in_functions: usize,
-    /// What to warn about, the files with the most first: those most of whose mutations in functions no
-    /// passing test executed or, with `--diff`, the changed lines with only such mutations.
-    unchecked: Vec<String>,
+    /// What to say once the check no longer starts again.
+    warnings: Vec<String>,
     /// How many files do not parse or are not UTF-8.
     skipped: usize,
     /// Whether there is a file that is neither a test file nor excluded.
@@ -208,7 +207,15 @@ pub(crate) fn check(
     err: &mut impl Write,
 ) -> u8 {
     let mut tally = Tally::default();
-    match run(args, None, interrupted, &mut tally, out, err) {
+    match run(
+        args,
+        None,
+        Instant::now(),
+        interrupted,
+        &mut tally,
+        out,
+        err,
+    ) {
         Ok(code) => code,
         Err(message) => {
             tally.say_unanswered(err);
@@ -229,17 +236,17 @@ pub(crate) fn check(
     }
 }
 
-/// The whole check. When the forks' answers do not count, it starts again without forks, and `before`
-/// holds the tests that passed.
+/// The whole check. When the forks' answers do not count, it starts again without forks: `before` holds
+/// the tests that passed and `started` stays.
 fn run(
     args: &cli::Check,
     before: Option<&BTreeSet<String>>,
+    started: Instant,
     interrupted: &Arc<AtomicBool>,
     tally: &mut Tally,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> Result<u8, String> {
-    let started = Instant::now();
     let verdicts = verdicts_file()?;
     let dir = std::env::current_dir()
         .and_then(|dir| dir.canonicalize())
@@ -280,16 +287,16 @@ fn run(
     // The changed lines are judged first and only by new processes, the baseline included, so nothing a
     // fork says can take back what is printed.
     let edited = only || touched(&files, changes);
-    let (baseline, mut server) = first_run(&runner, &watched, forks && !edited, err)?;
+    let (baseline, mut server) = first_run(&runner, &watched, forks && !edited, tally)?;
     let passed = match before {
         Some(before) => still_pass(before, &baseline)?,
         None => baseline_tests(&baseline).map_err(|why| why.message(None))?,
     };
-    let chosen = choose(&dir, &files, &baseline, &passed, changes, only, err)?;
+    let chosen = choose(&dir, &files, &baseline, &passed, changes, only)?;
     let places = &chosen.places;
-    say_size(err, places, changes.is_some(), baseline.elapsed);
     let extra = more_workspaces(args.jobs, places.len())?;
     let shared = Shared {
+        dir: &dir,
         places,
         scope,
         forks,
@@ -301,23 +308,31 @@ fn run(
         timeout: timeout(baseline.elapsed),
         forked: Mutex::new(BTreeMap::new()),
     };
-    let mut counter = Counter::new(&dir, places.len());
+    let mut counter = Counter::start(places, scope, baseline.elapsed, err);
     let runners = runners(&runner, &extra);
     tally.states.unexecuted = chosen.unexecuted_in_functions;
     let first = judge_changed(&shared, &runners, &mut counter, tally, out, err)?;
     let rest = first..places.len();
     if forks && edited && !rest.is_empty() {
         // Started earlier, it could hold what the sessions that judged the changed lines need.
-        server = later_server(&runner, &watched, &passed, tally, err)?;
+        server = later_server(&runner, &watched, &passed, tally)?;
     }
     if let Some(server) = server
-        && !forked(&shared, rest.clone(), server, &runner, &mut counter, err)?
+        && !forked(
+            &shared,
+            rest.clone(),
+            server,
+            &runner,
+            &mut counter,
+            tally,
+            err,
+        )?
         && !edited
     {
         drop(verdicts);
         // Nothing the forks' process said counts, what the tests execute included. Only the tests that
         // passed are remembered, as a mutation may have broken what some of them need.
-        return run(args, Some(&passed), interrupted, tally, out, err);
+        return run(args, Some(&passed), started, interrupted, tally, out, err);
     }
     judge_all(&shared, rest, &runners, &mut counter, tally, out, err)?;
     last_control(&runner, &passed, shared.timeout, tally)?;
@@ -325,21 +340,27 @@ fn run(
         return Err(stopped(Stop::Interrupted));
     }
     tally.say_unanswered(err);
-    name_unchecked(err, &chosen.unchecked, scope);
+    for warning in &chosen.warnings {
+        let _ = writeln!(err, "warning: {warning}");
+    }
     if let Some(verdicts) = verdicts {
         verdicts.write(&tally.lines(&chosen.unexecuted))?;
         let _ = writeln!(err, "{}", tally.times(baseline.elapsed, started.elapsed()));
     }
     let code = exit_code(tally.states)?;
     if let Some(rule) = tally.first {
-        let _ = writeln!(
-            err,
-            "hint: write a test that fails with the mutation, or, if the difference does not matter, \
-             put `# !{rule}` at the end of the line or alone on the line above"
-        );
+        say_hint(err, rule);
     }
     print(out, &tally.result(&chosen, scope, started.elapsed()))?;
     Ok(code)
+}
+
+fn say_hint(err: &mut impl Write, rule: Rule) {
+    let _ = writeln!(
+        err,
+        "hint: write a test that fails with the mutation, or, if the difference does not matter, put \
+         `# !{rule}` at the end of the line or alone on the line above"
+    );
 }
 
 fn print(out: &mut impl Write, text: &str) -> Result<(), String> {
@@ -385,7 +406,7 @@ fn touched(files: &[PathBuf], changes: Option<&BTreeMap<PathBuf, FileChanges>>) 
 fn judge_changed(
     shared: &Shared<'_>,
     runners: &[Runner<'_>],
-    counter: &mut Counter<'_>,
+    counter: &mut Counter,
     tally: &mut Tally,
     out: &mut impl Write,
     err: &mut impl Write,
@@ -416,7 +437,6 @@ fn later_server<'a>(
     files: &[PathBuf],
     passed: &BTreeSet<String>,
     tally: &mut Tally,
-    err: &mut impl Write,
 ) -> Result<Option<Server<'a>>, String> {
     let select: Vec<String> = passed.iter().cloned().collect();
     let (ran, server) = runner
@@ -424,8 +444,8 @@ fn later_server<'a>(
         .map_err(stopped)?;
     tally.spent.confirmations += 1;
     tally.spent.confirmation_time += ran.elapsed;
-    if let Some(reason) = &ran.refused {
-        no_forks(err, reason);
+    if ran.refused.is_some() {
+        tally.fast_off = ran.refused;
         return Ok(server);
     }
     if ran.passed(&select) {
@@ -434,7 +454,7 @@ fn later_server<'a>(
     if let Some(server) = server {
         server.finish();
     }
-    no_forks(err, "the tests pass only without it");
+    tally.fast_off = Some(ONLY_WITHOUT.into());
     Ok(None)
 }
 
@@ -517,40 +537,6 @@ fn first_five(names: &[impl Borrow<str>]) -> String {
     }
 }
 
-fn say_size(err: &mut impl Write, places: &[Place<'_>], diff: bool, baseline: Duration) {
-    if places.is_empty() {
-        return;
-    }
-    let changed = if diff {
-        let count = places.iter().filter(|place| place.changed).count();
-        format!(", {count} of them on changed lines")
-    } else {
-        String::new()
-    };
-    let _ = writeln!(
-        err,
-        "checking {} mutations{changed}; one run of the tests took {:.1}s",
-        places.len(),
-        baseline.as_secs_f64()
-    );
-}
-
-fn name_unchecked(err: &mut impl Write, files: &[String], scope: Scope<'_>) {
-    if files.is_empty() {
-        return;
-    }
-    let what = if scope.rev.is_some() {
-        "these changed lines"
-    } else {
-        "most of this code"
-    };
-    let _ = writeln!(
-        err,
-        "warning: no passing test runs {what} inside pytest (a child process does not count): {}",
-        five_files(files)
-    );
-}
-
 /// At most five of `files`, each with what is said about it, and how many more there are.
 fn five_files(files: &[String]) -> String {
     let first = files[..files.len().min(5)].join("; ");
@@ -567,46 +553,63 @@ fn at_lines(file: &str, lines: &BTreeSet<u32>) -> String {
     format!("{file}:{}{more}", first.join(", "))
 }
 
-/// The progress: a terminal gets the name of each place with its first answer, a file at most a line a
-/// minute. A fork's answer may not count in the end, see [`forked`].
-struct Counter<'a> {
-    dir: &'a Path,
-    shown: bool,
+/// The progress: the number of places with a first answer, at most once in `gap`. A fork's answer may not
+/// count in the end, see [`forked`].
+struct Counter {
+    gap: Duration,
     named: BTreeSet<usize>,
     places: usize,
-    /// The start, then the time of the last line that a file got instead.
+    /// The start, then the time of the last line.
     said: Instant,
 }
 
-impl<'a> Counter<'a> {
-    fn new(dir: &'a Path, places: usize) -> Counter<'a> {
+impl Counter {
+    /// Says on a terminal how much there is to check.
+    fn start(
+        places: &[Place<'_>],
+        scope: Scope<'_>,
+        baseline: Duration,
+        err: &mut impl Write,
+    ) -> Counter {
+        let terminal = std::io::stderr().is_terminal();
+        if terminal && !places.is_empty() {
+            let changed = if scope.rev.is_some() {
+                let count = places.iter().filter(|place| place.changed).count();
+                format!(", {count} of them in changed code")
+            } else {
+                String::new()
+            };
+            let _ = writeln!(
+                err,
+                "checking {}{changed}; one run of the tests took {:.1}s",
+                counted(places.len(), "mutation"),
+                baseline.as_secs_f64()
+            );
+        }
         Counter {
-            dir,
-            shown: std::io::stderr().is_terminal(),
+            gap: Duration::from_secs(if terminal { 10 } else { 60 }),
             named: BTreeSet::new(),
-            places,
+            places: places.len(),
             said: Instant::now(),
         }
     }
 
-    fn name(&mut self, index: usize, place: &Place<'_>, now: Instant, err: &mut impl Write) {
-        if !self.named.insert(index) {
-            return;
-        }
-        let (count, places) = (self.named.len(), self.places);
-        if self.shown {
-            let _ = writeln!(err, "[{count}/{places}] {}", label(self.dir, place));
-        } else if now.duration_since(self.said) >= Duration::from_secs(60) {
+    fn name(&mut self, index: usize, now: Instant, err: &mut impl Write) {
+        if self.named.insert(index) && now.duration_since(self.said) >= self.gap {
             self.said = now;
-            let _ = writeln!(err, "tried {count} of {places} mutations");
+            let _ = writeln!(
+                err,
+                "tried {} of {}",
+                self.named.len(),
+                counted(self.places, "mutation")
+            );
         }
     }
-}
 
-/// `path:line: RULE`, what the messages about one mutation start with.
-fn label(dir: &Path, place: &Place<'_>) -> String {
-    let path = shown(dir, &place.path);
-    format!("{path}:{}: {}", place.mutation.line, place.mutation.rule)
+    /// Starts over for the places from `first` on.
+    fn forget(&mut self, first: usize) {
+        self.named.retain(|&index| index < first);
+    }
 }
 
 /// How long the baseline may print nothing in a fork.
@@ -619,13 +622,11 @@ fn first_run<'a>(
     runner: &'a Runner<'a>,
     files: &[PathBuf],
     forks: bool,
-    err: &mut impl Write,
+    tally: &mut Tally,
 ) -> Result<(Ran, Option<Server<'a>>), String> {
     if forks {
         let (ran, server) = runner.serve(files, None, SILENCE).map_err(stopped)?;
-        if let Some(reason) = &ran.refused {
-            no_forks(err, reason);
-        }
+        tally.fast_off.clone_from(&ran.refused);
         if ran.refused.is_some() || baseline_tests(&ran).is_ok() {
             return Ok((ran, server));
         }
@@ -635,14 +636,12 @@ fn first_run<'a>(
     }
     let ran = runner.run(&Mode::Map { files }, None).map_err(stopped)?;
     if forks && baseline_tests(&ran).is_ok() {
-        no_forks(err, "the tests pass only without it");
+        tally.fast_off = Some(ONLY_WITHOUT.into());
     }
     Ok((ran, None))
 }
 
-fn no_forks(err: &mut impl Write, reason: &str) {
-    let _ = writeln!(err, "fast mode is off: {reason}");
-}
+const ONLY_WITHOUT: &str = "the tests pass only without it";
 
 /// The file `TOOWEAK_VERDICTS` names. It appears only when the check finishes: the verdicts go
 /// to `<path>.partial`, renamed once complete and removed when dropped unwritten, so a check
@@ -717,6 +716,7 @@ fn exit_code(states: States) -> Result<u8, String> {
 type Control = OnceLock<Result<bool, String>>;
 
 struct Shared<'a> {
+    dir: &'a Path,
     places: &'a [Place<'a>],
     scope: Scope<'a>,
     /// Whether the check is in fast mode.
@@ -733,37 +733,41 @@ struct Shared<'a> {
     forked: Mutex<BTreeMap<usize, Judged<'a>>>,
 }
 
-/// Asks forks about the places of `part`, ends their process and says on `err` why their answers do not
-/// count. Returns whether they do; if not, none is kept and `counter` starts over for these places.
+/// Asks forks about the places of `part` and ends their process. Returns whether their answers count; if
+/// not, says so on `err`, keeps none and starts `counter` over for these places.
 fn forked(
     shared: &Shared<'_>,
     part: Range<usize>,
     mut server: Server<'_>,
     runner: &Runner<'_>,
-    counter: &mut Counter<'_>,
+    counter: &mut Counter,
+    tally: &mut Tally,
     err: &mut impl Write,
 ) -> Result<bool, String> {
-    let first = part.start;
+    let (first, asks) = (part.start, !part.is_empty());
     let asked = if part.is_empty() {
         Ok(())
     } else {
         ask_forks(shared, part, &mut server, runner, counter, err)?
     };
-    let ended = server.finish();
-    if !ended {
-        no_forks(err, "the process that forks did not end its session well");
-    } else if let Err(reason) = asked {
-        no_forks(err, reason);
+    let why = if server.finish() {
+        asked.err()
+    } else {
+        Some("the process that forks did not end its session well")
+    };
+    let Some(why) = why else {
+        return Ok(true);
+    };
+    tally.fast_off = Some(why.into());
+    if asks {
+        let _ = writeln!(err, "checking again without fast mode");
     }
-    let count = ended && asked.is_ok();
-    if !count {
-        let answers = shared.forked.lock();
-        answers.unwrap_or_else(PoisonError::into_inner).clear();
-        let killers = shared.killers.lock();
-        killers.unwrap_or_else(PoisonError::into_inner).clear();
-        counter.named.retain(|&index| index < first);
-    }
-    Ok(count)
+    let answers = shared.forked.lock();
+    answers.unwrap_or_else(PoisonError::into_inner).clear();
+    let killers = shared.killers.lock();
+    killers.unwrap_or_else(PoisonError::into_inner).clear();
+    counter.forget(first);
+    Ok(false)
 }
 
 /// Asks a fork about each place of `part`: an answer that a test noticed it or that it hangs is kept, one
@@ -777,7 +781,7 @@ fn ask_forks(
     part: Range<usize>,
     server: &mut Server<'_>,
     runner: &Runner<'_>,
-    counter: &mut Counter<'_>,
+    counter: &mut Counter,
     err: &mut impl Write,
 ) -> Result<Result<(), &'static str>, String> {
     let mut answers = BTreeMap::new();
@@ -806,7 +810,7 @@ fn ask_forks(
         ) {
             continue;
         }
-        counter.name(index, place, Instant::now(), err);
+        counter.name(index, Instant::now(), err);
         if judged.verdict == Verdict::Noticed && repeated.insert(&place.path) {
             let again = runner
                 .run(
@@ -915,6 +919,8 @@ struct Tally {
     first: Option<Rule>,
     unanswered: Vec<Unanswered>,
     spent: Spent,
+    /// Why no fork checked the rest of the mutations.
+    fast_off: Option<String>,
     /// One line of the verdicts file per reported place.
     verdicts: Vec<String>,
 }
@@ -970,8 +976,10 @@ impl Tally {
             0 => String::new(),
             count => format!(" ({count} in fast mode)"),
         };
+        let off = self.fast_off.as_ref();
+        let off = off.map_or(String::new(), |why| format!("; fast mode off: {why}"));
         format!(
-            "times: baseline {:.1}s, {}{forks} {:.1}s, {} {:.1}s, total {:.1}s",
+            "times: baseline {:.1}s, {}{forks} {:.1}s, {} {:.1}s, total {:.1}s{off}",
             baseline.as_secs_f64(),
             counted(self.spent.mapped, "mapped run"),
             self.spent.mapped_time.as_secs_f64(),
@@ -1062,12 +1070,12 @@ fn judge_all(
     shared: &Shared<'_>,
     part: Range<usize>,
     runners: &[Runner<'_>],
-    counter: &mut Counter<'_>,
+    counter: &mut Counter,
     tally: &mut Tally,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> Result<(), String> {
-    let dir = counter.dir;
+    let dir = shared.dir;
     let next = AtomicUsize::new(part.start);
     let mut failure = None;
     let mut line: Vec<&Place<'_>> = Vec::new();
@@ -1086,7 +1094,7 @@ fn judge_all(
             match answer {
                 None => {}
                 Some((index, Ok(judged))) => {
-                    counter.name(index, &shared.places[index], Instant::now(), err);
+                    counter.name(index, Instant::now(), err);
                     done[index] = Some(judged);
                 }
                 Some((_, Err(message))) => {
@@ -1323,17 +1331,13 @@ fn watched(files: &[PathBuf], changes: Option<&BTreeMap<PathBuf, FileChanges>>) 
 /// The text of a file and its mutations.
 type Source = (Arc<str>, Vec<Mutation>);
 
-/// `None`, with a warning on `err`, if tooweak cannot parse the file.
-fn read(dir: &Path, path: &Path, err: &mut impl Write) -> Result<Option<Source>, String> {
+/// The inner error says why tooweak cannot parse the file.
+fn read(path: &Path) -> Result<Result<Source, String>, String> {
     let bytes =
         fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    let found = String::from_utf8(bytes)
+    Ok(String::from_utf8(bytes)
         .map_err(|_| "not UTF-8".to_owned())
-        .and_then(|source| mutate::mutations(&source).map(|found| (source.into(), found)));
-    if let Err(why) = &found {
-        let _ = writeln!(err, "warning: {} skipped: {why}", shown(dir, path));
-    }
-    Ok(found.ok())
+        .and_then(|source| mutate::mutations(&source).map(|found| (source.into(), found))))
 }
 
 /// The mutations to check, with the tests that executed each, those no test executed, and the files
@@ -1348,7 +1352,6 @@ fn choose<'a>(
     passed: &BTreeSet<String>,
     changes: Option<&BTreeMap<PathBuf, FileChanges>>,
     diff_only: bool,
-    err: &mut impl Write,
 ) -> Result<Chosen<'a>, String> {
     let tests_changed = changes.map(|changes| changed_tests(dir, baseline, changes));
     let mut coverage: Coverage<'_> = BTreeMap::new();
@@ -1362,7 +1365,7 @@ fn choose<'a>(
         }
     }
     let mut found: Vec<Place<'_>> = Vec::new();
-    let (mut unchecked, mut skipped) = (Vec::new(), 0);
+    let (mut unchecked, mut warnings, mut skipped) = (Vec::new(), Vec::new(), 0);
     let code_files: Vec<&PathBuf> = files
         .iter()
         .filter(|file| {
@@ -1376,11 +1379,11 @@ fn choose<'a>(
             .iter()
             .any(|file| coverage.contains_key(file.as_path()));
     if none_ran {
-        let _ = writeln!(
-            err,
-            "warning: no passing test ran any of the Python files to check; files under pytest's \
-             `testpaths` are never changed, and a project the tests import from `site-packages` \
-             needs an editable install"
+        warnings.push(
+            "no passing test ran any of the Python files to check; files under pytest's `testpaths` are \
+             never changed, and a project the tests import from `site-packages` needs an editable \
+             install"
+                .to_owned(),
         );
     }
     for path in code_files {
@@ -1391,9 +1394,13 @@ fn choose<'a>(
         {
             continue;
         }
-        let Some((source, mutations)) = read(dir, path, err)? else {
-            skipped += 1;
-            continue;
+        let (source, mutations) = match read(path)? {
+            Ok(found) => found,
+            Err(why) => {
+                warnings.push(format!("{} skipped: {why}", shown(dir, path)));
+                skipped += 1;
+                continue;
+            }
         };
         let earlier = found.len();
         for mutation in mutations {
@@ -1429,19 +1436,36 @@ fn choose<'a>(
         .filter(|place| place.mutation.in_function)
         .count();
     let (places, unexecuted) = executed_apart(dir, found);
-    unchecked.sort_by_key(|(unexecuted, _)| Reverse(*unexecuted));
+    warnings.extend(no_test_runs(unchecked, changes.is_some()));
     Ok(Chosen {
         places,
         unexecuted,
         unexecuted_in_functions,
-        unchecked: unchecked.into_iter().map(|(_, file)| file).collect(),
+        warnings,
         skipped,
         any_code,
     })
 }
 
-/// The entry of [`Chosen::unchecked`] for a file with these `places`, if it is one, and its number of
-/// mutations no passing test executed.
+/// The warning about `files`, each after its number of mutations or lines without a test, if there are any.
+fn no_test_runs(mut files: Vec<(usize, String)>, diff: bool) -> Option<String> {
+    files.sort_by_key(|(unexecuted, _)| Reverse(*unexecuted));
+    let files: Vec<String> = files.into_iter().map(|(_, file)| file).collect();
+    let what = if diff {
+        "these changed lines"
+    } else {
+        "most of this code"
+    };
+    (!files.is_empty()).then(|| {
+        let files = five_files(&files);
+        format!(
+            "no passing test runs {what} inside pytest (a child process does not count): {files}"
+        )
+    })
+}
+
+/// What to say of a file with these `places` if no passing test executed most of its mutations in
+/// functions, after the number of these.
 fn mostly_unexecuted(file: &str, places: &[Place<'_>]) -> Option<(usize, String)> {
     let (mut all, mut unexecuted) = (0, 0);
     for place in places.iter().filter(|place| place.mutation.in_function) {
@@ -2013,7 +2037,7 @@ mod tests {
             places: Vec::new(),
             unexecuted: vec![(0, String::new()); unexecuted + at_import],
             unexecuted_in_functions: unexecuted,
-            unchecked: Vec::new(),
+            warnings: Vec::new(),
             skipped,
             any_code: true,
         };
@@ -2186,31 +2210,42 @@ mod tests {
     }
 
     #[test]
-    fn a_file_gets_a_line_with_the_first_answer_after_each_minute() {
-        let place = Place {
-            path: PathBuf::from("a.py"),
-            source: "x = a or b\n".into(),
-            mutation: mutate::mutations("x = a or b\n").expect("parses").remove(0),
-            tests: Vec::new(),
-            changed: false,
-        };
-        let said = |shown: bool, answers: &[(usize, u64)]| {
-            let mut counter = Counter::new(Path::new(""), 9);
-            counter.shown = shown;
+    fn progress_is_said_with_the_first_answer_after_each_gap() {
+        let said = |gap, answers: &[(usize, u64)], forget: Option<usize>| {
+            let mut counter = Counter {
+                gap: Duration::from_secs(gap),
+                named: BTreeSet::new(),
+                places: 9,
+                said: Instant::now(),
+            };
             let start = counter.said;
             let mut err = Vec::new();
             for &(index, seconds) in answers {
-                let now = start + Duration::from_secs(seconds);
-                counter.name(index, &place, now, &mut err);
+                if seconds == 0 {
+                    counter.forget(forget.expect("a place"));
+                    continue;
+                }
+                counter.name(index, start + Duration::from_secs(seconds), &mut err);
             }
             String::from_utf8(err).expect("UTF-8")
         };
+        let answers = [(0, 1), (1, 59), (2, 60), (3, 119), (4, 121)];
         assert_eq!(
-            said(false, &[(0, 1), (1, 59), (2, 60), (3, 119), (4, 121)]),
+            said(60, &answers, None),
             "tried 3 of 9 mutations\ntried 5 of 9 mutations\n"
         );
-        assert_eq!(said(false, &[(0, 1), (0, 70)]), "", "no new answer");
-        assert_eq!(said(true, &[(0, 70)]), "[1/9] a.py:1: TWK004\n");
+        assert_eq!(said(60, &[(0, 1), (0, 70)], None), "", "no new answer");
+        let each_second: Vec<(usize, u64)> = (1..=9).map(|n| (n, n as u64)).collect();
+        assert_eq!(said(10, &each_second, None), "");
+        assert_eq!(
+            said(10, &[(0, 9), (1, 10), (2, 19), (3, 20)], None),
+            "tried 2 of 9 mutations\ntried 4 of 9 mutations\n"
+        );
+        assert_eq!(
+            said(10, &[(0, 1), (1, 2), (2, 11), (0, 0), (1, 22)], Some(1)),
+            "tried 3 of 9 mutations\ntried 2 of 9 mutations\n",
+            "the places from the first forgotten one count again"
+        );
     }
 
     #[test]

@@ -85,7 +85,7 @@ the test if only one ran it; stderr has progress, warnings, mutations without an
 
 One pytest process collects the tests, and each mutation runs in a fork of it. New processes check the
 changed code of `--diff`, confirm every finding and recheck a sample of the forks: if one disagrees,
-no answer of a fork counts. Fast mode is off with `--jobs` above 1 and, with the reason on stderr,
+no answer of a fork counts and the check starts again. Fast mode is off with `--jobs` above 1,
 under `pytest-xdist`, without a Unix socket in the temporary directory, or when the collection leaves
 a thread, a file or a socket open. Set `fast-mode = false` for tests that skip themselves in a fork
 or need hooks such as `pytest_sessionfinish`, which do not run there.
