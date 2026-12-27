@@ -44,7 +44,7 @@ fn main() -> ExitCode {
             return ExitCode::from(code);
         }
         Err(error) => {
-            eprintln!("error: {error}\n\n{}", cli::USAGE);
+            eprintln!("error: {error}; see `tooweak --help`");
             return ExitCode::from(2);
         }
     };

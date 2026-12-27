@@ -33,7 +33,11 @@ fn anything_else_names_the_argument_and_exits_two() {
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(out.stdout.is_empty(), "{args:?}");
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains("Usage: tooweak"), "{args:?}: {stderr}");
+        assert!(
+            stderr.starts_with("error: ") && stderr.ends_with("; see `tooweak --help`\n"),
+            "{args:?}: {stderr}"
+        );
+        assert_eq!(stderr.lines().count(), 1, "{args:?}: {stderr}");
         if let Some(last) = args.last() {
             assert!(stderr.contains(&format!("`{last}`")), "{args:?}: {stderr}");
         }

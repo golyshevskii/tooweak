@@ -78,10 +78,14 @@ impl FileChanges {
 pub(crate) fn changes(dir: &Path, rev: &str) -> Result<Changes, String> {
     let top = PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?.trim_end());
     let base = git(dir, &["merge-base", rev, "HEAD"]).map_err(|error| {
+        let silent = error.ends_with(": ");
+        let joint = if silent { "" } else { "; " };
         match git(dir, &["rev-parse", "--is-shallow-repository"]) {
             Ok(shallow) if shallow.trim() == "true" => format!(
-                "{error}\nthis clone is shallow, fetch its history first: `git fetch --unshallow`"
+                "{error}{joint}this clone is shallow, fetch its history first: \
+                 `git fetch --unshallow`"
             ),
+            _ if silent => format!("{error}{rev} and HEAD have no common commit"),
             _ => error,
         }
     })?;
@@ -158,11 +162,13 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         .output()
         .map_err(|error| format!("cannot run git: {error}"))?;
     if !out.status.success() {
-        return Err(format!(
-            "`git {}` failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        let (args, stderr) = (args.join(" "), String::from_utf8_lossy(&out.stderr));
+        return Err(match stderr.trim() {
+            lines if lines.contains('\n') => {
+                format!("{lines}\n`git {args}` failed (its output is above)")
+            }
+            line => format!("`git {args}` failed: {line}"),
+        });
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }

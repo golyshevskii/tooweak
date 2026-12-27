@@ -492,8 +492,10 @@ fn failing_tests_stop_before_any_mutation() {
     assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
     let stderr = text(&out.stderr);
     assert!(
-        stderr.contains("1 tests fail without any mutation")
-            && stderr.contains("tests/test_broken.py::test_broken"),
+        stderr.ends_with(
+            "error: nothing was checked: 1 test fails without any mutation: \
+             tests/test_broken.py::test_broken\n"
+        ),
         "{stderr}"
     );
 }
@@ -593,7 +595,9 @@ fn python_below_3_12_is_refused_with_the_reason() {
     assert_eq!(out.status.code(), Some(2));
     let stderr = text(&out.stderr);
     assert!(
-        stderr.contains("tooweak needs Python 3.12 or newer, found 3.11"),
+        stderr.starts_with(
+            "error: nothing was checked: tooweak needs Python 3.12 or newer, found 3.11"
+        ) && stderr.lines().count() == 1,
         "{stderr}"
     );
 }
@@ -629,7 +633,8 @@ fn a_busy_monitoring_tool_id_is_skipped_and_none_free_is_an_error() {
     let out = tooweak(dir, &["check"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(
-        text(&out.stderr).contains("every sys.monitoring tool id is taken"),
+        text(&out.stderr)
+            .ends_with("error: nothing was checked: every sys.monitoring tool id is taken\n"),
         "{}",
         text(&out.stderr)
     );
@@ -735,14 +740,10 @@ fn a_hanging_mutation_is_killed_with_its_children_and_only_timeouts_exit_two() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("no checked mutation got a reliable answer"),
+        stderr.ends_with("error: the only mutation got no reliable answer\n"),
         "{stderr}"
     );
-    assert!(
-        summary(&out).starts_with("checked 1 mutations: 0 noticed by the tests, 0 not noticed, 1 without a reliable answer"),
-        "{}",
-        summary(&out)
-    );
+    assert_eq!(text(&out.stdout), "", "a result of no answer");
     let found = pids(&pid_dir);
     assert_eq!(found.len(), 2, "baseline and mutant children: {found:?}");
     for pid in found {
@@ -793,7 +794,7 @@ fn an_interrupt_sent_twice_kills_the_tests_and_leaves_the_project_unchanged() {
         "an interrupted check left its partial file"
     );
     assert!(
-        text(&out.stderr).contains("interrupted"),
+        text(&out.stderr).ends_with("error: interrupted, the check is not finished\n"),
         "{}",
         text(&out.stderr)
     );
@@ -1496,7 +1497,7 @@ fn a_mutation_that_breaks_the_tests_for_good_is_not_a_green_check() {
             text(&out.stdout)
         );
         assert!(
-            text(&out.stderr).contains("fail without any mutation"),
+            last_line(&out).starts_with("error: the check does not count: "),
             "{}",
             text(&out.stderr)
         );
@@ -1528,7 +1529,6 @@ fn a_mutation_that_breaks_a_test_it_never_meets_is_not_a_green_check() {
         let dir = project.path();
         let out = tooweak(dir, &["check", "--jobs", jobs, "src"]);
         assert!(!dir.join("ready").exists(), "the mutation did not run");
-        assert_eq!(in_forks(&out) > 0, fast, "{}", summary(&out));
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -1536,7 +1536,8 @@ fn a_mutation_that_breaks_a_test_it_never_meets_is_not_a_green_check() {
             text(&out.stdout)
         );
         assert!(
-            text(&out.stderr).contains("not after it") && text(&out.stderr).contains("test_ready"),
+            last_line(&out).contains("passed before it but fails after it")
+                && last_line(&out).contains("test_ready"),
             "{}",
             text(&out.stderr)
         );
@@ -2722,7 +2723,7 @@ fn diff_only_keeps_no_answer_when_a_change_broke_what_the_tests_need() {
     let (_, after) = printed
         .split_once("changed lines done: 1 checked, 0 not noticed")
         .expect("the changed line has an answer");
-    assert!(after.contains("no verdict counts"), "{printed}");
+    assert!(after.contains("the check does not count"), "{printed}");
     assert_eq!((code, verdicts.as_str()), (Some(2), "no file"), "{printed}");
 }
 
@@ -3444,6 +3445,10 @@ fn an_interrupted_check_still_prints_the_line_it_found_last() {
     let out = child.wait_with_output().expect("tooweak ends");
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(text(&out.stdout), WEAK_LINES);
+    assert_eq!(
+        last_line(&out),
+        "error: interrupted, the check is not finished; the findings above stand"
+    );
 }
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
@@ -3621,6 +3626,10 @@ fn in_forks(out: &Output) -> usize {
 /// that starts with `skip` says why the case is checked in new processes only.
 fn fork_error(case: &str, want: &str, out: &Output) -> Option<String> {
     let (got, stderr) = (in_forks(out), text(&out.stderr));
+    // Without an answer about any mutation, no line says how many forks gave.
+    if out.status.code() == Some(2) {
+        return None;
+    }
     let right = match want.parse::<usize>() {
         Ok(count) => got == count,
         Err(_) => want.is_empty() || (got == 0 && stderr.contains(want)),
@@ -3673,7 +3682,6 @@ fn a_hanging_fork_is_killed_with_its_children_and_gives_no_answer() {
         "{}",
         text(&out.stderr)
     );
-    assert_eq!(in_forks(&out), 1, "{}", summary(&out));
     for pid in pids(&pid_dir) {
         assert_dead(&pid);
     }
@@ -4033,5 +4041,272 @@ fn a_case_names_its_mechanism_and_checks_at_most_twelve_mutations() {
     assert_eq!(
         case_errors("c", "# m\na.py:1 noticed\n", &got),
         ["c: unreadable line `a.py:1 noticed`"]
+    );
+}
+
+/// `modules` with `shop.py`, its tests and a file `data.txt` that they may need.
+fn shop(code: &str, tests: &str, fast: bool) -> TempDir {
+    let dir = modules(&[
+        ("shop.py", code),
+        ("tests/test_shop.py", tests),
+        ("data.txt", ""),
+    ]);
+    set_forks(dir.path(), fast);
+    dir
+}
+
+const PATH: &str = "def path():\n    return 'data' + '.txt'\n";
+
+/// Fails for good once a mutation made `path` return nothing.
+const LOSES_DATA: &str = "\
+import pathlib
+
+from shop import path
+
+
+def test_path():
+    name = path()
+    if name is None:
+        pathlib.Path('data.txt').unlink()
+    assert name and pathlib.Path('data.txt').exists()
+";
+
+const DAMAGE: &str = "; a mutation may have damaged a file or a database the tests need";
+
+fn last_line(out: &Output) -> String {
+    let stderr = text(&out.stderr);
+    stderr.lines().last().unwrap_or_default().to_owned()
+}
+
+#[test]
+fn a_check_that_does_not_count_prints_no_result_and_says_what_changed() {
+    let skips = "import pathlib\n\nimport pytest\nfrom shop import path\n\n\ndef test_path():\n    \
+                 if not pathlib.Path('data.txt').exists():\n        pytest.skip()\n    name = path()\n    \
+                 if name is None:\n        pathlib.Path('data.txt').unlink()\n    assert name == 'data.txt'\n";
+    let fails = "1 test passed before it but fails after it, without any mutation: ";
+    let skipped = "1 test passed before it but was skipped or did not run after it: ";
+    for (tests, fast, change) in [
+        (LOSES_DATA, true, fails),
+        (LOSES_DATA, false, fails),
+        (skips, false, skipped),
+    ] {
+        let dir = shop(PATH, tests, fast);
+        let out = tooweak(dir.path(), &["check"]);
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), "", "a result that is taken back");
+        assert_eq!(
+            last_line(&out),
+            format!(
+                "error: the check does not count: {change}tests/test_shop.py::test_path{DAMAGE}"
+            ),
+            "fast mode {fast}"
+        );
+    }
+}
+
+#[test]
+fn a_verdicts_file_that_cannot_be_written_at_the_end_leaves_no_result() {
+    let tests = "import pathlib\n\nfrom shop import path\n\n\ndef test_path():\n    \
+                 pathlib.Path('verdicts/full').mkdir(parents=True, exist_ok=True)\n    path()\n";
+    let dir = shop("def path():\n    return 1\n", tests, false);
+    let out = command(dir.path(), python313(), &["check"])
+        .env("TOOWEAK_VERDICTS", "verdicts")
+        .output()
+        .expect("tooweak runs");
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "shop.py:2: TWK005 the tests passed with this change\n  - return 1\n  + return None\n  \
+         executed by: tests/test_shop.py::test_path\n",
+        "a finding and no result"
+    );
+    let last = last_line(&out);
+    assert!(
+        last.starts_with("error: cannot write the verdicts file verdicts: ")
+            && last.ends_with("; the findings above stand"),
+        "{last}"
+    );
+}
+
+#[test]
+fn a_last_run_that_hangs_is_not_called_a_signal() {
+    let tests = "import pathlib\nimport time\n\nfrom shop import path\n\n\ndef test_path():\n    \
+                 if not pathlib.Path('data.txt').exists():\n        time.sleep(60)\n    name = path()\n    \
+                 if name is None:\n        pathlib.Path('data.txt').unlink()\n    assert name == 'data.txt'\n";
+    let dir = shop("def path():\n    return 'data.txt'\n", tests, false);
+    let out = tooweak(dir.path(), &["check"]);
+    assert_eq!(
+        last_line(&out),
+        "error: the check does not count: the tests passed before it but timed out after it, \
+         without any mutation"
+    );
+    assert_eq!(text(&out.stdout), "");
+}
+
+// The first line of code is a finding; a mutation of the second one deletes what the tests need.
+#[test]
+fn an_error_after_a_finding_says_that_the_finding_stands() {
+    let code = format!("def spare():\n    return 1\n\n\n{PATH}");
+    let tests = LOSES_DATA.replace("import path\n", "import path, spare\n") + "    spare()\n";
+    let dir = shop(&code, &tests, false);
+    let out = tooweak(dir.path(), &["check"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).starts_with("shop.py:2: "));
+    assert!(
+        last_line(&out).ends_with(&format!("{DAMAGE}; the findings above stand")),
+        "{}",
+        last_line(&out)
+    );
+}
+
+#[test]
+fn an_error_of_pytest_comes_after_at_most_five_lines_of_its_output() {
+    let above = "(its output is above)\n";
+    let import = "from shop import missing\n";
+    let error = "E   ImportError: cannot import name 'missing' from 'shop' (";
+    for (files, reason) in [
+        (&[("tests/test_shop.py", import)][..], "tests/test_shop.py"),
+        (&[("tests/test_bad.py", import)][..], "tests/test_bad.py"),
+    ] {
+        let dir = shop(PATH, LOSES_DATA, true);
+        for (name, text) in files {
+            write(dir.path(), name, text);
+        }
+        let out = tooweak(dir.path(), &["check"]);
+        let stderr = text(&out.stderr);
+        assert!(stderr.starts_with(error), "{stderr}");
+        assert_eq!(stderr.lines().count(), 2, "{stderr}");
+        assert!(
+            stderr.ends_with(&format!(
+                "\nerror: nothing was checked: pytest could not collect {reason} {above}"
+            )),
+            "{stderr}"
+        );
+    }
+    let ends = "import os\n\n\ndef test_a():\n    os._exit(5)\n";
+    let out = tooweak(shop(PATH, ends, true).path(), &["check"]);
+    let stderr = text(&out.stderr);
+    assert_eq!(stderr.lines().count(), 6, "{stderr}");
+    assert!(
+        stderr.ends_with(&format!(
+            "\ntests/test_shop.py\nerror: nothing was checked: the test command ended with exit \
+             code 5 before pytest finished a session {above}"
+        )),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_mistake_on_the_command_line_takes_one_line() {
+    let out = tooweak(Path::new("."), &["check", "--fast"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        text(&out.stderr),
+        "error: unknown option `--fast`; see `tooweak --help`\n"
+    );
+}
+
+#[test]
+fn a_test_command_that_does_not_start_names_the_setting() {
+    let dir = shop(PATH, LOSES_DATA, true);
+    write(
+        dir.path(),
+        "pyproject.toml",
+        "[tool.tooweak]\npytest = [\"no-such-command\"]\n",
+    );
+    assert_eq!(
+        text(&tooweak(dir.path(), &["check"]).stderr),
+        "error: cannot run `no-such-command`: No such file or directory (os error 2); set the test \
+         command as `pytest = [...]` in `[tool.tooweak]`\n"
+    );
+}
+
+#[test]
+fn a_closed_stdout_is_named() {
+    let dir = shop(PATH, LOSES_DATA, true);
+    git(dir.path(), &["init", "--quiet", "-b", "main"]);
+    git(dir.path(), &["add", "."]);
+    git(dir.path(), &["commit", "--quiet", "-m", "start"]);
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    drop(reader);
+    let out = command(dir.path(), python313(), &["check", "--diff", "main"])
+        .stdout(writer)
+        .output()
+        .expect("tooweak runs");
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        text(&out.stderr),
+        "error: cannot write to stdout: Broken pipe (os error 32)\n"
+    );
+}
+
+#[test]
+fn diff_names_a_history_without_a_common_commit() {
+    let dir = shop(PATH, LOSES_DATA, true);
+    let dir = dir.path();
+    git(dir, &["init", "--quiet", "-b", "main"]);
+    git(dir, &["commit", "--quiet", "--allow-empty", "-m", "a"]);
+    git(dir, &["switch", "--quiet", "--orphan", "other"]);
+    git(dir, &["commit", "--quiet", "--allow-empty", "-m", "b"]);
+    assert_eq!(
+        text(&tooweak(dir, &["check", "--diff", "main"]).stderr),
+        "error: `git merge-base main HEAD` failed: main and HEAD have no common commit\n"
+    );
+}
+
+#[test]
+fn an_error_of_git_that_takes_several_lines_stands_above_ours() {
+    let project = project();
+    let git = project.path().join("bin/git");
+    write(
+        project.path(),
+        "bin/git",
+        "#!/bin/sh\necho 'fatal: dubious ownership' >&2\necho 'Add an exception' >&2\nexit 128\n",
+    );
+    fs::set_permissions(&git, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("set");
+    let out = command(
+        project.path(),
+        &project.path().join("bin"),
+        &["check", "--diff", "main"],
+    )
+    .output()
+    .expect("tooweak runs");
+    assert_eq!(
+        text(&out.stderr),
+        "fatal: dubious ownership\nAdd an exception\n\
+         error: `git rev-parse --show-toplevel` failed (its output is above)\n"
+    );
+}
+
+#[test]
+fn only_a_line_of_tooweak_itself_replaces_the_output_of_pytest() {
+    let test = "import os\n\n\ndef test_a():\n    \
+                os.write(2, b'\\nlog ERROR: tooweak: ignored\\nERROR: tooweaker\\nthe database is offline\\n')\n    \
+                os._exit(7)\n";
+    let out = command(shop(PATH, test, false).path(), python313(), &["check"])
+        .env("PYTEST_ADDOPTS", "-s")
+        .output()
+        .expect("tooweak runs");
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.ends_with(
+            "the database is offline\nerror: nothing was checked: the test command ended with exit code 7 \
+             before pytest finished a session (its output is above)\n"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn tests_that_were_collected_but_did_not_run_are_not_called_missing() {
+    let dir = shop(PATH, LOSES_DATA, false);
+    let out = command(dir.path(), python313(), &["check"])
+        .env("PYTEST_ADDOPTS", "--collect-only")
+        .output()
+        .expect("tooweak runs");
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        last_line(&out),
+        "error: nothing was checked: pytest collected tests but ran none (its output is above)"
     );
 }
