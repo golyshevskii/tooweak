@@ -14,6 +14,8 @@ same. The test processes never see the variable.
 times: baseline 0.2s, 2 mapped runs (2 in fast mode) 0.0s, 3 confirmation runs 0.3s, total 0.6s
 ```
 
+`; fast mode off: <reason>` at its end says why the forks did not answer or why their answers did not count.
+
 ```text
 src/shop/tax.py:2:18 TWK006 noticed
 src/shop/tax.py:2:23 TWK006 noticed
