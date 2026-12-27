@@ -1784,6 +1784,18 @@ def test_left():
 ";
 
 #[test]
+fn a_terminal_hears_no_size_when_there_is_nothing_to_check() {
+    let dir = modules(&[("spare.py", SPARE), ("tests/test_spare.py", SPARE_TEST)]);
+    let out = on_a_terminal(dir.path(), &["check", "tests"])
+        .output()
+        .expect("python runs");
+    assert_eq!(
+        text(&out.stdout),
+        "nothing to check: every Python file here is a test file or excluded\r\n"
+    );
+}
+
+#[test]
 fn only_a_terminal_hears_the_size_of_the_check_and_that_before_the_first_answer() {
     let dir = modules(&[("spare.py", SPARE), ("tests/test_spare.py", SPARE_TEST)]);
     set_forks(dir.path(), false);

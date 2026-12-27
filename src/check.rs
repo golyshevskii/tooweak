@@ -2292,8 +2292,12 @@ mod tests {
             "tried 2 of 9 mutations\ntried 4 of 9 mutations\n"
         );
         assert_eq!(
-            said(10, &[(0, 1), (1, 2), (2, 11), (0, 0), (1, 22)], Some(1)),
-            "tried 3 of 9 mutations\ntried 2 of 9 mutations\n",
+            said(
+                10,
+                &[(0, 1), (1, 2), (2, 3), (3, 11), (0, 0), (2, 22)],
+                Some(2)
+            ),
+            "tried 4 of 9 mutations\ntried 3 of 9 mutations\n",
             "the places from the first forgotten one count again"
         );
     }
