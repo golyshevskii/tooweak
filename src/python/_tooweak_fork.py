@@ -54,6 +54,26 @@ class Refused(Exception):
     """Why a fork cannot check a mutation; a new process has to."""
 
 
+def watch_lines(name: str, callback: Callable[[types.CodeType, int | None], object]) -> int | None:
+    """Call `callback` for each line that runs; return the `sys.monitoring` tool, `None` when all are taken."""
+    monitoring = sys.monitoring
+    tool = next((tool for tool in range(5, -1, -1) if monitoring.get_tool(tool) is None), None)
+    if tool is not None:
+        monitoring.use_tool_id(tool, name)
+        monitoring.register_callback(tool, monitoring.events.LINE, callback)
+        # `PY_START` has no callback: enabling it makes CPython 3.13 and 3.14 report the line of a body that
+        # shares its function's first line, as in `def f(): return 1`, which they otherwise skip.
+        monitoring.set_events(tool, monitoring.events.LINE | monitoring.events.PY_START)
+    return tool
+
+
+def stop_watching(tool: int | None) -> None:
+    """Give `tool` of `watch_lines` back."""
+    if tool is not None:
+        sys.monitoring.set_events(tool, 0)
+        sys.monitoring.free_tool_id(tool)
+
+
 def _files(unnamed: bool = True) -> set[tuple[int, int]]:
     """Return the device and inode of every open file, pipe and socket, `unnamed` temporary files too or not."""
     found = set()
@@ -103,12 +123,7 @@ class Server:
         self.holders: dict[str, list[tuple[object, types.CodeType]]] | None = None
         self.known = _files()
         self.opened = False
-        monitoring = sys.monitoring
-        self.tool = next((tool for tool in range(5, -1, -1) if monitoring.get_tool(tool) is None), None)
-        if self.tool is not None:
-            monitoring.use_tool_id(self.tool, _NAME)
-            monitoring.register_callback(self.tool, monitoring.events.LINE, self._line)
-            monitoring.set_events(self.tool, monitoring.events.LINE | monitoring.events.PY_START)
+        self.tool = watch_lines(_NAME, self._line)
 
     def _path(self, name: str) -> str:
         path = self.real.get(name)
@@ -134,10 +149,8 @@ class Server:
         self.known = _files()
 
     def stop_watching(self) -> None:
-        if self.tool is not None:
-            sys.monitoring.set_events(self.tool, 0)
-            sys.monitoring.free_tool_id(self.tool)
-            self.tool = None
+        stop_watching(self.tool)
+        self.tool = None
 
     def refusal(self, session: pytest.Session) -> str | None:
         """Return why no fork of this process can stand for a new one."""
