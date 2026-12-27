@@ -59,6 +59,20 @@ def test_the_target_imports_the_patch_and_its_process_leaves_a_mark(project: Pat
     assert marks(project) == [pid[1]]
 
 
+def test_the_target_behind_a_link_imports_the_patch_while_a_test_mocks_open_and_realpath(project: Path) -> None:
+    (project / "link").symlink_to(project / "project")
+    code = (
+        "import sys\n"
+        "from unittest.mock import patch\n"
+        "sys.path.insert(0, '../link')\n"
+        "with patch('builtins.open'), patch('os.path.realpath'):\n"
+        "    import target\n"
+        "print(target.VALUE)"
+    )
+    assert python(project, code) == "2"
+    assert len(marks(project)) == 1
+
+
 def test_other_modules_and_runs_without_a_target_are_untouched(project: Path) -> None:
     assert python(project, "import other; print(other.VALUE)") == "1"
     assert python(project, "import target; print(target.VALUE)", target=None) == "1"

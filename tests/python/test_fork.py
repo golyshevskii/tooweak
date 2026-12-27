@@ -18,6 +18,12 @@ import os, pathlib, sys
 import _tooweak_fork
 server = object.__new__(_tooweak_fork.Server)
 server.socket, server.holders, server.forked = sys.argv[1], {}, sys.argv[2] + ".forked"
+killpg = os.killpg
+def kill_held(pid, number):
+    os.kill(pid, 0)
+    pathlib.Path(sys.argv[2] + ".held").touch()
+    killpg(pid, number)
+os.killpg = kill_held
 for request in server.requests():
     pathlib.Path(sys.argv[2]).touch()
     os._exit(0)
@@ -47,6 +53,8 @@ def test_a_fork_starts_only_once_tooweak_knows_its_pid(
                 assert int(answers.readline()) == 0
         assert server.wait(10) == 0
     assert ran.exists() == known
+    held = Path(f"{ran}.held").exists()
+    assert held == hasattr(os, "waitid"), "a reaped fork gives its PID away before its group is killed"
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
 
