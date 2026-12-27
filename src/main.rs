@@ -22,8 +22,8 @@ fn main() -> ExitCode {
         Ok(Command::Help) => format!("{}\n", cli::USAGE),
         Ok(Command::Version) => format!("tooweak {}\n", env!("CARGO_PKG_VERSION")),
         Ok(Command::Check(args)) => {
-            // `timeout` and a wrapper like `uv run` can send two signals at once, and an exit before the
-            // kill would leave the tests running.
+            // A second signal changes nothing: `timeout` and a wrapper like `uv run` can send two at once, and
+            // an exit before the kill would leave the tests running.
             let interrupted = Arc::new(AtomicBool::new(false));
             for signal in [
                 signal_hook::consts::SIGINT,
