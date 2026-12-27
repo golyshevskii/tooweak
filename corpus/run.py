@@ -104,13 +104,13 @@ def findings(stdout: str, verdicts: str) -> list[str]:
     for match, changes in printed:
         found, missed = missed[: len(changes)], missed[len(changes) :]
         place = f"{match['path']}:{match['line']}"
-        rules = [one.split()[1] for one in found]
+        places, rules = zip(*(one.rsplit(" ", 1) for one in found), strict=True)
         if match["rules"] is None:
             named, changes = zip(*(change.split(" ", 1) for change in changes), strict=True)
-            same = list(named) == rules
+            same = named == rules
         else:
             same = match["rules"] == ", ".join(dict.fromkeys(rules))
-        if {one.split()[0].rsplit(":", 1)[0] for one in found} != {place} or not same:
+        if {one.rsplit(":", 1)[0] for one in places} != {place} or not same:
             raise ValueError(f"the finding at {place} is not {', '.join(found)}")
         for one, after in zip(found, changes, strict=True):
             text = f"{match['before']}\n{after}".encode()

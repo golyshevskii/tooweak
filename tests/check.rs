@@ -4164,10 +4164,11 @@ fn a_verdicts_file_that_cannot_be_written_at_the_end_leaves_no_result() {
         .output()
         .expect("tooweak runs");
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
-    assert!(
-        !text(&out.stdout).contains("mutations"),
-        "{}",
-        text(&out.stdout)
+    assert_eq!(
+        text(&out.stdout),
+        "shop.py:2: mutation not noticed by the tests\n  -        return 1\n  + TWK005 return None\n  \
+         run by tests/test_shop.py::test_path\n",
+        "a finding and no result"
     );
     let last = last_line(&out);
     assert!(
@@ -4270,22 +4271,28 @@ fn a_test_command_that_does_not_start_names_the_setting() {
     );
 }
 
+/// The stderr of `tooweak` whose stdout nobody reads. The shell makes the pipe: on macOS one made here
+/// can leak into the processes of other tests, which keep it open.
+fn with_closed_stdout(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("/bin/sh")
+        .args(["-c", "\"$0\" \"$@\" | true", env!("CARGO_BIN_EXE_tooweak")])
+        .args(args)
+        .current_dir(dir)
+        .env("PATH", path_with(python313()))
+        .env_remove("PYTHONPATH")
+        .env_remove("PYTEST_ADDOPTS")
+        .output()
+        .expect("the shell runs");
+    text(&out.stderr)
+}
+
 #[test]
 fn a_closed_stdout_is_named() {
+    // Runs the tests once, so it does not end before `true` does.
     let dir = shop(PATH, LOSES_DATA, true);
-    git(dir.path(), &["init", "--quiet", "-b", "main"]);
-    git(dir.path(), &["add", "."]);
-    git(dir.path(), &["commit", "--quiet", "-m", "start"]);
-    let (reader, writer) = std::io::pipe().expect("a pipe");
-    drop(reader);
-    let out = command(dir.path(), python313(), &["check", "--diff", "main"])
-        .stdout(writer)
-        .output()
-        .expect("tooweak runs");
-    assert_eq!(out.status.code(), Some(2));
-    assert_eq!(
-        text(&out.stderr),
-        "error: cannot write to stdout: Broken pipe (os error 32)\n"
+    assert!(
+        with_closed_stdout(dir.path(), &["check", "tests"])
+            .ends_with("error: cannot write to stdout: Broken pipe (os error 32)\n")
     );
 }
 
@@ -4305,19 +4312,43 @@ fn diff_names_a_history_without_a_common_commit() {
 
 #[test]
 fn an_error_of_git_that_takes_several_lines_stands_above_ours() {
-    let repo = repository();
-    let out = command(repo.path(), python313(), &["check", "--diff", "main"])
-        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+    let project = project();
+    let git = project.path().join("bin/git");
+    write(
+        project.path(),
+        "bin/git",
+        "#!/bin/sh\necho 'fatal: dubious ownership' >&2\necho 'Add an exception' >&2\nexit 128\n",
+    );
+    fs::set_permissions(&git, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("set");
+    let out = command(
+        project.path(),
+        &project.path().join("bin"),
+        &["check", "--diff", "main"],
+    )
+    .output()
+    .expect("tooweak runs");
+    assert_eq!(
+        text(&out.stderr),
+        "fatal: dubious ownership\nAdd an exception\n\
+         error: `git rev-parse --show-toplevel` failed (its output is above)\n"
+    );
+}
+
+#[test]
+fn only_a_line_of_tooweak_itself_replaces_the_output_of_pytest() {
+    let test = "import os\n\n\ndef test_a():\n    \
+                os.write(2, b'\\nlog ERROR: tooweak: ignored\\nERROR: tooweaker\\nthe database is offline\\n')\n    \
+                os._exit(7)\n";
+    let out = command(shop(PATH, test, false).path(), python313(), &["check"])
+        .env("PYTEST_ADDOPTS", "-s")
         .output()
         .expect("tooweak runs");
     let stderr = text(&out.stderr);
     assert!(
-        stderr.starts_with("fatal: detected dubious ownership"),
-        "{stderr}"
-    );
-    assert!(
-        stderr.ends_with("\nerror: `git rev-parse --show-toplevel` failed (its output is above)\n"),
+        stderr.ends_with(
+            "the database is offline\nerror: nothing was checked: the test command ended with exit code 7 \
+             before pytest finished a session (its output is above)\n"
+        ),
         "{stderr}"
     );
 }
@@ -4418,4 +4449,116 @@ fn an_interrupted_check_says_which_mutations_got_no_answer() {
             && stderr.ends_with("): shop.py:6\nerror: interrupted, the check is not finished\n"),
         "{stderr}"
     );
+}
+
+#[test]
+fn tests_that_were_collected_but_did_not_run_are_not_called_missing() {
+    let dir = shop(PATH, LOSES_DATA, false);
+    let out = command(dir.path(), python313(), &["check"])
+        .env("PYTEST_ADDOPTS", "--collect-only")
+        .output()
+        .expect("tooweak runs");
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        last_line(&out),
+        "error: nothing was checked: pytest collected tests but ran none (its output is above)"
+    );
+}
+
+// The second mutation makes `test_a` skip itself; `test_b`, skipped before, then passes.
+#[test]
+fn a_bracket_in_the_path_of_a_test_is_not_the_start_of_its_parameters() {
+    let test = "import pathlib\n\nimport pytest\nfrom shop import one, two\n\n\ndef test_a():\n    \
+                two()\n    if pathlib.Path('swapped').exists():\n        pytest.skip()\n    \
+                if one() is None:\n        pathlib.Path('swapped').touch()\n        assert False\n\n\n\
+                def test_b():\n    if not pathlib.Path('swapped').exists():\n        pytest.skip()\n\n\n\
+                def test_c():\n    two()\n";
+    let code = "def two():\n    return 2\n\n\ndef one():\n    return 1\n";
+    for path in ["tests/test_m.py", "tests[unit]/test_m.py"] {
+        let dir = modules(&[("shop.py", code), (path, test)]);
+        write(
+            dir.path(),
+            "pyproject.toml",
+            "[tool.pytest.ini_options]\npythonpath = [\".\"]\n\n[tool.tooweak]\nfast-mode = false\n",
+        );
+        let out = tooweak(dir.path(), &["check", "shop.py"]);
+        assert_eq!(
+            text(&out.stdout),
+            "shop.py:2: mutation not noticed by the tests\n  -        return 2\n  + TWK005 return None\n",
+            "two functions run the line"
+        );
+        assert!(
+            last_line(&out).contains(&format!(" did not run after it: {path}::test_a;")),
+            "{}",
+            last_line(&out)
+        );
+    }
+}
+
+// The second mutation hangs, so the finding on the first line must not wait for its answer.
+#[test]
+fn a_finding_is_printed_before_the_next_line_has_an_answer() {
+    let code = "def one():\n    return 1\n\n\ndef two():\n    return 2\n";
+    let test = "import pathlib\nimport time\n\nfrom shop import one, two\n\n\ndef test_both():\n    \
+                one()\n    if two() is None:\n        pathlib.Path('hangs').touch()\n        time.sleep(60)\n";
+    for jobs in ["1", "2"] {
+        let dir = shop(code, test, false);
+        let log = dir.path().join("log");
+        let mut child = command(
+            dir.path(),
+            python313(),
+            &["check", "--jobs", jobs, "shop.py"],
+        )
+        .stdout(fs::File::create(&log).expect("created"))
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("tooweak starts");
+        let started = Instant::now();
+        while !dir.path().join("hangs").exists() {
+            assert!(started.elapsed() < Duration::from_secs(60), "no hang");
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_secs(2));
+        let printed = fs::read_to_string(&log).expect("readable");
+        let ended = child.try_wait().expect("asked").is_some();
+        let sent = Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()
+            .expect("kill runs");
+        assert!(sent.success());
+        child.wait().expect("tooweak ends");
+        assert!(
+            !ended && printed.starts_with("shop.py:2: "),
+            "--jobs {jobs}: {printed}"
+        );
+    }
+}
+
+#[test]
+fn a_finding_that_cannot_be_printed_does_not_hide_the_mutations_without_an_answer() {
+    let code = "def one():\n    return 1\n\n\ndef ends():\n    return 2\n";
+    let test = "import os\n\nfrom shop import ends, one\n\n\ndef test_both():\n    one()\n    \
+                if ends() is None:\n        os._exit(3)\n";
+    let dir = shop(code, test, false);
+    let stderr = with_closed_stdout(dir.path(), &["check", "--jobs", "2", "shop.py"]);
+    assert!(
+        stderr.contains("no reliable answer for 1 mutation, pytest did not finish its session (")
+            && stderr.ends_with(
+                ": shop.py:6\nerror: cannot write to stdout: Broken pipe (os error 32)\n"
+            ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_file_with_carriage_returns_alone_shows_its_lines() {
+    let test = "from shop import one\n\n\ndef test_one():\n    one()\n";
+    for end in ["\r", "\r\n"] {
+        let dir = shop(&format!("def one():{end}    return 1{end}"), test, false);
+        let stdout = text(&tooweak(dir.path(), &["check", "shop.py"]).stdout);
+        assert!(
+            stdout.contains("\n  -        return 1\n  + TWK005 return None\n"),
+            "{end:?}: {stdout}"
+        );
+    }
 }

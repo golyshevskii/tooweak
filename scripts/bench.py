@@ -28,8 +28,9 @@ PACKAGES = ["pytest==9.2.0", "pytest-xdist==3.9.0"]
 LOADS = ["fast", "slow-start", "survivors", "xdist", "shared", "hot"]
 # In the `times:` line of stderr or, up to 0.8.1, in the last line of stdout.
 TIMES = re.compile(
-    r"baseline (?P<baseline>[\d.]+)s, (?P<mapped>\d+) mapped runs? (?:\(\d+ in fast mode\) )?(?P<mapped_time>[\d.]+)s, "
-    r"(?P<confirmations>\d+) confirmation runs? (?P<confirmation_time>[\d.]+)s, total (?P<total>[\d.]+)s"
+    r"^(?:times: |checked \d+ mutations: .*; )baseline (?P<baseline>[\d.]+)s, (?P<mapped>\d+) mapped runs? (?:\(\d+ in fast mode\) )?(?P<mapped_time>[\d.]+)s, "
+    r"(?P<confirmations>\d+) confirmation runs? (?P<confirmation_time>[\d.]+)s, total (?P<total>[\d.]+)s",
+    re.MULTILINE,
 )
 
 KEYED = re.compile(r"(.+ TWK\d{3}) (.+)")
