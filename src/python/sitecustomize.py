@@ -35,6 +35,8 @@ def _install(target: str, patch: str, marks: str) -> None:
 
     def is_target(path: str | os.PathLike[str]) -> bool:
         key = os.fspath(path)
+        if not key.startswith("/"):  # The process can change its directory.
+            return realpath(key) == target
         if key not in real:
             real[key] = realpath(key) == target
         return real[key]
@@ -89,6 +91,57 @@ def _install(target: str, patch: str, marks: str) -> None:
     for name in filter(is_cached, list(linecache.cache)):
         del linecache.cache[name]
     _rewrite_the_mutant(is_target, source, mark)
+    sys.path_hooks.append(_script_hook(is_target))
+
+
+def _script_hook(is_target):
+    """
+    Return the path hook that has `python <target>` and `runpy.run_path` run the mutant.
+
+    Both ask for an importer of the path before they read the file.
+    """
+
+    class Loader(importlib.machinery.SourceFileLoader):
+        unset = "__spec__ = __loader__ = None"
+
+        def source_to_code(self, data, path, *args, **kwargs):
+            tree = ast.parse(data, path)
+            at = 0
+            for stmt in tree.body:
+                docstring = isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant)
+                if not docstring and not (isinstance(stmt, ast.ImportFrom) and stmt.module == "__future__"):
+                    break
+                at += 1
+            # A script has no spec: `multiprocessing` would take this one for a module's.
+            tree.body[at:at] = ast.parse(self.unset).body
+            return super().source_to_code(tree, path, *args, **kwargs)
+
+    class Script:
+        def __init__(self, path: str) -> None:
+            if not is_target(path):
+                raise ImportError(path)
+            self.path = path
+            try:
+                sys._getframe(1)
+                self.starts = False
+            except ValueError:  # Only the interpreter starting a script calls from outside Python.
+                self.starts = True
+
+        def find_spec(self, fullname, target=None):
+            if fullname != "__main__":
+                return None
+            # The caller put the file itself on `sys.path`; a script finds its directory there.
+            sys.path.remove(self.path)
+            loader = Loader(fullname, self.path)
+            if self.starts:
+                loader.unset = "__spec__ = __package__ = None"
+                if not sys.flags.safe_path:
+                    sys.path.insert(0, os.path.dirname(os.path.realpath(self.path)))
+            # The next run of the path can be a `run_path`, or in another directory.
+            sys.path_importer_cache.pop(self.path, None)
+            return importlib.machinery.ModuleSpec(fullname, loader, origin=self.path)
+
+    return Script
 
 
 def _rewrite_the_mutant(is_target, source, mark) -> None:

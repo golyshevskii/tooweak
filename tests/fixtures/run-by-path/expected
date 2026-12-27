@@ -1,0 +1,3 @@
+# Only a test that runs the file by its path checks the boundary: that process runs the mutated text too, and
+# still imports the module beside the script.
+src/tool.py:7 TWK001 noticed

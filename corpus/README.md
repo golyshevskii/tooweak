@@ -75,9 +75,9 @@ address or the host is open; `CORPUS_PROBES="host:port ..."` adds targets of you
 | False findings in the five newest records | 15 of 89, all in autopep8 |
 
 Each of those 89 changes was also made in the file itself and the whole suite run twice. In 15 the suite
-failed: autopep8 tests its command line by running `autopep8.py` by its path, and such a process runs the
-original code ([limits](../docs/cli-contract.md#limits)). They are labeled `noise`, as a test exists already:
-lines 626, 3749, 3997, 4045, 4053, 4067, 4074 and 4115, and `3721:48`.
+failed: autopep8 tests its command line by running `autopep8.py` by its path, and up to `0.9.0` such a process
+ran the original code. Later versions run the mutated code there and report all 15 as noticed. They are labeled
+`noise`, as a test exists already: lines 626, 3749, 3997, 4045, 4053, 4067, 4074 and 4115, and `3721:48`.
 
 ## Baseline and accepted build
 
