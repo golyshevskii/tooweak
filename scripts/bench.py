@@ -1,20 +1,14 @@
 """
 Times `tooweak check` on generated pytest projects and prints a Markdown table, one row per load.
 
-Every load has `MODULES` modules of `FUNCTIONS` small functions, five mutations each:
-
-- `fast`: strong tests, no fixture; a run costs about a pytest start.
-- `slow-start`: as `fast`, plus a session fixture that sleeps 0.5 s, like a heavy service.
-- `survivors`: half the tests assert nothing; 40 unrelated tests sleep 0.05 s each.
-- `xdist`: as `slow-start`, with `-n 2`.
-- `shared`: five slow weak tests per function run before its strong test.
-- `hot`: as `fast`, plus a helper that 40 slow tests run without checking it.
+Every load has `MODULES` modules of `FUNCTIONS` small functions, five mutations each;
+`docs/performance.md` says what each load stands for.
 
 Usage: `python scripts/bench.py --tooweak target/release/tooweak [--jobs N]... [--load NAME]...
 [--verdicts DIR]`. With `--verdicts`, every run saves its verdicts file and stdout in `DIR` as
 `<load>-jobs<N>-<repeat>.verdicts` and `.stdout`, and the script fails when the repeats of one load
-wrote different verdicts. The script builds a virtual environment with uv once, with the pytest and pytest-xdist versions
-the end-to-end tests pin.
+wrote different verdicts. The script builds a virtual environment with uv once, with the pytest and
+pytest-xdist versions the end-to-end tests pin.
 """
 
 from __future__ import annotations
@@ -115,7 +109,6 @@ def test_unrelated(n):
 
 
 def venv(cache: Path) -> Path:
-    """Return the interpreter of a virtual environment with `PACKAGES`, built on the first call."""
     python = cache / "bin" / "python"
     if not (cache / "ready").exists():
         subprocess.run(["uv", "venv", "--seed", "--quiet", "--python", "3.13", str(cache)], check=True)
@@ -125,7 +118,6 @@ def venv(cache: Path) -> Path:
 
 
 def project(root: Path, load: str, python: Path) -> None:
-    """Write the project of `load` under `root`."""
     command = [str(python), "-m", "pytest", "-q"]
     if load == "xdist":
         command += ["-n", "2"]
@@ -200,7 +192,6 @@ def mismatch(load: str, runs: list[str]) -> str | None:
 
 
 def positive(text: str) -> int:
-    """Parse a whole number of at least 1."""
     number = int(text)
     if number < 1:
         raise argparse.ArgumentTypeError(f"{text} is not at least 1")

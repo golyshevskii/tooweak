@@ -23,7 +23,6 @@ SETS = ("reference", "random", "full")
 
 
 def slug(repository: str) -> str:
-    """Return the name of a repository's files and volume: `owner/Name` gives `owner-name`."""
     return re.sub(r"[^a-z0-9]", "-", repository.lower())
 
 
@@ -59,7 +58,6 @@ class Record:
 
 
 def checked(item: dict[str, Any], root: Path) -> Record:
-    """Return the record of one `corpus.json` entry, or raise `Invalid` naming what is wrong."""
     name = item.get("repository", "?")
     wanted = {field.name for field in fields(Record)} - {"root"}
     if item.keys() != wanted:
@@ -91,7 +89,6 @@ def checked(item: dict[str, Any], root: Path) -> Record:
 
 
 def load(path: Path = HERE / "corpus.json") -> list[Record]:
-    """Return the records of `path` in their order, or raise `Invalid`."""
     records = [checked(item, path.parent) for item in json.loads(path.read_text(encoding="utf-8"))]
     seen: set[str] = set()
     for record in records:

@@ -51,8 +51,9 @@ type = [
 bindings = "bin"
 
 [tool.tooprolix]
-# No comments in Python files at all; docstrings keep the 200-word default.
-comment-max-volume = 0
+# The limits in words, for Rust files too: `tests/style.rs` checks both.
+comment-max-volume = 50
+docstring-max-volume = 150
 
 [tool.ruff]
 line-length = 120

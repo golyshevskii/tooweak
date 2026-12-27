@@ -14,7 +14,6 @@ if TYPE_CHECKING:
 
 @pytest.fixture
 def project(tmp_path: Path) -> Path:
-    """Create a module `target` that says 1, a patch that says 2, and an empty marks directory."""
     (tmp_path / "project").mkdir()
     (tmp_path / "project" / "target.py").write_text("VALUE = 1\n")
     (tmp_path / "project" / "other.py").write_text("VALUE = 1\n")

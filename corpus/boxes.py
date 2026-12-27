@@ -95,7 +95,6 @@ def docker(*args: str, stdin: str | None = None, timeout: float | None = None) -
 
 
 def must(*args: str) -> str:
-    """Run a Docker command and return its stdout, or raise `Failed` with its stderr."""
     done = docker(*args)
     if done.returncode:
         raise Failed(f"docker {' '.join(args[:2])}: {done.stderr.strip()[-400:]}")
@@ -103,11 +102,8 @@ def must(*args: str) -> str:
 
 
 def hold(path: Path = LOCK) -> IO[str]:
-    """
-    Take the corpus lock, held while the returned file is open.
-
-    Runs and preparations share the record volumes, those of every checkout on the machine.
-    """
+    """Take the corpus lock, held while the returned file is open."""
+    # Runs and preparations share the record volumes, those of every checkout on the machine.
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = path.open("w")
     try:
@@ -119,7 +115,6 @@ def hold(path: Path = LOCK) -> IO[str]:
 
 
 def image() -> None:
-    """Build the image the containers run, from `corpus/Dockerfile`."""
     must("build", "-q", "-t", IMAGE, str(HERE))
 
 
@@ -173,7 +168,6 @@ def box(
     timeout: float = 1800,
     memory: str = "2500m",
 ) -> subprocess.CompletedProcess[str]:
-    """Run a bash script in a fresh container with `volume` at `/work`; the container is removed afterwards."""
     name = f"corpus-box-{uuid.uuid4().hex[:12]}"
     command = [
         "run",

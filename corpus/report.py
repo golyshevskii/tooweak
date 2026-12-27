@@ -1,21 +1,16 @@
 """
 Reports a run of `corpus/run.py` against the baseline, and the baseline's own metrics.
 
-Usage:
-
 - `python corpus/report.py RUN` prints a Markdown report of the run against `corpus/baseline/1`
-  and against the record files of the last accepted build, `corpus/accepted` when it exists. A
-  record missing from the run or either baseline run is an error, exit code 2.
-  Exit code 1 when a confirmed transition blocks: a record no longer contentful, noticed to missed,
-  an answer lost, a mutation no longer executed or gone. A transition counts only when the repeat
-  shows it too; a mutation whose verdict differed between the baseline runs is shown apart.
-  `corpus/explanations.txt`, described in `corpus/README.md`, lifts blocks.
+  and `corpus/accepted`, when it exists. Exit code 2 when a record is missing from the run or a
+  baseline run, 1 when a confirmed transition blocks. A transition counts only when the repeat shows
+  it too; a mutation whose verdict differed between the baseline runs is shown apart.
 - `python corpus/report.py RUN RUN RUN RUN...` prints the stability of four or more runs of one build.
 - `python corpus/report.py baseline` writes `corpus/baseline/metrics.md` and `unstable.txt` from the
   two baseline runs `1` and `2`.
 
-A label of `corpus/labels.txt`, `<repository> <path:line:column> <rule> <fingerprint> <useful|noise|equivalent>`,
-belongs to a finding only while its fingerprint, the hash of its line before and after the change, is the same.
+`corpus/README.md` says what blocks and what `explanations.txt` and `labels.txt` are for. A label is
+`<repository> <path:line:column> <rule> <fingerprint> <useful|noise|equivalent>`.
 """
 
 from __future__ import annotations
@@ -59,7 +54,6 @@ class Side:
 
 
 def side(directory: Path | None, repository: str) -> Side | None:
-    """Return what `directory` holds for `repository`, or None when it holds nothing."""
     if directory is None or not (results(directory) / f"{slug(repository)}.json").is_file():
         return None
     base = results(directory) / slug(repository)
@@ -86,7 +80,6 @@ def lines(path: Path) -> list[list[str]]:
 
 
 def useful(repository: str, key: str, fingerprint: str | None, labels: list[list[str]]) -> str | None:
-    """Return the label of a finding, or None when no label has its fingerprint."""
     for item in labels:
         if item[0] == repository and f"{item[1]} {item[2]}" == key and item[3] == fingerprint:
             return item[4]
@@ -372,9 +365,10 @@ def weighted(rules: dict[str, list[int]]) -> str:
     """
     Return the useful share of a run's findings, each rule weighed by all its findings.
 
-    `rules` holds the useful, the labeled and all findings of each rule. The labels are not an even sample: some
-    rules are labeled in full, so the plain share of the labeled findings leans towards them.
+    `rules` holds the useful, the labeled and all findings of each rule.
     """
+    # The labels are not an even sample: some rules are labeled in full, so the plain share of the labeled
+    # findings leans towards them.
     known = {rule: counts for rule, counts in sorted(rules.items()) if counts[1]}
     findings = sum(counts[2] for counts in known.values())
     value = "- (no label)"

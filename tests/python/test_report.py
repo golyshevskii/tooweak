@@ -1,5 +1,3 @@
-"""`corpus/report.py`: a build against the baseline, transition by transition, and the baseline's own metrics."""
-
 from __future__ import annotations
 
 import json
