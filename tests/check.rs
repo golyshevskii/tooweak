@@ -2044,10 +2044,87 @@ fn diff_says_how_many_mutations_the_changed_lines_hold_and_names_no_unchecked_fi
             "checking 4 mutations, 2 of them on changed lines; one run of the tests took "
         ) && !stderr.contains(UNCHECKED)
             && stderr.ends_with(
-                "changed lines done: 2 checked, 0 not noticed, 0 without a reliable answer\n"
+                "changed lines done: 2 checked, 0 not noticed, 0 without a reliable answer\n\
+                 warning: not checked, no passing test runs these changed lines: child.py:2\n"
             ),
         "{stderr}"
     );
+}
+
+#[test]
+fn diff_names_the_changed_lines_in_functions_that_no_passing_test_ran() {
+    let test = "from lib import fee\n\n\ndef test_fee():\n    assert fee(1) == 2\n";
+    let project = library(&[("tests/test_lib.py", test)]);
+    let dir = project.path();
+    let refund = "\n\nLIMIT = 10 * 60\n\n\ndef refund(paid, days):\n    if days > 30:\n        \
+                  raise ValueError(days)\n    return paid * 2 - 5\n";
+    let old = fs::read_to_string(dir.join("src/lib.py")).expect("readable");
+    write(dir, "src/lib.py", &(old + refund));
+    for (name, sums) in [("many", 7), ("five", 4)] {
+        let sums = "    x = x + 1\n".repeat(sums);
+        let code = format!("def {name}(x):\n{sums}    return x\n");
+        write(dir, &format!("src/{name}.py"), &code);
+    }
+    let warned = |args: &[&str]| {
+        let out = tooweak(dir, args);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let named = "warning: not checked, no passing test runs these changed lines: ";
+        text(&out.stderr)
+            .lines()
+            .filter_map(|line| line.strip_prefix(named).map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    for more in BOTH {
+        assert_eq!(
+            warned(&[&["check", "--diff", "main"], more].concat()),
+            ["src/many.py:2, 3, 4, 5, 6, ..., src/five.py:2, 3, 4, 5, 6, src/lib.py:13, 15"],
+            "neither the constant nor the old `tax`"
+        );
+    }
+    assert!(warned(&["check"]).is_empty());
+
+    let test = "import pytest\n\nfrom five import five\nfrom lib import refund\nfrom many import many\n\n\ndef test_new():\n    \
+                assert (refund(4, 30), many(0), five(0)) == (3, 7, 4)\n    with pytest.raises(ValueError):\n        \
+                refund(4, 31)\n";
+    write(dir, "tests/test_new.py", test);
+    assert!(warned(&["check", "--diff", "main"]).is_empty());
+}
+
+/// The warning names a line of the change, not another one of the same expression, and none on which
+/// something was checked.
+#[test]
+fn diff_names_only_changed_lines_with_nothing_checked() {
+    let call = "def send(post):\n    post(\n        True,\n        False,\n        'a',\n        \
+                retry=True,\n    )\n";
+    let both = "def both(x, y):\n    return (\n        x\n        and y + 1\n    )\n";
+    let project = library(&[
+        ("src/call.py", call),
+        ("src/both.py", both),
+        (
+            "tests/test_both.py",
+            "import call\nfrom both import both\n\n\ndef test_both():\n    assert both(0, 1) == 0\n",
+        ),
+    ]);
+    let dir = project.path();
+    for (file, from, to, line) in [
+        (
+            "src/call.py",
+            "retry=True",
+            "retry=False",
+            Some("src/call.py:6"),
+        ),
+        ("src/call.py", "'a'", "'b'", Some("src/call.py:5")),
+        ("src/call.py", "        'a',\n", "", None),
+        ("src/both.py", "y + 1", "y + 2", None),
+    ] {
+        edit(dir, file, from, to);
+        let out = tooweak(dir, &["check", "--diff", "main"]);
+        let stderr = text(&out.stderr);
+        let named = "warning: not checked, no passing test runs these changed lines: ";
+        let named = stderr.lines().find_map(|line| line.strip_prefix(named));
+        assert_eq!(named, line, "{to}: {stderr}");
+        git(dir, &["checkout", "--quiet", "."]);
+    }
 }
 
 /// `z.py` before `--diff`; [`changed_code`] changes each line that returns.
@@ -2141,6 +2218,7 @@ src/a.py:2: TWK006 the tests passed with this change
   - return x + 2
   + return x - 2
   executed by: tests/test_wide.py::test_wide
+warning: not checked, no passing test runs these changed lines: src/z.py:6
 checked 6 mutations: 1 noticed by the tests, 3 not noticed, 2 without a reliable answer; \
 2 not executed by any test
 ";
@@ -2285,7 +2363,7 @@ fn the_counter_starts_over_for_the_changes_whose_fork_answers_do_not_count() {
             "{screen}"
         );
     }
-    assert!(!after.contains("src/z.py"), "{screen}");
+    assert!(!after.contains("] src/z.py"), "{screen}");
 }
 
 #[test]
@@ -2380,7 +2458,8 @@ fn diff_only_reports_nothing_but_the_changed_lines() {
         assert_eq!(
             printed,
             CHANGED_FIRST.replace("checking 6", "checking 4")
-                + "checked 4 mutations: 0 noticed by the tests, 2 not noticed, 2 without a reliable \
+                + "warning: not checked, no passing test runs these changed lines: src/z.py:6\n\
+                   checked 4 mutations: 0 noticed by the tests, 2 not noticed, 2 without a reliable \
                    answer; 2 not executed by any test\n",
             "--jobs {jobs}, fast mode {fast}"
         );
@@ -2483,8 +2562,10 @@ fn diff_only_decides_the_exit_code_by_the_changed_lines() {
             assert_eq!(exit, Some(code), "{to} {more:?}: {printed}");
             if code == 0 && to == "x * 7" {
                 assert!(
-                    printed.starts_with("checked 0 mutations")
-                        && printed.contains("; 2 not executed by any test"),
+                    printed.starts_with(
+                        "warning: not checked, no passing test runs these changed lines: \
+                         src/z.py:6\nchecked 0 mutations"
+                    ) && printed.contains("; 2 not executed by any test"),
                     "{printed}"
                 );
             }

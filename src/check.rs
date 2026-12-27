@@ -112,7 +112,8 @@ struct Chosen<'a> {
     /// the chosen mutations.
     unexecuted: Vec<(usize, String)>,
     /// The files most of whose mutations in functions no passing test executed: the number of these and
-    /// the file with both numbers; empty with `--diff`.
+    /// the file with both numbers. With `--diff`, the files with such mutations on changed lines: the
+    /// number of these lines and the file with them.
     unchecked: Vec<(usize, String)>,
 }
 
@@ -221,7 +222,7 @@ fn run(
     }
     judge_all(&shared, rest, &runners, &mut counter, &mut tally, out, err)?;
     let control = last_control(&runner, &passed, shared.timeout, &mut tally);
-    name_unchecked(err, &mut unchecked);
+    name_unchecked(err, &mut unchecked, changes.is_some());
     let summary = tally.summary(places.len(), unexecuted.len(), baseline.elapsed, started);
     writeln!(out, "{summary}").map_err(|error| error.to_string())?;
     let Tally {
@@ -425,22 +426,22 @@ fn say_size(err: &mut impl Write, places: &[Place<'_>], diff: bool, baseline: Du
 }
 
 /// Warns once about the files of [`Chosen::unchecked`], those with the most to check first.
-fn name_unchecked(err: &mut impl Write, files: &mut [(usize, String)]) {
+fn name_unchecked(err: &mut impl Write, files: &mut [(usize, String)], diff: bool) {
     if files.is_empty() {
         return;
     }
+    files.sort_by_key(|(unexecuted, _)| Reverse(*unexecuted));
+    let named: Vec<&str> = files.iter().map(|(_, file)| file.as_str()).collect();
+    let what = if diff {
+        "not checked, no passing test runs these changed lines"
+    } else {
+        "most mutations in functions not checked, no passing test executed them in the pytest process"
+    };
     let more = match files.len().saturating_sub(5) {
         0 => String::new(),
         more => format!(" and {more} more"),
     };
-    files.sort_by_key(|(unexecuted, _)| Reverse(*unexecuted));
-    let named: Vec<&str> = files.iter().map(|(_, file)| file.as_str()).collect();
-    let _ = writeln!(
-        err,
-        "warning: most mutations in functions not checked, no passing test executed them in the \
-         pytest process: {}{more}",
-        first_five(&named)
-    );
+    let _ = writeln!(err, "warning: {what}: {}{more}", first_five(&named));
 }
 
 /// The progress: a terminal gets the name of each place with its first answer, a file at most a line a
@@ -1187,9 +1188,11 @@ fn choose<'a>(
                 });
             }
         }
-        if changes.is_none() {
-            unchecked.extend(mostly_unexecuted(&shown(dir, path), &found[earlier..]));
-        }
+        let (name, here) = (shown(dir, path), &found[earlier..]);
+        unchecked.extend(match changes.map(|changes| changes.get(path)) {
+            None => mostly_unexecuted(&name, here),
+            Some(file) => file.and_then(|file| unexecuted_lines(&name, here, file)),
+        });
     }
     changed_first(&mut found);
     found.retain(|place| place.changed || !diff_only);
@@ -1209,6 +1212,30 @@ fn mostly_unexecuted(file: &str, places: &[Place<'_>]) -> Option<(usize, String)
         unexecuted += usize::from(place.tests.is_empty());
     }
     (unexecuted > all / 2).then(|| (unexecuted, format!("{file} ({unexecuted} of {all})")))
+}
+
+/// The same with `--diff`: the changed lines of `file` on which only places no test executed lie. An
+/// expression that starts on an unchanged line counts for its first changed one.
+fn unexecuted_lines(
+    file: &str,
+    places: &[Place<'_>],
+    changes: &FileChanges,
+) -> Option<(usize, String)> {
+    let lines = |executed: bool| -> BTreeSet<u32> {
+        places
+            .iter()
+            .filter(|place| place.mutation.in_function && place.tests.is_empty() != executed)
+            .filter_map(|place| {
+                let (line, span) = (place.mutation.line, place.mutation.span);
+                let own = changes.first_in((line, span.1));
+                own.or_else(|| changes.first_in(span))
+            })
+            .collect()
+    };
+    let unexecuted = &lines(false) - &lines(true);
+    let named: Vec<String> = unexecuted.iter().map(u32::to_string).collect();
+    let more = if named.len() > 5 { ", ..." } else { "" };
+    (!named.is_empty()).then(|| (named.len(), format!("{file}:{}{more}", first_five(&named))))
 }
 
 /// The places a test executed, and the verdicts file's line of each other with its position in `found`.
