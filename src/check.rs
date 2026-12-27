@@ -525,7 +525,11 @@ fn counted(count: usize, what: &str) -> String {
 
 /// The node id of the function of `test`, without its parameters.
 fn function(test: &str) -> &str {
-    test.split_once('[').map_or(test, |(function, _)| function)
+    // A directory may have a bracket in its name.
+    let name = test.find("::").unwrap_or(0);
+    test[name..]
+        .find('[')
+        .map_or(test, |bracket| &test[..name + bracket])
 }
 
 /// The first five of `names` and how many more there are.
@@ -926,6 +930,27 @@ struct Tally {
 }
 
 impl Tally {
+    /// Counts one verdict and returns whether the tests missed the mutation.
+    fn count(&mut self, dir: &Path, place: &Place<'_>, judged: Judged<'_>) -> bool {
+        self.spent.add(judged.spent);
+        let (key, word) = (
+            key(dir, &place.path, &place.mutation),
+            judged.verdict.word(),
+        );
+        self.verdicts.push(format!("{key} {word}\n"));
+        match judged.verdict {
+            Verdict::Noticed | Verdict::NoticedByCollection => self.states.noticed += 1,
+            Verdict::Survived => {
+                self.states.missed += 1;
+                return true;
+            }
+            Verdict::Unknown(reason) => {
+                self.no_answer(reason, shown(dir, &place.path), place.mutation.line);
+            }
+        }
+        false
+    }
+
     fn no_answer(&mut self, reason: Reason, path: String, line: u32) {
         self.states.unknown += 1;
         let mut groups = self.unanswered.iter();
@@ -1080,7 +1105,7 @@ fn judge_all(
     let mut failure = None;
     let mut line: Vec<&Place<'_>> = Vec::new();
     let (sender, receiver) = mpsc::channel();
-    thread::scope(|scope| -> Result<(), String> {
+    thread::scope(|scope| {
         for runner in runners {
             let (sender, next) = (sender.clone(), &next);
             scope.spawn(move || work(shared, next, part.end, runner, &sender));
@@ -1103,34 +1128,23 @@ fn judge_all(
                 }
             }
             while reported < part.end && (ended || done[reported].is_some()) {
-                let (place, judged) = (&shared.places[reported], done[reported].take());
-                reported += 1;
-                let Some(judged) = judged else {
-                    continue;
-                };
-                if line.first().is_some_and(|first| !first.shares_line(place)) {
-                    print_finding(out, dir, shared.scope, &mut line, tally)?;
+                let place = &shared.places[reported];
+                if let Some(judged) = done[reported].take()
+                    && tally.count(dir, place, judged)
+                {
+                    line.push(place);
                 }
-                tally.spent.add(judged.spent);
-                tally.verdicts.push(format!(
-                    "{} {}\n",
-                    key(dir, &place.path, &place.mutation),
-                    judged.verdict.word()
-                ));
-                match judged.verdict {
-                    Verdict::Noticed | Verdict::NoticedByCollection => tally.states.noticed += 1,
-                    Verdict::Survived => {
-                        tally.states.missed += 1;
-                        line.push(place);
-                    }
-                    Verdict::Unknown(reason) => {
-                        tally.no_answer(reason, shown(dir, &place.path), place.mutation.line);
-                    }
+                reported += 1;
+                let next = shared.places[..part.end].get(reported);
+                if next.is_none_or(|next| !next.shares_line(place))
+                    && let Err(message) = print_finding(out, dir, shared.scope, &mut line, tally)
+                {
+                    shared.stop.store(true, Ordering::Relaxed);
+                    failure.get_or_insert(message);
                 }
             }
         }
-        print_finding(out, dir, shared.scope, &mut line, tally)
-    })?;
+    });
     failure.map_or(Ok(()), Err)
 }
 
@@ -1643,15 +1657,14 @@ fn baseline_tests(baseline: &Ran) -> Result<BTreeSet<String>, NoBaseline> {
     };
     let pytest = |why: String| Err(NoBaseline::Pytest(why, excerpt(&baseline.output)));
     if !baseline.recorded {
+        // The plugin's own words are `tooweak needs ...` and `tooweak: ...`.
         let refused = baseline.output.lines().find_map(|line| {
-            let (_, why) = line.split_once("ERROR: tooweak")?;
-            Some(
-                why.strip_prefix(": ")
-                    .map_or(format!("tooweak{why}"), str::to_owned),
-            )
+            let why = line.strip_prefix("ERROR: ")?;
+            let told = why.strip_prefix("tooweak: ");
+            told.or_else(|| why.starts_with("tooweak needs ").then_some(why))
         });
         if let Some(why) = refused {
-            return Err(NoBaseline::Refused(why));
+            return Err(NoBaseline::Refused(why.to_owned()));
         }
         let unreadable = baseline
             .unreadable
@@ -1670,7 +1683,12 @@ fn baseline_tests(baseline: &Ran) -> Result<BTreeSet<String>, NoBaseline> {
         ));
     }
     if baseline.outcomes.is_empty() {
-        return pytest("pytest collected no tests".into());
+        // `--collect-only`, for one, runs none.
+        return pytest(if baseline.tests.is_empty() {
+            "pytest collected no tests".into()
+        } else {
+            "pytest collected tests but ran none".into()
+        });
     }
     if !baseline.completed() {
         return pytest(format!(
@@ -1862,6 +1880,8 @@ fn finding(path: &str, line: &[&Place<'_>], in_changed: bool) -> String {
 }
 
 fn nth(text: &str, number: u32) -> String {
+    // Python also ends a line at a carriage return alone.
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let found = text.lines().nth(number as usize - 1);
     found.unwrap_or_default().trim().to_owned()
 }

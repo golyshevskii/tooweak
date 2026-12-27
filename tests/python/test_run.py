@@ -72,6 +72,13 @@ def test_a_finding_has_the_same_fingerprint_as_in_the_output_of_0_8_0() -> None:
     assert old == new
 
 
+@pytest.mark.parametrize("form", [OLD_FINDING, FINDING])
+def test_a_path_with_a_space_keeps_its_finding(form: str) -> None:
+    stdout = form.format(line=2, before="a < b", after="a <= b").replace("src/a.py", "my code/a.py", 1)
+    (line,) = findings(stdout, "my code/a.py:2:12 TWK001 missed\n")
+    assert line.startswith("my code/a.py:2:12 TWK001 ")
+
+
 def test_the_rules_of_a_new_finding_must_match_the_verdicts_one_by_one() -> None:
     stdout = (
         "src/a.py:2: 3 mutations in changed code not noticed by the tests\n  -        a - b\n  + TWK005 None\n"

@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from bench import measure, mismatch
+from bench import TIMES, measure, mismatch
 
 
 def test_repeats_with_the_same_verdicts_match() -> None:
@@ -60,6 +60,15 @@ def test_the_counts_come_from_the_verdicts_and_the_times_from_an_old_or_a_new_bu
     assert (run["confirmations"], run["confirmation_time"], run["total"]) == (1, 0.1, 0.6)
     if verdicts is not None:
         assert (verdicts.with_suffix(".stdout").read_text() + verdicts.with_suffix(".stderr").read_text()).strip()
+
+
+def test_times_inside_another_message_are_not_the_times_of_the_run() -> None:
+    fake = f"no reliable answer for 1 mutation, (the first ended with: {NEW.replace('0.6s', '88.0s')}): m.py:2\n"
+    for real in (NEW, OLD):
+        match = TIMES.search(fake + real + "\n")
+        assert match is not None
+        assert match["total"] == "0.6"
+    assert TIMES.search(fake) is None
 
 
 def test_a_build_that_writes_no_verdicts_file_fails_instead_of_reusing_an_old_one(tmp_path: Path) -> None:
