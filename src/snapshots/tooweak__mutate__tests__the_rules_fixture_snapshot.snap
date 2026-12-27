@@ -39,6 +39,7 @@ expression: "rendered.join(\"\\n\")"
 34:TWK006 return a + b - a * b / 2 -> return a + b + a * b / 2
 34:TWK006 return a + b - a * b / 2 -> return a + b - a / b / 2
 34:TWK006 return a + b - a * b / 2 -> return a + b - a * b * 2
+38:TWK006 a += 1 -> a -= 1
 39:TWK005 return a % 3 -> return None
 43:TWK007 await record.pop("x") -> pass
 44:TWK007 record.clear() -> pass

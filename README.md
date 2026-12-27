@@ -86,7 +86,7 @@ when the tests noticed every mutation. See the
 | `TWK003` | `and` ↔ `or`, `not x` → `x` |
 | `TWK004` | `a or b` → `b` |
 | `TWK005` | `return <value>` → `return None`, except `False`, `0` and `{}` |
-| `TWK006` | `+` ↔ `-`, `*` ↔ `/` |
+| `TWK006` | `+` ↔ `-`, `*` ↔ `/`, `+=` ↔ `-=` |
 | `TWK007` | a call on its own line → `pass`, except logging |
 | `TWK008` | `True` ↔ `False` as an argument, except of logging |
 | `TWK009` | `if x` → `if not x` for a simple condition |

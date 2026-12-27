@@ -412,6 +412,18 @@ impl Finder<'_> {
         }
     }
 
+    /// Not `*=` and `/=`: the public corpus has too few to tell whether they are worth a run.
+    fn augmented(&mut self, node: &ast::StmtAugAssign) {
+        let flipped = match node.op {
+            Operator::Add => "-=",
+            Operator::Sub => "+=",
+            _ => return,
+        };
+        if let Some(range) = self.operator(node.target.end(), node.value.start()) {
+            self.push(Rule::Arithmetic, range, flipped, node.range);
+        }
+    }
+
     fn condition(&mut self, test: &Expr) {
         let plain = matches!(
             test,
@@ -520,6 +532,7 @@ impl<'a> Visitor<'a> for Finder<'_> {
                     }
                 }
             }
+            Stmt::AugAssign(node) => self.augmented(node),
             _ => {}
         }
         walk_stmt(self, stmt);
@@ -742,7 +755,7 @@ mod tests {
     }
 
     #[test]
-    fn binary_arithmetic_swaps_but_augmented_assignment_does_not() {
+    fn arithmetic_swaps_and_so_do_augmented_plus_and_minus() {
         assert_eq!(
             mutants("x = a + b - c * d / e\n"),
             [
@@ -752,7 +765,23 @@ mod tests {
                 "TWK006 x = a + b - c * d * e"
             ]
         );
-        assert!(mutants("x += 1\nx = a % b // c ** d\n").is_empty());
+        assert_eq!(mutants("x += 1\n"), ["TWK006 x -= 1"]);
+        assert_eq!(
+            mutants("a[i + 1].b -= (\n    2\n)\n"),
+            [
+                "TWK006 a[i - 1].b -= (\n    2\n)",
+                "TWK006 a[i + 1].b += (\n    2\n)"
+            ]
+        );
+        let several = mutations("x += (\n    2\n)\n").expect("parses");
+        assert_eq!(several[0].span, (1, 3), "any line of it executes it");
+        for untouched in [
+            "x *= 2\nx /= 2\nx //= 2\nx |= 2\n",
+            "x += 1  # !TWK006\n",
+            "x = a % b // c ** d\n",
+        ] {
+            assert!(mutants(untouched).is_empty(), "{untouched}");
+        }
     }
 
     #[test]

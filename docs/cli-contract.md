@@ -47,7 +47,7 @@ diff-only = true  # default: false; true adds `--diff-only` to every check with 
 | `TWK003` | `and` ↔ `or`, `not x` → `x` |
 | `TWK004` | `a or b` → `b` |
 | `TWK005` | `return <value>` → `return None`, except `return False`, `return 0` and `return {}` |
-| `TWK006` | `+` ↔ `-`, `*` ↔ `/` |
+| `TWK006` | `+` ↔ `-`, `*` ↔ `/`, `+=` ↔ `-=` |
 | `TWK007` | a call statement → `pass`, except logging calls |
 | `TWK008` | `True` ↔ `False` as an argument, except of a logging call |
 | `TWK009` | `if x` → `if not x` for a name, an attribute, a call or an item, except `TYPE_CHECKING` |
