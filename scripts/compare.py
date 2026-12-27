@@ -2,8 +2,8 @@
 Compares two verdicts files of `tooweak check` mutation by mutation and prints a Markdown report.
 
 Usage: `python scripts/compare.py OLD NEW`, where both are files that `TOOWEAK_VERDICTS` named, or
-both are directories with the same `*.verdicts` files, matched by name. A saved stdout of a run next to
-its verdicts file, `<name>.stdout`, adds the run's time as an indicative row.
+both are directories with the same `*.verdicts` files, matched by name. The saved stderr of a run next to
+its verdicts file, `<name>.stderr`, or up to 0.8.1 its `<name>.stdout`, adds the run's time as an indicative row.
 
 Exit code: 1 when a transition blocks (noticed to missed, an answer lost, an executed mutation no
 longer executed), 2 when an input is missing or has a repeated key or an unreadable line, or the
@@ -16,7 +16,7 @@ import re
 import sys
 from pathlib import Path
 
-from bench import SUMMARY
+from bench import TIMES
 
 LINE = re.compile(
     r"(?P<path>.+):(?P<line>\d+):(?P<column>\d+) (?P<rule>TWK\d{3}) "
@@ -60,14 +60,10 @@ def load(path: Path) -> dict[tuple[str, int, int, str], str]:
 
 
 def seconds(path: Path) -> str:
-    """Return `total (baseline)` summed over the saved stdouts of the runs, or `-` without any."""
-    found = [
-        match
-        for file in runs(path)
-        if file.with_suffix(".stdout").is_file()
-        for match in [SUMMARY.search(file.with_suffix(".stdout").read_text(encoding="utf-8"))]
-        if match is not None
-    ]
+    """Return `total (baseline)` summed over the saved outputs of the runs, or `-` without any."""
+    outputs = [[file.with_suffix(suffix) for suffix in (".stderr", ".stdout")] for file in runs(path)]
+    texts = ["\n".join(file.read_text(encoding="utf-8") for file in pair if file.is_file()) for pair in outputs]
+    found = [match for text in texts for match in [TIMES.search(text)] if match is not None]
     if not found:
         return "-"
     total = sum(float(match["total"]) for match in found)

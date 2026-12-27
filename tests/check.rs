@@ -120,19 +120,52 @@ fn summary(out: &Output) -> String {
         .to_owned()
 }
 
+/// `path:line: RULES` of each finding.
 fn findings(out: &Output) -> Vec<String> {
-    text(&out.stdout)
-        .lines()
-        .filter_map(|line| line.split_once(" the tests passed with "))
-        .map(|(place, _)| place.to_owned())
-        .collect()
+    let mut found: Vec<(String, Vec<String>)> = Vec::new();
+    for line in text(&out.stdout).lines() {
+        if let (Some((_, rules)), Some(change)) = (found.last_mut(), line.strip_prefix("  + ")) {
+            let rule = change[..6].to_owned();
+            if !rules.contains(&rule) {
+                rules.push(rule);
+            }
+        } else if line.ends_with(" not noticed by the tests") {
+            let end = line.find(": ").expect("a place");
+            found.push((line[..end].to_owned(), Vec::new()));
+        }
+    }
+    let joined = |(place, rules): (String, Vec<String>)| format!("{place}: {}", rules.join(", "));
+    found.into_iter().map(joined).collect()
 }
 
-fn checked(out: &Output) -> String {
-    summary(out)
-        .split(':')
-        .next()
-        .unwrap_or_default()
+/// How many mutations the last line of stdout counts.
+fn mutations(out: &Output) -> usize {
+    let line = summary(out);
+    if line.starts_with("nothing to check: ") {
+        return 0;
+    }
+    let start = line
+        .trim_start_matches("ok: ")
+        .trim_start_matches("nothing was checked: ");
+    let number = start
+        .split_once(" mutation")
+        .and_then(|(number, _)| number.parse().ok());
+    number.unwrap_or_else(|| panic!("no number in {line}"))
+}
+
+/// `tooweak` with a verdicts file outside of the project, so that stderr ends with the times.
+fn timed(dir: &Path, args: &[&str]) -> Output {
+    let own = tempfile::tempdir().expect("a temp dir");
+    command(dir, python313(), args)
+        .env("TOOWEAK_VERDICTS", own.path().join("verdicts"))
+        .output()
+        .expect("tooweak runs")
+}
+
+fn times(out: &Output) -> String {
+    let stderr = text(&out.stderr);
+    let line = stderr.lines().find(|line| line.starts_with("times: "));
+    line.unwrap_or_else(|| panic!("no times in {stderr}"))
         .to_owned()
 }
 
@@ -228,28 +261,29 @@ fn reports_only_the_mutation_no_test_notices() {
         "one line per mutation in the report's order; two TWK006 on one line differ by column"
     );
     let stderr = text(&out.stderr);
+    let lines: Vec<&str> = stderr.lines().collect();
     assert!(
-        stderr.starts_with("checking 11 mutations; one run of the tests took ")
-            && stderr.lines().count() == 1,
-        "only the size of the check: {stderr}"
+        lines.len() == 3
+            && lines[0].starts_with("checking 11 mutations; one run of the tests took ")
+            && lines[1].starts_with("times: baseline ")
+            && lines[2].starts_with("hint: ")
+            && lines[2].contains("`# !TWK004`"),
+        "{stderr}"
     );
     let stdout = text(&out.stdout);
     assert_eq!(findings(&out), ["src/shop/config.py:5: TWK004"], "{stdout}");
     assert!(
         stdout.contains(
-            "  - return settings.get(\"currency\") or DEFAULT_CURRENCY\n  + return DEFAULT_CURRENCY\n  executed by: tests/test_config.py::test_default_currency\n"
+            "src/shop/config.py:5: mutation not noticed by the tests\n  -        return settings.get(\"currency\") or DEFAULT_CURRENCY\n  + TWK004 return DEFAULT_CURRENCY\n  run by tests/test_config.py::test_default_currency\n"
         ),
         "{stdout}"
     );
     assert!(
-        summary(&out).starts_with(
-            "checked 11 mutations: 10 noticed by the tests, 1 not noticed, 0 without a reliable answer; 0 not executed by any test; baseline "
-        ),
+        summary(&out).starts_with("11 mutations: 1 not noticed by the tests, 10 noticed ("),
         "{stdout}"
     );
     assert!(
-        summary(&out).contains(", 11 mapped runs ")
-            && summary(&out).contains(", 5 confirmation runs "),
+        times(&out).contains(", 11 mapped runs ") && times(&out).contains(", 5 confirmation runs "),
         "{stdout}"
     );
     let runs = fs::read_to_string(&log).expect("the tests logged their runs");
@@ -286,7 +320,7 @@ fn xdist_and_a_test_path_in_the_command_give_the_same_result() {
     let out = tooweak(dir, &["check"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     assert_eq!(findings(&out), ["src/shop/config.py:5: TWK004"]);
-    assert!(summary(&out).starts_with("checked 11 mutations: 10 noticed"));
+    assert!(summary(&out).starts_with("11 mutations: 1 not noticed by the tests, 10 noticed ("));
 }
 
 #[test]
@@ -334,7 +368,7 @@ fn paths_limit_the_mutations_to_those_files() {
     let project = project();
     let out = tooweak(project.path(), &["check", "src/shop/cart.py"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(checked(&out), "checked 5 mutations");
+    assert_eq!(mutations(&out), 5);
 }
 
 #[test]
@@ -372,7 +406,7 @@ fn a_multi_line_comparison_is_executed_and_an_unused_function_is_counted() {
         "a place no test executed is written too, in the order of the file"
     );
     assert!(
-        summary(&out).contains("; 2 not executed by any test;"),
+        summary(&out).contains(", 2 not run by any test, "),
         "{}",
         summary(&out)
     );
@@ -398,7 +432,7 @@ fn code_run_by_hooks_around_tests_is_attributed_to_no_test() {
     let out = tooweak(dir, &["check", "src/shop/audit.py"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert!(
-        summary(&out).starts_with("checked 0 mutations: 0 noticed by the tests, 0 not noticed, 0 without a reliable answer; 1 not executed by any test;"),
+        summary(&out).starts_with("nothing was checked: 1 mutation, not run by any test ("),
         "{}",
         summary(&out)
     );
@@ -429,10 +463,14 @@ fn a_helper_under_testpaths_is_never_changed() {
     );
     let out = tooweak(dir, &["check", "checks"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert!(
-        summary(&out).starts_with("checked 0 mutations: 0 noticed by the tests, 0 not noticed, 0 without a reliable answer; 0 not executed"),
-        "{}",
-        summary(&out)
+    assert_eq!(
+        text(&out.stdout),
+        "nothing to check: every Python file here is a test file or excluded\n"
+    );
+    assert_eq!(
+        text(&out.stderr),
+        "",
+        "no warning about an editable install"
     );
 }
 
@@ -448,7 +486,7 @@ fn a_suppression_comment_skips_one_rule_on_one_line() {
     );
     let out = tooweak(dir, &["check", "src/shop/config.py"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(checked(&out), "checked 2 mutations");
+    assert_eq!(mutations(&out), 2);
 }
 
 #[test]
@@ -736,7 +774,7 @@ fn a_hanging_mutation_is_killed_with_its_children_and_only_timeouts_exit_two() {
     );
     let stderr = text(&out.stderr);
     assert!(
-        stderr.contains("src/shop/wait.py:5: TWK003 no reliable answer: timed out"),
+        stderr.contains("no reliable answer for 1 mutation, timed out: src/shop/wait.py:5\n"),
         "{stderr}"
     );
     assert!(
@@ -849,7 +887,7 @@ fn diff_with_only_a_code_line_changed_checks_that_line() {
     );
     let out = tooweak(dir, &["check", "--diff", "main"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(checked(&out), "checked 1 mutations");
+    assert_eq!(mutations(&out), 1);
 }
 
 #[test]
@@ -864,7 +902,7 @@ fn diff_with_only_a_test_changed_checks_the_code_it_executes() {
     );
     let out = tooweak(dir, &["check", "--diff", "main"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(checked(&out), "checked 3 mutations");
+    assert_eq!(mutations(&out), 3);
 }
 
 #[test]
@@ -881,7 +919,7 @@ fn diff_with_both_changed_checks_each_place_once() {
     git(dir, &["commit", "--quiet", "-am", "feature"]);
     let out = tooweak(dir, &["check", "--diff", "HEAD~1"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(checked(&out), "checked 3 mutations");
+    assert_eq!(mutations(&out), 3);
 }
 
 #[test]
@@ -919,7 +957,7 @@ fn diff_counts_an_untracked_test_file_as_new_tests() {
     );
     let out = tooweak(dir, &["check", "--diff", "main"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(checked(&out), "checked 4 mutations");
+    assert_eq!(mutations(&out), 4);
 }
 
 #[test]
@@ -934,7 +972,7 @@ fn diff_counts_a_test_that_lost_an_assert_as_changed() {
     );
     let out = tooweak(dir, &["check", "--diff", "main"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(checked(&out), "checked 3 mutations");
+    assert_eq!(mutations(&out), 3);
 }
 
 #[test]
@@ -945,7 +983,7 @@ fn diff_with_a_new_test_leaves_the_others_of_the_file_alone() {
     let added = "\n\ndef test_new_discount() -> None:\n    assert discount(1300) == 1100\n\n    assert discount(100) == 100\n";
     write(dir, "tests/test_cart.py", &format!("{tests}{added}"));
     let out = tooweak(dir, &["check", "--diff", "main"]);
-    assert_eq!(checked(&out), "checked 3 mutations", "appended");
+    assert_eq!(mutations(&out), 3, "appended");
 
     write(
         dir,
@@ -953,7 +991,7 @@ fn diff_with_a_new_test_leaves_the_others_of_the_file_alone() {
         &format!("{tests}\n\nFREE = 5000\n{added}"),
     );
     let out = tooweak(dir, &["check", "--diff", "main"]);
-    assert_eq!(checked(&out), "checked 5 mutations", "with a constant");
+    assert_eq!(mutations(&out), 5, "with a constant");
 }
 
 // A removal may take a fixture or a constant with it, so blank lines count next to one.
@@ -971,12 +1009,7 @@ fn diff_with_a_constant_replaced_by_a_new_test_changes_the_others() {
     let added = "\n\ndef test_new() -> None:\n    assert discount(100) == 100\n";
     write(dir, "tests/test_cart.py", &format!("{tests}{added}"));
     let out = tooweak(dir, &["check", "--diff", "main"]);
-    assert_eq!(
-        checked(&out),
-        "checked 5 mutations",
-        "{}",
-        text(&out.stderr)
-    );
+    assert_eq!(mutations(&out), 5, "{}", text(&out.stderr));
 }
 
 #[test]
@@ -991,7 +1024,7 @@ fn diff_outside_test_bodies_changes_every_test_of_the_file() {
     );
     let out = tooweak(dir, &["check", "--diff", "main"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(checked(&out), "checked 5 mutations");
+    assert_eq!(mutations(&out), 5);
 }
 
 /// A repository with `lib.py`, whose `fee` and `tax` hold two mutations each, and `files`.
@@ -1029,14 +1062,14 @@ fn diff_counts_a_changed_test_that_other_files_inherit() {
         let dir = project.path();
         let whole = tooweak(dir, &["check"]);
         assert_eq!(
-            checked(&whole),
-            "checked 4 mutations",
+            mutations(&whole),
+            4,
             "{name} holds tests, so it is never changed: {}",
             text(&whole.stdout)
         );
         edit(dir, name, "assert fee(2) == 3", "assert fee(2)");
         let out = tooweak(dir, &["check", "--diff", "main"]);
-        assert_eq!(checked(&out), "checked 2 mutations", "{name}");
+        assert_eq!(mutations(&out), 2, "{name}");
         assert_eq!(findings(&out), ["src/lib.py:2: TWK006"], "{name}");
     }
 }
@@ -1055,12 +1088,7 @@ fn a_decorator_that_hides_the_test_does_not_make_its_file_a_test_file() {
         ),
     ]);
     let out = tooweak(project.path(), &["check", "src/retry.py"]);
-    assert_eq!(
-        checked(&out),
-        "checked 3 mutations",
-        "{}",
-        text(&out.stderr)
-    );
+    assert_eq!(mutations(&out), 4, "{}", text(&out.stderr));
 }
 
 #[test]
@@ -1087,12 +1115,7 @@ fn diff_counts_the_tests_that_run_a_changed_helper() {
         ] {
             edit(dir, &name, from, to);
             let out = tooweak(dir, &["check", "--diff", "main"]);
-            assert_eq!(
-                checked(&out),
-                format!("checked {count} mutations"),
-                "{name}: {to}{}",
-                text(&out.stderr)
-            );
+            assert_eq!(mutations(&out), count, "{name}: {to}{}", text(&out.stderr));
             if to.contains("assert") {
                 assert_eq!(findings(&out), ["src/lib.py:2: TWK006"], "{name}");
                 let narrow = tooweak(dir, &["check", "--diff", "main", "src"]);
@@ -1149,7 +1172,7 @@ fn diff_finds_every_changed_file_whatever_git_makes_of_its_path() {
             "{variable}: {}",
             text(&out.stderr)
         );
-        assert_eq!(checked(&out), "checked 2 mutations", "{variable}");
+        assert_eq!(mutations(&out), 2, "{variable}");
         assert_eq!(findings(&out), ["src/a\"b/odd.py:2: TWK006"], "{variable}");
     }
 }
@@ -1165,7 +1188,7 @@ fn diff_keeps_the_changes_of_a_file_that_a_new_link_points_to() {
     std::os::unix::fs::symlink("lib.py", dir.join("src/zlink.py")).expect("linked");
     for state in ["untracked", "tracked"] {
         let out = tooweak(dir, &["check", "--diff", "main"]);
-        assert_eq!(checked(&out), "checked 2 mutations", "{state}");
+        assert_eq!(mutations(&out), 2, "{state}");
         assert_eq!(findings(&out), ["src/lib.py:2: TWK006"], "{state}");
         git(dir, &["add", "."]);
     }
@@ -1173,7 +1196,7 @@ fn diff_keeps_the_changes_of_a_file_that_a_new_link_points_to() {
 
 /// How many mutations of `library(files)` a check chooses after `edits` (file, from, to), and what the
 /// tests miss: `fee` is on line 2 of `src/lib.py`, `tax` on line 5.
-fn diffed(files: &[(&str, &str)], edits: &[(&str, &str, &str)]) -> (String, Vec<String>) {
+fn diffed(files: &[(&str, &str)], edits: &[(&str, &str, &str)]) -> (usize, Vec<String>) {
     let project = library(files);
     let dir = project.path();
     for (name, from, to) in edits {
@@ -1181,14 +1204,11 @@ fn diffed(files: &[(&str, &str)], edits: &[(&str, &str, &str)]) -> (String, Vec<
     }
     let out = tooweak(dir, &["check", "--diff", "main"]);
     assert_ne!(out.status.code(), Some(2), "{}", text(&out.stderr));
-    (checked(&out), findings(&out))
+    (mutations(&out), findings(&out))
 }
 
-fn only_fee() -> (String, Vec<String>) {
-    (
-        "checked 2 mutations".into(),
-        vec!["src/lib.py:2: TWK006".into()],
-    )
+fn only_fee() -> (usize, Vec<String>) {
+    (2, vec!["src/lib.py:2: TWK006".into()])
 }
 
 #[test]
@@ -1208,7 +1228,7 @@ fn diff_does_not_take_the_import_of_a_helper_for_a_call() {
     let tests = "from lib import fee\n\n\ndef test_fee():\n    from helpers import same\n\n    same(fee(2))\n";
     let files = [("tests/helpers.py", helpers), ("tests/test_lib.py", tests)];
     let other = ("tests/helpers.py", "return 1", "return 2");
-    assert_eq!(diffed(&files, &[other]).0, "checked 0 mutations");
+    assert_eq!(diffed(&files, &[other]).0, 0);
 }
 
 #[test]
@@ -1277,7 +1297,7 @@ fn diff_tells_a_removed_decorator_from_a_removed_assert() {
     ] {
         assert_eq!(
             diffed(&[(name, &tests)], &[(name, from, to)]),
-            (format!("checked {count} mutations"), missed),
+            (count, missed),
             "{from} -> {to}"
         );
     }
@@ -1304,12 +1324,12 @@ fn diff_does_not_depend_on_the_attributes_and_settings_of_git() {
     let dir = repo.path();
     edit(dir, "src/shop/cart.py", "else total", "else (total)");
     let plain = tooweak(dir, &["check", "--diff", "main"]);
-    assert_ne!(checked(&plain), "checked 0 mutations");
+    assert_ne!(mutations(&plain), 0);
     write(dir, ".gitattributes", "*.py -diff\n");
     let binary = tooweak(dir, &["check", "--diff", "main"]);
     assert_eq!(
-        checked(&binary),
-        checked(&plain),
+        mutations(&binary),
+        mutations(&plain),
         "{}",
         text(&binary.stdout)
     );
@@ -1435,7 +1455,7 @@ fn a_confirmation_that_crashes_after_its_tests_is_no_answer() {
     let out = tooweak(dir, &["check", "--jobs", "2", "src/shop/double.py"]);
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
     assert!(
-        text(&out.stderr).contains("pytest did not finish its session"),
+        text(&out.stderr).contains("pytest did not finish its session (the first ended with: "),
         "{}",
         text(&out.stderr)
     );
@@ -1608,7 +1628,7 @@ fn a_failing_test_that_the_mutation_adds_notices_it() {
                 text(&out.stderr)
             );
             assert!(
-                summary(&out).starts_with("checked 1 mutations: 1 noticed"),
+                summary(&out).starts_with("ok: 1 mutation, noticed by the tests ("),
                 "{}",
                 summary(&out)
             );
@@ -1631,7 +1651,7 @@ fn a_failure_under_one_mutation_does_not_choose_the_tests_of_the_next() {
     let out = tooweak(dir, &["check"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     assert_eq!(findings(&out), ["src/shop/config.py:5: TWK004"]);
-    assert!(summary(&out).starts_with("checked 11 mutations: 10 noticed"));
+    assert!(summary(&out).starts_with("11 mutations: 1 not noticed by the tests, 10 noticed ("));
 }
 
 #[test]
@@ -1654,7 +1674,7 @@ fn a_module_that_holds_doctests_is_still_checked() {
     let out = tooweak(dir, &["check", "src/shop/price.py"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert!(
-        summary(&out).starts_with("checked 2 mutations: 2 noticed by the tests"),
+        summary(&out).starts_with("ok: 2 mutations, all noticed by the tests ("),
         "{}",
         summary(&out)
     );
@@ -1710,7 +1730,7 @@ fn testpaths_globs_exclude_their_helpers() {
     let out = tooweak(dir, &["check", "pkg"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stdout));
     assert!(
-        summary(&out).starts_with("checked 0 mutations"),
+        summary(&out).starts_with("nothing to check: every Python file here is a test file"),
         "{}",
         summary(&out)
     );
@@ -1797,10 +1817,7 @@ fn a_check_says_its_size_before_the_first_change_and_shows_the_change_without_an
         "{stderr}"
     );
     assert_eq!(
-        rest,
-        "spare.py:2: TWK006 no reliable answer: timed out, the test processes were killed\n  \
-         - return total - used + spare  # !TWK005\n  \
-         + return total + used + spare  # !TWK005\n",
+        rest, "no reliable answer for 1 mutation, timed out: spare.py:2\n",
         "and a file gets no counter"
     );
 }
@@ -1902,7 +1919,7 @@ fn a_terminal_names_each_place_once_as_soon_as_it_has_an_answer() {
         );
         assert!(
             screen.contains(&format!(
-                "steps.py:{}: TWK005 the tests passed with this change",
+                "steps.py:{}: mutation not noticed by the tests",
                 order[1]
             )),
             "--jobs {jobs}: the other place was not named at its first answer: {screen}"
@@ -1925,8 +1942,10 @@ def test_child():
     subprocess.run([sys.executable, '-c', code], check=True)
 ";
 
-const UNCHECKED: &str = "warning: most mutations in functions not checked, no passing test executed \
-them in the pytest process: ";
+const UNCHECKED: &str = "warning: no passing test runs most of this code inside pytest (a child process \
+does not count): ";
+const UNCHECKED_LINES: &str = "warning: no passing test runs these changed lines inside pytest (a child \
+process does not count): ";
 
 #[test]
 fn files_most_of_whose_mutations_no_passing_test_executed_are_named_the_most_first() {
@@ -1954,11 +1973,17 @@ fn files_most_of_whose_mutations_no_passing_test_executed_are_named_the_most_fir
     let out = tooweak(dir.path(), &["check"]);
     assert_eq!(
         named(&out),
-        [format!("{UNCHECKED}child.py (2 of 2)")],
+        [format!(
+            "{UNCHECKED}child.py (2 of 2 mutations in functions)"
+        )],
         "half of the mutations of half.py were executed"
     );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(checked(&out), "checked 2 mutations", "{}", summary(&out));
+    assert!(
+        summary(&out).starts_with("6 mutations: 4 not run by any test, 2 noticed ("),
+        "{}",
+        summary(&out)
+    );
 
     for number in 1..=6 {
         write(dir.path(), &format!("child{number}.py"), CHILD);
@@ -1972,8 +1997,9 @@ fn files_most_of_whose_mutations_no_passing_test_executed_are_named_the_most_fir
     assert_eq!(
         named(&out),
         [format!(
-            "{UNCHECKED}half.py (3 of 5), child.py (2 of 2), child1.py (2 of 2), child2.py (2 of 2), \
-             child3.py (2 of 2) and 3 more"
+            "{UNCHECKED}half.py (3 of 5 mutations in functions); child.py (2 of 2 mutations in \
+             functions); child1.py (2 of 2 mutations in functions); child2.py (2 of 2 mutations in \
+             functions); child3.py (2 of 2 mutations in functions); and 3 more files"
         )]
     );
 
@@ -1991,7 +2017,11 @@ fn a_lambda_counts_as_a_function_and_a_default_value_does_not() {
     let one_line = "def used(x):\n    return x\n\n\ndef spare(t=60 * 60): return t\n";
     for (code, test, warning) in [
         (ops, "assert (ops.plus(1), ops.minus(1)) == (2, 0)", None),
-        (ops, "assert ops.same(1) == 1", Some("ops.py (2 of 3)")),
+        (
+            ops,
+            "assert ops.same(1) == 1",
+            Some("ops.py (2 of 3 mutations in functions)"),
+        ),
         (one_line, "assert ops.used(1) == 1", None),
     ] {
         let test = format!("import ops\n\n\ndef test_ops():\n    {test}\n");
@@ -2012,10 +2042,19 @@ fn code_that_only_a_skipped_test_called_counts_as_not_executed_by_a_passing_one(
              pytest.skip()\n\n\ndef test_other():\n    pass\n",
         ),
     ]);
+    write(dir.path(), "other.py", "def one():\n    return 1\n");
+    edit(
+        dir.path(),
+        "tests/test_skips.py",
+        "    pass\n",
+        "    assert __import__('other').one() == 1\n",
+    );
     let out = tooweak(dir.path(), &["check"]);
     let stderr = text(&out.stderr);
     assert!(
-        stderr.ends_with(&format!("{UNCHECKED}child.py (2 of 2)\n")),
+        stderr.contains(&format!(
+            "{UNCHECKED}child.py (2 of 2 mutations in functions)\n"
+        )),
         "{stderr}"
     );
     assert_eq!(out.status.code(), Some(0), "{stderr}");
@@ -2039,10 +2078,10 @@ fn diff_says_how_many_mutations_the_changed_lines_hold_and_names_no_unchecked_fi
         stderr.starts_with(
             "checking 4 mutations, 2 of them on changed lines; one run of the tests took "
         ) && !stderr.contains(UNCHECKED)
-            && stderr.ends_with(
-                "changed lines done: 2 checked, 0 not noticed, 0 without a reliable answer\n\
-                 warning: not checked, no passing test runs these changed lines: child.py:2\n"
-            ),
+            && stderr.ends_with(&format!(
+                "changed code: 4 mutations, 2 not run by any test, 2 noticed; next, 2 more in \
+                     other code that new or changed tests run\n{UNCHECKED_LINES}child.py:2\n"
+            )),
         "{stderr}"
     );
 }
@@ -2064,16 +2103,15 @@ fn diff_names_the_changed_lines_in_functions_that_no_passing_test_ran() {
     let warned = |args: &[&str]| {
         let out = tooweak(dir, args);
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-        let named = "warning: not checked, no passing test runs these changed lines: ";
         text(&out.stderr)
             .lines()
-            .filter_map(|line| line.strip_prefix(named).map(str::to_owned))
+            .filter_map(|line| line.strip_prefix(UNCHECKED_LINES).map(str::to_owned))
             .collect::<Vec<_>>()
     };
     for more in BOTH {
         assert_eq!(
             warned(&[&["check", "--diff", "main"], more].concat()),
-            ["src/many.py:2, 3, 4, 5, 6, ..., src/five.py:2, 3, 4, 5, 6, src/lib.py:13, 15"],
+            ["src/many.py:2, 3, 4, 5, 6, ...; src/five.py:2, 3, 4, 5, 6; src/lib.py:13, 15"],
             "neither the constant nor the old `tax`"
         );
     }
@@ -2116,8 +2154,9 @@ fn diff_names_only_changed_lines_with_nothing_checked() {
         edit(dir, file, from, to);
         let out = tooweak(dir, &["check", "--diff", "main"]);
         let stderr = text(&out.stderr);
-        let named = "warning: not checked, no passing test runs these changed lines: ";
-        let named = stderr.lines().find_map(|line| line.strip_prefix(named));
+        let named = stderr
+            .lines()
+            .find_map(|line| line.strip_prefix(UNCHECKED_LINES));
         assert_eq!(named, line, "{to}: {stderr}");
         git(dir, &["checkout", "--quiet", "."]);
     }
@@ -2184,8 +2223,14 @@ fn in_order(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let printed = fs::read_to_string(own.path().join("log")).expect("readable");
     let mut cut = String::new();
     for line in printed.lines() {
-        let ends = ["; one run", "; baseline", " did not pass or run"];
-        let end = ends.iter().filter_map(|end| line.find(end)).min();
+        if line.starts_with("times: ") {
+            continue;
+        }
+        let end = line.find("; one run").or_else(|| {
+            let (start, time) = line.rsplit_once(" (")?;
+            let time = time.strip_suffix("s)")?;
+            time.parse::<f64>().is_ok().then_some(start.len())
+        });
         cut.push_str(&line[..end.unwrap_or(line.len())]);
         cut.push('\n');
     }
@@ -2195,28 +2240,32 @@ fn in_order(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
 
 const CHANGED_FIRST: &str = "\
 checking 6 mutations, 4 of them on changed lines
-src/z.py:2: TWK005, TWK006 the tests passed with each change
-  - return x + 7
-  + return None
-  + return x - 7
-  executed by: tests/test_wide.py::test_wide
-src/z.py:10: TWK005 no reliable answer: 1 expected tests
-  - return x == 7
-  + return None
-src/z.py:10: TWK002 no reliable answer: 1 expected tests
-  - return x == 7
-  + return x != 7
-changed lines done: 4 checked, 2 not noticed, 2 without a reliable answer
+src/z.py:2: 2 mutations in changed code not noticed by the tests
+  -        return x + 7
+  + TWK005 return None
+  + TWK006 return x - 7
+  run by tests/test_wide.py::test_wide
+changed code: 6 mutations, 2 not noticed, 2 not run by any test, 2 without a reliable answer; next, 2 more \
+in other code that new or changed tests run
 ";
 
 const OTHERS_AFTER: &str = "\
-src/a.py:2: TWK006 the tests passed with this change
-  - return x + 2
-  + return x - 2
-  executed by: tests/test_wide.py::test_wide
-warning: not checked, no passing test runs these changed lines: src/z.py:6
-checked 6 mutations: 1 noticed by the tests, 3 not noticed, 2 without a reliable answer; \
-2 not executed by any test
+src/a.py:2: mutation not noticed by the tests
+  -        return x + 2
+  + TWK006 return x - 2
+  run by tests/test_wide.py::test_wide
+";
+
+const NO_ANSWER: &str = "\
+no reliable answer for 2 mutations, tests that passed before were skipped or did not run: src/z.py:10
+warning: no passing test runs these changed lines inside pytest (a child process does not count): src/z.py:6
+hint: write a test that fails with the mutation, or, if the difference does not matter, put `# !TWK005` at \
+the end of the line or alone on the line above
+";
+
+const LAST: &str = "\
+8 mutations: 3 not noticed by the tests (2 in changed code, 1 in other code that new or changed tests run), \
+2 in changed code not run by any test, 2 without a reliable answer, 1 noticed
 ";
 
 const CHANGED_FIRST_VERDICTS: &str = "\
@@ -2232,7 +2281,7 @@ src/a.py:2:14 TWK006 missed
 
 #[test]
 fn diff_checks_and_reports_the_changed_lines_before_the_rest() {
-    let expected = format!("{CHANGED_FIRST}{OTHERS_AFTER}");
+    let expected = format!("{CHANGED_FIRST}{OTHERS_AFTER}{NO_ANSWER}{LAST}");
     for (jobs, fast) in [("1", true), ("1", false), ("4", true)] {
         let project = changed_code("");
         set_forks(project.path(), fast);
@@ -2336,7 +2385,7 @@ fn diff_keeps_the_answers_on_changed_lines_when_the_forks_do_not_count() {
         let (code, printed, verdicts) = in_order(project.path(), &[]);
         assert_eq!(
             printed,
-            format!("{CHANGED_FIRST}fast mode is off: {reason}\n{OTHERS_AFTER}")
+            format!("{CHANGED_FIRST}fast mode is off: {reason}\n{OTHERS_AFTER}{NO_ANSWER}{LAST}")
         );
         assert_eq!(verdicts, CHANGED_FIRST_VERDICTS);
         assert_eq!(code, Some(1));
@@ -2365,12 +2414,9 @@ fn the_counter_starts_over_for_the_changes_whose_fork_answers_do_not_count() {
 #[test]
 fn diff_counts_the_run_that_starts_the_forks_after_the_changed_lines() {
     let project = changed_code("");
-    let out = tooweak(project.path(), &["check", "--diff", "main"]);
-    assert!(
-        summary(&out).contains(", 7 confirmation runs "),
-        "{}",
-        summary(&out)
-    );
+    let out = timed(project.path(), &["check", "--diff", "main"]);
+    let times = times(&out);
+    assert!(times.contains(", 7 confirmation runs "), "{times}");
 }
 
 #[test]
@@ -2400,7 +2446,7 @@ fn diff_with_only_tests_changed_has_no_changed_lines_to_finish() {
     let (_, printed, _) = in_order(dir, &[]);
     assert!(
         printed.starts_with("checking 6 mutations, 0 of them on changed lines\nsrc/a.py:2: ")
-            && !printed.contains("changed lines done"),
+            && !printed.contains("changed code"),
         "{printed}"
     );
 }
@@ -2424,11 +2470,13 @@ fn diff_reports_a_line_once_when_a_change_touches_only_some_of_its_mutations() {
         ["src/sums.py:2: TWK005, TWK006", "src/sums.py:3: TWK006"]
     );
     assert!(
-        text(&out.stderr).ends_with(
-            "\nchanged lines done: 4 checked, 4 not noticed, 0 without a reliable answer\n"
-        ),
+        !text(&out.stderr).contains("changed code"),
+        "nothing follows"
+    );
+    assert!(
+        summary(&out).starts_with("4 mutations: 4 not noticed by the tests (4 in changed code) ("),
         "{}",
-        text(&out.stderr)
+        summary(&out)
     );
 }
 
@@ -2451,12 +2499,18 @@ fn diff_only_reports_nothing_but_the_changed_lines() {
         let project = changed_code(SESSIONS);
         set_forks(project.path(), fast);
         let (code, printed, verdicts) = in_order(project.path(), &["--jobs", jobs, "--diff-only"]);
+        let (finding, _) = CHANGED_FIRST
+            .split_once("changed code: ")
+            .expect("two parts");
+        let finding = finding
+            .replace("checking 6", "checking 4")
+            .replace(" in changed code", "");
         assert_eq!(
             printed,
-            CHANGED_FIRST.replace("checking 6", "checking 4")
-                + "warning: not checked, no passing test runs these changed lines: src/z.py:6\n\
-                   checked 4 mutations: 0 noticed by the tests, 2 not noticed, 2 without a reliable \
-                   answer; 2 not executed by any test\n",
+            format!(
+                "{finding}{NO_ANSWER}6 mutations in changed code: 2 not noticed by the tests, 2 not run \
+                 by any test, 2 without a reliable answer\n"
+            ),
             "--jobs {jobs}, fast mode {fast}"
         );
         assert_eq!(
@@ -2469,25 +2523,14 @@ fn diff_only_reports_nothing_but_the_changed_lines() {
     }
 }
 
-/// The verdicts of `check --diff main` up to the last changed line, and those with `--diff-only`.
+/// The first verdicts of `check --diff main`, as many as `--diff-only` gives, and those.
 fn first_part_and_diff_only(dir: &Path, args: &[&str]) -> [Vec<String>; 2] {
-    let [all, only] = BOTH.map(|more| {
-        let (_, printed, verdicts) = in_order(dir, &[args, more].concat());
-        let count = printed.lines().find_map(|line| {
-            let (count, _) = line.strip_prefix("changed lines done: ")?.split_once(' ')?;
-            count.parse::<usize>().ok()
-        });
-        (count.unwrap_or_default(), verdicts)
+    let [mut all, only] = BOTH.map(|more| {
+        let (_, _, verdicts) = in_order(dir, &[args, more].concat());
+        verdicts.lines().map(str::to_owned).collect::<Vec<_>>()
     });
-    let mut checked = 0;
-    let first = all.1.lines().take_while(|line| {
-        checked += usize::from(!line.ends_with(" unexecuted"));
-        checked <= all.0
-    });
-    [
-        first.map(str::to_owned).collect(),
-        only.1.lines().map(str::to_owned).collect(),
-    ]
+    all.truncate(only.len());
+    [all, only]
 }
 
 #[test]
@@ -2558,16 +2601,19 @@ fn diff_only_decides_the_exit_code_by_the_changed_lines() {
             assert_eq!(exit, Some(code), "{to} {more:?}: {printed}");
             if code == 0 && to == "x * 7" {
                 assert!(
-                    printed.starts_with(
-                        "warning: not checked, no passing test runs these changed lines: \
-                         src/z.py:6\nchecked 0 mutations"
-                    ) && printed.contains("; 2 not executed by any test"),
+                    printed.starts_with(&format!(
+                        "{UNCHECKED_LINES}src/z.py:6\nnothing was checked: 2 mutations in changed \
+                         code, not run by any test"
+                    )),
                     "{printed}"
                 );
             }
         }
     }
 }
+
+const NOTHING_CHANGED: &str =
+    "nothing to check: no mutation applies to the code changed since main\n";
 
 #[test]
 fn diff_only_runs_the_tests_even_when_no_changed_line_can_be_checked() {
@@ -2582,29 +2628,41 @@ fn diff_only_runs_the_tests_even_when_no_changed_line_can_be_checked() {
         assert_eq!(sessions, "new\n", "{printed}");
         (code, printed, verdicts)
     };
-    let nothing = |(code, printed, verdicts): (Option<i32>, String, String)| {
-        assert!(printed.contains("checked 0 mutations: "), "{printed}");
+    let nothing = |(code, printed, verdicts): (Option<i32>, String, String), last: &str| {
+        assert!(printed.ends_with(last), "{printed}");
         assert_eq!((code, verdicts.as_str()), (Some(0), ""), "{printed}");
         printed
     };
-    nothing(run(
-        "tests/test_lib.py",
-        &test.replace("1) == 2", "2) == 3"),
-        &[],
-    ));
-    nothing(run(
-        "src/lib.py",
-        "def fee(x):\n    return x + 1  # !TWK005 !TWK006\n",
-        &[],
-    ));
-    nothing(run(
-        "src/new.py",
-        "def sub(x):\n    return x - 1\n",
-        &["src/lib.py"],
-    ));
-    let printed = nothing(run("src/new.py", "def sub(x:\n    return x - 1\n", &[]));
+    nothing(
+        run(
+            "tests/test_lib.py",
+            &test.replace("1) == 2", "2) == 3"),
+            &[],
+        ),
+        NOTHING_CHANGED,
+    );
+    nothing(
+        run(
+            "src/lib.py",
+            "def fee(x):\n    return x + 1  # !TWK005 !TWK006\n",
+            &[],
+        ),
+        NOTHING_CHANGED,
+    );
+    nothing(
+        run(
+            "src/new.py",
+            "def sub(x):\n    return x - 1\n",
+            &["src/lib.py"],
+        ),
+        NOTHING_CHANGED,
+    );
+    let printed = nothing(
+        run("src/new.py", "def sub(x:\n    return x - 1\n", &[]),
+        "nothing was checked: 1 file skipped\n",
+    );
     assert!(
-        printed.contains("warning: src/new.py skipped: "),
+        printed.contains("warning: src/new.py skipped: line 2: Expected an expression\n"),
         "{printed}"
     );
 
@@ -2621,19 +2679,19 @@ fn diff_only_can_be_a_setting_that_a_check_without_diff_ignores() {
     let test =
         "from lib import fee, tax\n\n\ndef test_both():\n    assert (fee(1), tax(1)) == (2, 3)\n";
     write(dir, "tests/test_new.py", test);
-    let checked = |args: &[&str]| {
+    let count = |args: &[&str]| {
         let out = command(dir, python313(), args).output().expect("runs");
-        summary(&out).split(':').next().map(str::to_owned)
+        mutations(&out)
     };
     let settings = fs::read_to_string(dir.join("pyproject.toml")).expect("readable");
     for (on, diff) in [(false, 4), (true, 2)] {
         set(dir, "diff-only", on);
         assert_eq!(
-            checked(&["check", "--diff", "main"]),
-            Some(format!("checked {diff} mutations")),
+            count(&["check", "--diff", "main"]),
+            diff,
             "diff-only = {on}"
         );
-        assert_eq!(checked(&["check"]).as_deref(), Some("checked 4 mutations"));
+        assert_eq!(count(&["check"]), 4);
         write(dir, "pyproject.toml", &settings);
     }
 }
@@ -2682,7 +2740,7 @@ fn diff_only_does_not_read_an_unchanged_file() {
                 pathlib.Path(lib.__file__).unlink()\n";
     write(dir, "tests/test_new.py", test);
     let (code, printed, verdicts) = in_order(dir, &["--diff-only"]);
-    assert!(printed.contains("checked 0 mutations: "), "{printed}");
+    assert!(printed.ends_with(NOTHING_CHANGED), "{printed}");
     assert_eq!((code, verdicts.as_str()), (Some(0), ""), "{printed}");
 }
 
@@ -2720,10 +2778,10 @@ fn diff_only_keeps_no_answer_when_a_change_broke_what_the_tests_need() {
         "'data' + '.txt'  # !TWK006",
     );
     let (code, printed, verdicts) = in_order(dir, &["--diff-only"]);
-    let (_, after) = printed
-        .split_once("changed lines done: 1 checked, 0 not noticed")
-        .expect("the changed line has an answer");
-    assert!(after.contains("the check does not count"), "{printed}");
+    assert!(
+        printed.starts_with("checking 1 mutation") && printed.contains("the check does not count"),
+        "{printed}"
+    );
     assert_eq!((code, verdicts.as_str()), (Some(2), "no file"), "{printed}");
 }
 
@@ -2771,7 +2829,7 @@ fn an_interrupt_on_the_changed_lines_kills_their_tests() {
         let out = child.wait_with_output().expect("tooweak ends");
         assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
         assert!(
-            !text(&out.stderr).contains("changed lines done"),
+            !text(&out.stderr).contains("changed code"),
             "{}",
             text(&out.stderr)
         );
@@ -2796,10 +2854,10 @@ fn a_check_whose_tests_run_none_of_the_files_says_so() {
     write(dir, "pyproject.toml", &everything);
     let out = tooweak(dir, &["check"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert!(
-        text(&out.stderr).contains(NOTHING_RAN),
-        "testpaths: {}",
-        text(&out.stderr)
+    assert_eq!(text(&out.stderr), "", "testpaths");
+    assert_eq!(
+        text(&out.stdout),
+        "nothing to check: every Python file here is a test file or excluded\n"
     );
 
     write(
@@ -2811,10 +2869,15 @@ fn a_check_whose_tests_run_none_of_the_files_says_so() {
     copy(&dir.join("src/shop"), &dir.join("lib/shop"));
     let out = tooweak(dir, &["check", "src"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let stderr = text(&out.stderr);
     assert!(
-        text(&out.stderr).contains(NOTHING_RAN),
-        "a copy: {}",
-        text(&out.stderr)
+        stderr.starts_with(NOTHING_RAN) && stderr.lines().count() == 1,
+        "a copy: {stderr}"
+    );
+    assert!(
+        summary(&out).starts_with("nothing was checked: 11 mutations, not run by any test ("),
+        "{}",
+        summary(&out)
     );
 
     let out = tooweak(dir, &["check", "lib"]);
@@ -2933,19 +2996,17 @@ fn mutations_that_break_the_collection_of_one_file_share_one_control_run() {
          NAMES = first(\"a\")[\"name\"] + second(\"b\")[\"name\"]\n\n\n\
          def test_names():\n    assert first(\"a\")[\"name\"] + second(\"b\")[\"name\"] == NAMES\n",
     );
-    let out = tooweak(dir, &["check", "--jobs", "2", "src/shop/names.py"]);
+    let out = timed(dir, &["check", "--jobs", "2", "src/shop/names.py"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    let line = summary(&out);
     assert!(
-        line.starts_with(
-            "checked 2 mutations: 2 noticed by the tests (2 of them by a collection error), \
-             0 not noticed, 0 without a reliable answer;"
-        ),
-        "{line}"
+        summary(&out).starts_with("ok: 2 mutations, all noticed by the tests ("),
+        "{}",
+        summary(&out)
     );
     assert!(
-        line.contains(", 2 confirmation runs "),
-        "one control for the file and the last one: {line}"
+        times(&out).contains(", 2 confirmation runs "),
+        "one control for the file and the last one: {}",
+        times(&out)
     );
 }
 
@@ -2980,7 +3041,7 @@ fn a_mutant_run_stops_at_the_first_failing_test() {
     let _ = fs::remove_file(&runs);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert!(
-        summary(&out).starts_with("checked 2 mutations: 2 noticed by the tests"),
+        summary(&out).starts_with("ok: 2 mutations, all noticed by the tests ("),
         "{}",
         summary(&out)
     );
@@ -3008,7 +3069,7 @@ fn a_mutant_run_stops_at_the_first_failing_test() {
         let _ = fs::remove_file(&runs);
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
         assert!(
-            summary(&out).starts_with("checked 2 mutations: 2 noticed by the tests"),
+            summary(&out).starts_with("ok: 2 mutations, all noticed by the tests ("),
             "{pytest}: {}",
             summary(&out)
         );
@@ -3116,13 +3177,13 @@ fn a_survivor_imported_only_by_its_mapped_test_is_still_a_finding() {
         "def test_pick():\n    from lazy import pick\n\n    pick(1, 2)\n\n\n\
          def test_other():\n    assert True\n",
     )]);
-    let out = tooweak(project.path(), &["check", "src"]);
+    let out = timed(project.path(), &["check", "src"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     assert_eq!(findings(&out), ["src/lazy.py:2: TWK004, TWK005, TWK003"]);
     assert!(
-        summary(&out).contains(", 4 confirmation runs "),
+        times(&out).contains(", 4 confirmation runs "),
         "one per survivor and the last fork: {}",
-        summary(&out)
+        times(&out)
     );
 }
 
@@ -3160,13 +3221,13 @@ fn a_survivor_that_every_test_executes_needs_no_confirmation_run() {
         "from lazy import pick\n\n\ndef test_pick():\n    pick(1, 2)\n",
     )]);
     set_forks(project.path(), false);
-    let out = tooweak(project.path(), &["check", "src"]);
+    let out = timed(project.path(), &["check", "src"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     assert_eq!(findings(&out), ["src/lazy.py:2: TWK004, TWK005, TWK003"]);
     assert!(
-        summary(&out).contains(", 0 confirmation runs "),
+        times(&out).contains(", 0 confirmation runs "),
         "{}",
-        summary(&out)
+        times(&out)
     );
 }
 
@@ -3219,9 +3280,9 @@ fn a_mutant_run_starts_with_the_test_that_noticed_the_last_mutation_of_the_file(
     );
 }
 
-/// The seconds the summary line gives after `label`, as in `3 mapped runs 4.2s`.
+/// The seconds the times give after `label`, as in `3 mapped runs 4.2s`.
 fn seconds(out: &Output, label: &str) -> f64 {
-    let line = summary(out);
+    let line = times(out);
     let after = line
         .split(label)
         .nth(1)
@@ -3281,7 +3342,7 @@ fn jobs_check_mutations_at_once_and_report_in_the_same_order() {
         seconds(&parallel, "total") - seconds(&parallel, "baseline")
             < seconds(&parallel, "mapped runs"),
         "the mapped runs did not overlap: {}",
-        summary(&parallel)
+        times(&parallel)
     );
 }
 
@@ -3353,10 +3414,7 @@ fn a_confirmation_also_runs_the_tests_that_were_expected_to_fail() {
         text(&out.stdout)
     );
     assert!(
-        summary(&out).starts_with(
-            "checked 2 mutations: 1 noticed by the tests, 1 not noticed, 0 without a reliable \
-             answer; 0 not executed by any test; "
-        ),
+        summary(&out).starts_with("2 mutations: 1 not noticed by the tests, 1 noticed ("),
         "{}",
         summary(&out)
     );
@@ -3383,17 +3441,17 @@ fn weak_lines(wait: &str) -> TempDir {
 }
 
 const WEAK_LINES: &str = "\
-src/weak.py:6: TWK001, TWK003 the tests passed with each change
-  - return a > 1 and b > 1
-  + return a >= 1 and b > 1
-  + return a > 1 or b > 1
-  + return a > 1 and b >= 1
-  executed by: tests/test_weak.py::test_both
-src/weak.py:10: TWK005, TWK006 the tests passed with each change
-  - return a + 1
-  + return None
-  + return a - 1
-  executed by: tests/test_weak.py::test_total
+src/weak.py:6: 3 mutations not noticed by the tests
+  -        return a > 1 and b > 1
+  + TWK001 return a >= 1 and b > 1
+  + TWK003 return a > 1 or b > 1
+  + TWK001 return a > 1 and b >= 1
+  run by tests/test_weak.py::test_both
+src/weak.py:10: 2 mutations not noticed by the tests
+  -        return a + 1
+  + TWK005 return None
+  + TWK006 return a - 1
+  run by tests/test_weak.py::test_total
 ";
 
 #[test]
@@ -3406,9 +3464,7 @@ fn the_unnoticed_changes_of_one_line_are_one_finding() {
         assert!(stdout.starts_with(WEAK_LINES), "{stdout}");
         assert_eq!(findings(&out).len(), 2, "{stdout}");
         assert!(
-            summary(&out).starts_with(
-                "checked 6 mutations: 1 noticed by the tests, 5 not noticed, 0 without"
-            ),
+            summary(&out).starts_with("6 mutations: 5 not noticed by the tests, 1 noticed ("),
             "{}",
             summary(&out)
         );
@@ -3614,9 +3670,9 @@ fn set(dir: &Path, key: &str, on: bool) {
     write(dir, "pyproject.toml", &settings);
 }
 
-/// How many mutations forks answered, by the last line of stdout.
+/// How many mutations forks answered, by the times on stderr.
 fn in_forks(out: &Output) -> usize {
-    summary(out)
+    times(out)
         .split_once(" in fast mode)")
         .and_then(|(before, _)| before.rsplit('(').next()?.parse().ok())
         .unwrap_or_default()
@@ -3626,10 +3682,6 @@ fn in_forks(out: &Output) -> usize {
 /// that starts with `skip` says why the case is checked in new processes only.
 fn fork_error(case: &str, want: &str, out: &Output) -> Option<String> {
     let (got, stderr) = (in_forks(out), text(&out.stderr));
-    // Without an answer about any mutation, no line says how many forks gave.
-    if out.status.code() == Some(2) {
-        return None;
-    }
     let right = match want.parse::<usize>() {
         Ok(count) => got == count,
         Err(_) => want.is_empty() || (got == 0 && stderr.contains(want)),
@@ -3646,7 +3698,7 @@ fn xdist_is_never_forked() {
         "[tool.pytest.ini_options]\npythonpath = [\"src\"]\ntestpaths = [\"tests\"]\n\n[tool.tooweak]\n\
          pytest = [\"python\", \"-m\", \"pytest\", \"-n\", \"2\"]\n",
     );
-    let out = tooweak(project.path(), &["check", "src/shop/config.py"]);
+    let out = timed(project.path(), &["check", "src/shop/config.py"]);
     assert_eq!(findings(&out), ["src/shop/config.py:5: TWK004"]);
     assert_eq!(in_forks(&out), 0, "{}", summary(&out));
     assert!(
@@ -3660,7 +3712,7 @@ fn xdist_is_never_forked() {
 fn several_jobs_start_new_processes_and_one_job_forks() {
     let project = project();
     for (jobs, forks) in [("1", true), ("2", false)] {
-        let out = tooweak(
+        let out = timed(
             project.path(),
             &["check", "--jobs", jobs, "src/shop/config.py"],
         );
@@ -3678,7 +3730,8 @@ fn a_hanging_fork_is_killed_with_its_children_and_gives_no_answer() {
         .expect("tooweak runs");
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
     assert!(
-        text(&out.stderr).contains("src/shop/wait.py:5: TWK003 no reliable answer: timed out"),
+        text(&out.stderr)
+            .contains("no reliable answer for 1 mutation, timed out: src/shop/wait.py:5\n"),
         "{}",
         text(&out.stderr)
     );
@@ -3713,7 +3766,7 @@ fn the_process_forks_come_from_ends_its_session_even_with_nothing_to_check() {
     .output()
     .expect("tooweak runs");
     assert!(
-        summary(&out).starts_with("checked 0 mutations"),
+        summary(&out).starts_with("nothing was checked: 2 mutations"),
         "{}",
         summary(&out)
     );
@@ -3814,12 +3867,7 @@ fn a_check_whose_forks_broke_down_starts_again_with_what_a_new_process_executes(
          def pytest_sessionfinish():\n    if not ran:\n        raise RuntimeError(\"no test\")\n",
     );
     let out = tooweak(dir, &["check", "src/shop/config.py"]);
-    assert_eq!(
-        checked(&out),
-        "checked 3 mutations",
-        "{}",
-        text(&out.stderr)
-    );
+    assert_eq!(mutations(&out), 3, "{}", text(&out.stderr));
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
 }
 
@@ -3835,7 +3883,7 @@ fn a_confirmation_that_fails_without_the_mutation_is_no_answer() {
     let out = tooweak(project.path(), &["check", "src"]);
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
     assert!(
-        text(&out.stderr).contains("no test process compiled"),
+        text(&out.stderr).contains("no test process loaded the mutated file"),
         "{}",
         text(&out.stderr)
     );
@@ -3858,7 +3906,7 @@ fn a_mutation_python_cannot_compile_is_no_answer() {
     let out = tooweak(dir, &["check", "src/shop/scope.py"]);
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
     assert!(
-        text(&out.stderr).contains("TWK005 no reliable answer"),
+        text(&out.stderr).contains("no reliable answer for "),
         "{}",
         text(&out.stderr)
     );
@@ -3884,9 +3932,11 @@ fn forks_leave_no_process_and_few_directories() {
     let temporary = tempfile::tempdir_in("/tmp").expect("a temp dir");
     let out = command(project.path(), python313(), &["check", "src"])
         .env("SEEN", seen.path())
+        .env("TOOWEAK_VERDICTS", seen.path().join("verdicts"))
         .env("TMPDIR", temporary.path())
         .output()
         .expect("tooweak runs");
+    fs::remove_file(seen.path().join("verdicts")).expect("written");
     let (ends, started): (Vec<String>, Vec<String>) = pids(seen.path())
         .into_iter()
         .partition(|name| name.starts_with("end-"));
@@ -4116,8 +4166,8 @@ fn a_verdicts_file_that_cannot_be_written_at_the_end_leaves_no_result() {
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
     assert_eq!(
         text(&out.stdout),
-        "shop.py:2: TWK005 the tests passed with this change\n  - return 1\n  + return None\n  \
-         executed by: tests/test_shop.py::test_path\n",
+        "shop.py:2: mutation not noticed by the tests\n  -        return 1\n  + TWK005 return None\n  \
+         run by tests/test_shop.py::test_path\n",
         "a finding and no result"
     );
     let last = last_line(&out);
@@ -4221,22 +4271,28 @@ fn a_test_command_that_does_not_start_names_the_setting() {
     );
 }
 
+/// The stderr of `tooweak` whose stdout nobody reads. The shell makes the pipe: on macOS one made here
+/// can leak into the processes of other tests, which keep it open.
+fn with_closed_stdout(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("/bin/sh")
+        .args(["-c", "\"$0\" \"$@\" | true", env!("CARGO_BIN_EXE_tooweak")])
+        .args(args)
+        .current_dir(dir)
+        .env("PATH", path_with(python313()))
+        .env_remove("PYTHONPATH")
+        .env_remove("PYTEST_ADDOPTS")
+        .output()
+        .expect("the shell runs");
+    text(&out.stderr)
+}
+
 #[test]
 fn a_closed_stdout_is_named() {
+    // Runs the tests once, so it does not end before `true` does.
     let dir = shop(PATH, LOSES_DATA, true);
-    git(dir.path(), &["init", "--quiet", "-b", "main"]);
-    git(dir.path(), &["add", "."]);
-    git(dir.path(), &["commit", "--quiet", "-m", "start"]);
-    let (reader, writer) = std::io::pipe().expect("a pipe");
-    drop(reader);
-    let out = command(dir.path(), python313(), &["check", "--diff", "main"])
-        .stdout(writer)
-        .output()
-        .expect("tooweak runs");
-    assert_eq!(out.status.code(), Some(2));
-    assert_eq!(
-        text(&out.stderr),
-        "error: cannot write to stdout: Broken pipe (os error 32)\n"
+    assert!(
+        with_closed_stdout(dir.path(), &["check", "tests"])
+            .ends_with("error: cannot write to stdout: Broken pipe (os error 32)\n")
     );
 }
 
@@ -4298,6 +4354,104 @@ fn only_a_line_of_tooweak_itself_replaces_the_output_of_pytest() {
 }
 
 #[test]
+fn a_changed_constant_and_a_skipped_file_in_the_last_line() {
+    let test = "from lib import fee\n\n\ndef test_fee():\n    assert fee(1) == 5\n";
+    let project = library(&[("tests/test_lib.py", test)]);
+    let dir = project.path();
+    edit(dir, "src/lib.py", "x + 1", "x + 4  # !TWK005");
+    let code = fs::read_to_string(dir.join("src/lib.py")).expect("readable");
+    write(dir, "src/lib.py", &(code + "\n\nLIMIT = 10 * 60\n"));
+    let (code, printed, verdicts) = in_order(dir, &[]);
+    assert!(
+        printed.ends_with("\nok: 1 mutation, noticed by the tests\n"),
+        "{printed}"
+    );
+    assert_eq!(code, Some(0));
+    assert!(
+        verdicts.ends_with("src/lib.py:9:12 TWK006 unexecuted\n"),
+        "{verdicts}"
+    );
+    write(dir, "src/bad.py", "def f(:\n");
+    let (code, printed, _) = in_order(dir, &["--diff-only"]);
+    assert!(
+        printed.ends_with("\n1 mutation in changed code, noticed by the tests; 1 file skipped\n"),
+        "{printed}"
+    );
+    assert_eq!(code, Some(0));
+    fs::remove_file(dir.join("src/bad.py")).expect("removed");
+    write(dir, "src/limits.py", "DAY = 24 * 60\n");
+    let (_, printed, _) = in_order(dir, &["src/limits.py", "--diff-only"]);
+    assert!(
+        printed.ends_with("nothing was checked: the mutation runs only at import, not in a test\n"),
+        "{printed}"
+    );
+}
+
+// No test runs the changed function, which the line about the changed code says before the rest.
+#[test]
+fn diff_says_that_no_test_ran_the_changed_code_before_the_rest() {
+    let test = "from lib import fee\n\n\ndef test_fee():\n    assert fee(1) == 2\n";
+    let project = library(&[]);
+    let dir = project.path();
+    write(dir, "tests/test_lib.py", test);
+    let new = "def new(x):\n    if x > 1:\n        return x + 1\n    return x * 2  # !TWK005\n";
+    write(dir, "src/new.py", new);
+    let (code, printed, _) = in_order(dir, &[]);
+    assert!(
+        printed.contains(
+            "changed code: 4 mutations, 4 not run by any test; next, 2 more in other code that new \
+             or changed tests run\n"
+        ),
+        "{printed}"
+    );
+    assert!(
+        printed.ends_with("\n6 mutations: 4 in changed code not run by any test, 2 noticed\n"),
+        "{printed}"
+    );
+    assert_eq!(code, Some(0));
+}
+
+// With two jobs the second mutation, which ends the session at once, has its answer while the first hangs.
+#[test]
+fn an_interrupted_check_says_which_mutations_got_no_answer() {
+    let code = "def slow(n):\n    return n\n\n\ndef ends(n):\n    return n\n";
+    let tests = "import os\nimport pathlib\nimport time\n\nfrom shop import ends, slow\n\n\n\
+                 def test_slow():\n    if slow(1) is None:\n        \
+                 pathlib.Path('hangs').touch()\n        time.sleep(60)\n\n\n\
+                 def test_ends():\n    if ends(1) is None:\n        \
+                 while not pathlib.Path('hangs').exists():\n            time.sleep(0.01)\n        \
+                 pathlib.Path('ended').touch()\n        os._exit(3)\n";
+    let dir = shop(code, tests, false);
+    let child = command(
+        dir.path(),
+        python313(),
+        &["check", "--jobs", "2", "shop.py"],
+    )
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .expect("tooweak starts");
+    let started = Instant::now();
+    while !dir.path().join("ended").exists() {
+        assert!(started.elapsed() < Duration::from_secs(60), "no answer");
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(500));
+    let sent = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(sent.success());
+    let out = child.wait_with_output().expect("tooweak ends");
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("\nno reliable answer for 1 mutation, pytest did not finish its session (")
+            && stderr.ends_with("): shop.py:6\nerror: interrupted, the check is not finished\n"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn tests_that_were_collected_but_did_not_run_are_not_called_missing() {
     let dir = shop(PATH, LOSES_DATA, false);
     let out = command(dir.path(), python313(), &["check"])
@@ -4309,4 +4463,102 @@ fn tests_that_were_collected_but_did_not_run_are_not_called_missing() {
         last_line(&out),
         "error: nothing was checked: pytest collected tests but ran none (its output is above)"
     );
+}
+
+// The second mutation makes `test_a` skip itself; `test_b`, skipped before, then passes.
+#[test]
+fn a_bracket_in_the_path_of_a_test_is_not_the_start_of_its_parameters() {
+    let test = "import pathlib\n\nimport pytest\nfrom shop import one, two\n\n\ndef test_a():\n    \
+                two()\n    if pathlib.Path('swapped').exists():\n        pytest.skip()\n    \
+                if one() is None:\n        pathlib.Path('swapped').touch()\n        assert False\n\n\n\
+                def test_b():\n    if not pathlib.Path('swapped').exists():\n        pytest.skip()\n\n\n\
+                def test_c():\n    two()\n";
+    let code = "def two():\n    return 2\n\n\ndef one():\n    return 1\n";
+    for path in ["tests/test_m.py", "tests[unit]/test_m.py"] {
+        let dir = modules(&[("shop.py", code), (path, test)]);
+        write(
+            dir.path(),
+            "pyproject.toml",
+            "[tool.pytest.ini_options]\npythonpath = [\".\"]\n\n[tool.tooweak]\nfast-mode = false\n",
+        );
+        let out = tooweak(dir.path(), &["check", "shop.py"]);
+        assert_eq!(
+            text(&out.stdout),
+            "shop.py:2: mutation not noticed by the tests\n  -        return 2\n  + TWK005 return None\n",
+            "two functions run the line"
+        );
+        assert!(
+            last_line(&out).contains(&format!(" did not run after it: {path}::test_a;")),
+            "{}",
+            last_line(&out)
+        );
+    }
+}
+
+// The second mutation hangs, so the finding on the first line must not wait for its answer.
+#[test]
+fn a_finding_is_printed_before_the_next_line_has_an_answer() {
+    let code = "def one():\n    return 1\n\n\ndef two():\n    return 2\n";
+    let test = "import pathlib\nimport time\n\nfrom shop import one, two\n\n\ndef test_both():\n    \
+                one()\n    if two() is None:\n        pathlib.Path('hangs').touch()\n        time.sleep(60)\n";
+    for jobs in ["1", "2"] {
+        let dir = shop(code, test, false);
+        let log = dir.path().join("log");
+        let mut child = command(
+            dir.path(),
+            python313(),
+            &["check", "--jobs", jobs, "shop.py"],
+        )
+        .stdout(fs::File::create(&log).expect("created"))
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("tooweak starts");
+        let started = Instant::now();
+        while !dir.path().join("hangs").exists() {
+            assert!(started.elapsed() < Duration::from_secs(60), "no hang");
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_secs(2));
+        let printed = fs::read_to_string(&log).expect("readable");
+        let ended = child.try_wait().expect("asked").is_some();
+        let sent = Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()
+            .expect("kill runs");
+        assert!(sent.success());
+        child.wait().expect("tooweak ends");
+        assert!(
+            !ended && printed.starts_with("shop.py:2: "),
+            "--jobs {jobs}: {printed}"
+        );
+    }
+}
+
+#[test]
+fn a_finding_that_cannot_be_printed_does_not_hide_the_mutations_without_an_answer() {
+    let code = "def one():\n    return 1\n\n\ndef ends():\n    return 2\n";
+    let test = "import os\n\nfrom shop import ends, one\n\n\ndef test_both():\n    one()\n    \
+                if ends() is None:\n        os._exit(3)\n";
+    let dir = shop(code, test, false);
+    let stderr = with_closed_stdout(dir.path(), &["check", "--jobs", "2", "shop.py"]);
+    assert!(
+        stderr.contains("no reliable answer for 1 mutation, pytest did not finish its session (")
+            && stderr.ends_with(
+                ": shop.py:6\nerror: cannot write to stdout: Broken pipe (os error 32)\n"
+            ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_file_with_carriage_returns_alone_shows_its_lines() {
+    let test = "from shop import one\n\n\ndef test_one():\n    one()\n";
+    for end in ["\r", "\r\n"] {
+        let dir = shop(&format!("def one():{end}    return 1{end}"), test, false);
+        let stdout = text(&tooweak(dir.path(), &["check", "shop.py"]).stdout);
+        assert!(
+            stdout.contains("\n  -        return 1\n  + TWK005 return None\n"),
+            "{end:?}: {stdout}"
+        );
+    }
 }

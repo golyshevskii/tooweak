@@ -82,7 +82,14 @@ impl Mutation {
 
 /// Every mutation of `source`, ordered by position and then by rule.
 pub(crate) fn mutations(source: &str) -> Result<Vec<Mutation>, String> {
-    let parsed = parse_module(source).map_err(|error| error.to_string())?;
+    let parsed = parse_module(source).map_err(|error| {
+        let index = LineIndex::from_source_text(source);
+        format!(
+            "line {}: {}",
+            line_of(&index, error.location.start()),
+            error.error
+        )
+    })?;
     let mut finder = Finder {
         source,
         tokens: parsed.tokens(),

@@ -35,10 +35,13 @@ from records import SETS, Invalid, Record, chosen, load, results
 
 SET_LIMITS = {"reference": 120.0, "random": 900.0, "full": None}
 AT_ONCE = 5
-SUMMARY = re.compile(r"^checked (?P<checked>\d+) mutations: .* total (?P<total>[\d.]+)s$", re.MULTILINE)
+# Builds up to 0.8.1, the baseline among them, print the rules of a finding in its first line and
+# `checked 0 mutations: ...` as the last line of stdout.
+SUMMARY = re.compile(r"^(?:checked (?P<checked>\d+)|(?:ok: )?\d+) mutations?\b.*s\)?$", re.MULTILINE)
 FINDING = re.compile(
-    r"^(?P<path>.+):(?P<line>\d+): (?P<rules>TWK\d{3}(?:, TWK\d{3})*) the tests passed with (?:this|each) change\n"
-    r"  - (?P<before>.*)\n(?P<after>(?:  \+ .*\n)+)",
+    r"^(?P<path>.+):(?P<line>\d+): (?:(?P<rules>TWK\d{3}(?:, TWK\d{3})*) the tests passed with (?:this|each) change"
+    r"|(?:\d+ )?mutations?(?: in changed code)? not noticed by the tests)\n"
+    r"  - +(?P<before>.*)\n(?P<after>(?:  \+ .*\n)+)",
     re.MULTILINE,
 )
 SCRIPT = """
@@ -82,12 +85,12 @@ def outcome(code: int | None, stdout: str, verdicts: bool = True) -> str:
         return "no answer"
     if not verdicts:
         raise ValueError(f"exit {code} without a verdicts file")
-    if stdout.startswith("nothing to check:"):
+    if stdout.startswith(("nothing to check:", "nothing was checked:")):
         return "empty"
     match = SUMMARY.search(stdout)
     if match is None:
         raise ValueError(f"exit {code} and no summary line")
-    return "contentful" if int(match["checked"]) else "empty"
+    return "empty" if match["checked"] == "0" else "contentful"
 
 
 def findings(stdout: str, verdicts: str) -> list[str]:
@@ -101,8 +104,13 @@ def findings(stdout: str, verdicts: str) -> list[str]:
     for match, changes in printed:
         found, missed = missed[: len(changes)], missed[len(changes) :]
         place = f"{match['path']}:{match['line']}"
-        rules = ", ".join(dict.fromkeys(one.split()[1] for one in found))
-        if {one.split()[0].rsplit(":", 1)[0] for one in found} != {place} or rules != match["rules"]:
+        places, rules = zip(*(one.rsplit(" ", 1) for one in found), strict=True)
+        if match["rules"] is None:
+            named, changes = zip(*(change.split(" ", 1) for change in changes), strict=True)
+            same = named == rules
+        else:
+            same = match["rules"] == ", ".join(dict.fromkeys(rules))
+        if {one.rsplit(":", 1)[0] for one in places} != {place} or not same:
             raise ValueError(f"the finding at {place} is not {', '.join(found)}")
         for one, after in zip(found, changes, strict=True):
             text = f"{match['before']}\n{after}".encode()

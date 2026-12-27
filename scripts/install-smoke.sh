@@ -21,5 +21,6 @@ code=0
 output="$(tooweak check src/shop/config.py)" || code=$?
 echo "$output"
 [ "$code" -eq 1 ]
-grep -q '^src/shop/config.py:5: TWK004 the tests passed with this change$' <<<"$output"
+grep -q '^src/shop/config.py:5: mutation not noticed by the tests$' <<<"$output"
+grep -q '^  + TWK004 return DEFAULT_CURRENCY$' <<<"$output"
 echo "OK: $(basename "$archive") installs and runs"
