@@ -2848,14 +2848,17 @@ fn an_undecodable_file_is_skipped_with_a_warning() {
 }
 
 #[test]
-fn an_interrupt_ends_the_check_even_without_kill_on_path() {
+fn an_interrupt_kills_the_tests_even_without_kill_on_path() {
     let project = project();
     let dir = project.path();
     let config = fs::read_to_string(dir.join("pyproject.toml")).expect("readable");
     write(
         dir,
         "pyproject.toml",
-        &format!("{config}\n[tool.tooweak]\npytest = [\"/bin/sleep\", \"600\"]\n"),
+        &format!(
+            "{config}\n[tool.tooweak]\n\
+             pytest = [\"/bin/sh\", \"-c\", \"echo $$ > pid; exec /bin/sleep 60\"]\n"
+        ),
     );
     let mut child = Command::new(env!("CARGO_BIN_EXE_tooweak"))
         .arg("check")
@@ -2865,7 +2868,18 @@ fn an_interrupt_ends_the_check_even_without_kill_on_path() {
         .stderr(Stdio::null())
         .spawn()
         .expect("tooweak starts");
-    thread::sleep(Duration::from_millis(500));
+    let started = Instant::now();
+    let pid = loop {
+        let pid = fs::read_to_string(dir.join("pid")).unwrap_or_default();
+        if pid.ends_with('\n') {
+            break pid;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the tests never started"
+        );
+        thread::sleep(Duration::from_millis(50));
+    };
     let sent = Command::new("kill")
         .args(["-INT", &child.id().to_string()])
         .status()
@@ -2880,6 +2894,7 @@ fn an_interrupt_ends_the_check_even_without_kill_on_path() {
         thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(child.wait().expect("ended").code(), Some(2));
+    assert_dead(&pid);
 }
 
 #[test]
