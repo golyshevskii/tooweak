@@ -1370,15 +1370,14 @@ fn baseline_tests(baseline: &Ran) -> Result<BTreeSet<String>, NoBaseline> {
     };
     let pytest = |why: String| Err(NoBaseline::Pytest(why, excerpt(&baseline.output)));
     if !baseline.recorded {
+        // The plugin's own words are `tooweak needs ...` and `tooweak: ...`.
         let refused = baseline.output.lines().find_map(|line| {
-            let (_, why) = line.split_once("ERROR: tooweak")?;
-            Some(
-                why.strip_prefix(": ")
-                    .map_or(format!("tooweak{why}"), str::to_owned),
-            )
+            let why = line.strip_prefix("ERROR: ")?;
+            let told = why.strip_prefix("tooweak: ");
+            told.or_else(|| why.starts_with("tooweak needs ").then_some(why))
         });
         if let Some(why) = refused {
-            return Err(NoBaseline::Refused(why));
+            return Err(NoBaseline::Refused(why.to_owned()));
         }
         let unreadable = baseline
             .unreadable
@@ -1397,7 +1396,12 @@ fn baseline_tests(baseline: &Ran) -> Result<BTreeSet<String>, NoBaseline> {
         ));
     }
     if baseline.outcomes.is_empty() {
-        return pytest("pytest collected no tests".into());
+        // `--collect-only`, for one, runs none.
+        return pytest(if baseline.tests.is_empty() {
+            "pytest collected no tests".into()
+        } else {
+            "pytest collected tests but ran none".into()
+        });
     }
     if !baseline.completed() {
         return pytest(format!(

@@ -4114,10 +4114,11 @@ fn a_verdicts_file_that_cannot_be_written_at_the_end_leaves_no_result() {
         .output()
         .expect("tooweak runs");
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
-    assert!(
-        !text(&out.stdout).contains("mutations"),
-        "{}",
-        text(&out.stdout)
+    assert_eq!(
+        text(&out.stdout),
+        "shop.py:2: TWK005 the tests passed with this change\n  - return 1\n  + return None\n  \
+         executed by: tests/test_shop.py::test_path\n",
+        "a finding and no result"
     );
     let last = last_line(&out);
     assert!(
@@ -4255,19 +4256,57 @@ fn diff_names_a_history_without_a_common_commit() {
 
 #[test]
 fn an_error_of_git_that_takes_several_lines_stands_above_ours() {
-    let repo = repository();
-    let out = command(repo.path(), python313(), &["check", "--diff", "main"])
-        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+    let project = project();
+    let git = project.path().join("bin/git");
+    write(
+        project.path(),
+        "bin/git",
+        "#!/bin/sh\necho 'fatal: dubious ownership' >&2\necho 'Add an exception' >&2\nexit 128\n",
+    );
+    fs::set_permissions(&git, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("set");
+    let out = command(
+        project.path(),
+        &project.path().join("bin"),
+        &["check", "--diff", "main"],
+    )
+    .output()
+    .expect("tooweak runs");
+    assert_eq!(
+        text(&out.stderr),
+        "fatal: dubious ownership\nAdd an exception\n\
+         error: `git rev-parse --show-toplevel` failed (its output is above)\n"
+    );
+}
+
+#[test]
+fn only_a_line_of_tooweak_itself_replaces_the_output_of_pytest() {
+    let test = "import os\n\n\ndef test_a():\n    \
+                os.write(2, b'\\nlog ERROR: tooweak: ignored\\nERROR: tooweaker\\nthe database is offline\\n')\n    \
+                os._exit(7)\n";
+    let out = command(shop(PATH, test, false).path(), python313(), &["check"])
+        .env("PYTEST_ADDOPTS", "-s")
         .output()
         .expect("tooweak runs");
     let stderr = text(&out.stderr);
     assert!(
-        stderr.starts_with("fatal: detected dubious ownership"),
+        stderr.ends_with(
+            "the database is offline\nerror: nothing was checked: the test command ended with exit code 7 \
+             before pytest finished a session (its output is above)\n"
+        ),
         "{stderr}"
     );
-    assert!(
-        stderr.ends_with("\nerror: `git rev-parse --show-toplevel` failed (its output is above)\n"),
-        "{stderr}"
+}
+
+#[test]
+fn tests_that_were_collected_but_did_not_run_are_not_called_missing() {
+    let dir = shop(PATH, LOSES_DATA, false);
+    let out = command(dir.path(), python313(), &["check"])
+        .env("PYTEST_ADDOPTS", "--collect-only")
+        .output()
+        .expect("tooweak runs");
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        last_line(&out),
+        "error: nothing was checked: pytest collected tests but ran none (its output is above)"
     );
 }
