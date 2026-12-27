@@ -27,7 +27,7 @@ use crate::diff;
 use crate::run::{Runner, Workspace};
 use baseline::{baseline_tests, first_run, last_control, later_server, still_pass};
 use choose::{Scope, candidates, choose, touched, watched};
-use judge::{Shared, forked, judge_all, timeout};
+use judge::{Shared, forked, judge_all};
 use report::{OTHER_CODE, Report};
 use text::counted;
 use verdicts_file::{publish, verdicts_file};
@@ -81,7 +81,9 @@ fn run(
             let changes = diff::changes(&dir, rev)?;
             if let Some(why) = changes.nothing().filter(|_| !only) {
                 let times = report.tally.times(Duration::ZERO, started.elapsed());
-                publish(verdicts, "", &times, interrupted, report)?;
+                if publish(verdicts, "", interrupted)? {
+                    report.say(&times);
+                }
                 report.print(&format!("nothing to check: {why} since {rev}"))?;
                 return Ok(0);
             }
@@ -140,16 +142,13 @@ fn run(
         return run(args, Some(&passed), started, interrupted, report);
     }
     judge_all(&shared, rest, &runners, report)?;
-    last_control(
-        &runner,
-        &passed,
-        timeout(baseline.elapsed),
-        &mut report.tally,
-    )?;
+    last_control(&runner, &passed, shared.timeout, &mut report.tally)?;
     report.say_rest();
     let lines = report.tally.lines(&chosen.unexecuted);
     let times = report.tally.times(baseline.elapsed, started.elapsed());
-    publish(verdicts, &lines, &times, interrupted, report)?;
+    if publish(verdicts, &lines, interrupted)? {
+        report.say(&times);
+    }
     report.answer(&chosen, scope, started)
 }
 

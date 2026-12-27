@@ -31,7 +31,7 @@ pub(super) struct Shared<'a> {
     controls: Mutex<BTreeMap<&'a Path, Arc<Control>>>,
     durations: &'a BTreeMap<String, f64>,
     passed: &'a BTreeSet<String>,
-    timeout: Duration,
+    pub(super) timeout: Duration,
     /// What forks answered, by the index of the place.
     forked: Mutex<BTreeMap<usize, Judged<'a>>>,
 }
@@ -401,7 +401,7 @@ fn order(tests: &[&String], killers: &[&String], durations: &BTreeMap<String, f6
     ordered.into_iter().cloned().collect()
 }
 
-pub(super) fn timeout(baseline: Duration) -> Duration {
+fn timeout(baseline: Duration) -> Duration {
     Duration::from_secs(10) + baseline * 2
 }
 

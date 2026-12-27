@@ -5,26 +5,22 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::report::Report;
 use crate::run::Stop;
 
-/// Writes the verdicts file and says the `times` that go with it, unless a signal came while the check
-/// still ran or printed its warnings.
+/// Writes the verdicts file, unless a signal came while the check still ran or printed its warnings.
+/// Returns whether there is one.
 pub(super) fn publish(
     verdicts: Option<Verdicts>,
     lines: &str,
-    times: &str,
     interrupted: &AtomicBool,
-    report: &mut Report<'_>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     if interrupted.load(Ordering::Relaxed) {
         return Err(Stop::Interrupted.into());
     }
-    if let Some(verdicts) = verdicts {
-        verdicts.write(lines)?;
-        report.say(times);
+    match verdicts {
+        Some(verdicts) => verdicts.write(lines).map(|()| true),
+        None => Ok(false),
     }
-    Ok(())
 }
 
 /// The file `TOOWEAK_VERDICTS` names. It appears only when the check finishes: the verdicts go

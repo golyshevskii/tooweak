@@ -71,14 +71,16 @@ fn parse(text: &str) -> Result<Config, String> {
         };
         let list = || strings(value).ok_or_else(|| format!("`{key}` must be a list of strings"));
         match key.as_str() {
-            "pytest" => config.pytest = list()?,
+            "pytest" => {
+                config.pytest = list()?;
+                if config.pytest.is_empty() {
+                    return Err("`pytest` must not be empty".into());
+                }
+            }
             "exclude" => config.exclude = list()?.into_iter().map(PathBuf::from).collect(),
             "fast-mode" => config.fast_mode = flag()?,
             "diff-only" => config.diff_only = flag()?,
             _ => return Err(format!("unknown key `{key}` in `[tool.tooweak]`")),
-        }
-        if config.pytest.is_empty() {
-            return Err("`pytest` must not be empty".into());
         }
     }
     Ok(config)
