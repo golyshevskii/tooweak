@@ -2416,6 +2416,20 @@ mod tests {
     }
 
     #[test]
+    fn a_run_without_a_mutation_that_timed_out_is_not_called_a_signal() {
+        let ran = ran(&[], false, Ended::TimedOut);
+        assert_eq!(
+            no_baseline(&ran, None),
+            "nothing was checked: the tests timed out"
+        );
+        assert_eq!(
+            no_baseline(&ran, Some(&["a"])),
+            "the check does not count: the tests passed before it but timed out after it, without \
+             any mutation"
+        );
+    }
+
+    #[test]
     fn at_most_five_lines_of_pytest_are_shown_its_errors_first() {
         for (output, shown) in [
             ("", ""),

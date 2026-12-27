@@ -1362,7 +1362,10 @@ fn diff_names_the_missing_history_of_a_shallow_clone_only() {
     let hint = "git fetch --unshallow";
     let out = tooweak(dir, &["check", "--diff", "missing"]);
     assert_eq!(out.status.code(), Some(2));
-    assert!(!text(&out.stderr).contains(hint), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stderr),
+        "error: `git merge-base missing HEAD` failed: fatal: Not a valid object name missing\n"
+    );
 
     let clones = tempfile::tempdir().expect("a temp dir");
     let url = format!("file://{}", dir.display());
