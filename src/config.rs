@@ -55,7 +55,7 @@ fn resolved(dir: &Path, mut config: Config) -> Result<Config, String> {
 }
 
 fn parse(text: &str) -> Result<Config, String> {
-    let document: toml::Table = text.parse().map_err(|error| format!("{error}"))?;
+    let document: toml::Table = text.parse().map_err(|error| at(text, &error))?;
     let Some(tool) = document.get("tool") else {
         return Ok(Config::default());
     };
@@ -86,6 +86,18 @@ fn parse(text: &str) -> Result<Config, String> {
     Ok(config)
 }
 
+/// `error` on one line, with its place in `text`.
+fn at(text: &str, error: &toml::de::Error) -> String {
+    let message = error.message().replace('\n', ", ");
+    let before = error.span().and_then(|span| text.get(..span.start));
+    before.map_or(message.clone(), |before| {
+        let line = before.matches('\n').count() + 1;
+        let start = before.rfind('\n').map_or(0, |end| end + 1);
+        let column = before[start..].chars().count() + 1;
+        format!("line {line}, column {column}: {message}")
+    })
+}
+
 fn strings(value: &toml::Value) -> Option<Vec<String>> {
     value
         .as_array()?
@@ -104,6 +116,23 @@ mod tests {
     fn no_table_means_the_defaults() {
         assert_eq!(parse("[project]\nname = \"x\"\n"), Ok(Config::default()));
         assert_eq!(Config::default().pytest, ["python", "-m", "pytest"]);
+    }
+
+    #[test]
+    fn a_toml_error_takes_one_line_with_its_place() {
+        for (text, place) in [
+            (
+                "[tool.tooweak\n",
+                "line 1, column 14: unclosed table, expected `]`",
+            ),
+            ("[a]\r\nb = 1\r\n\u{e9} = 2\r\n", "line 3, column 1: "),
+            ("[a]\n\u{430} = 'x", "line 2, column 1: "),
+            ("a = 'x\n", "line 1, column 7: "),
+        ] {
+            let error = parse(text).expect_err("not TOML");
+            assert!(error.starts_with(place), "{text:?}: {error}");
+            assert!(!error.contains('\n'), "{error}");
+        }
     }
 
     #[test]

@@ -122,10 +122,22 @@ pub(crate) fn check(
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> u8 {
-    match run(args, None, interrupted, out, err) {
+    let mut tally = Tally::default();
+    match run(args, None, interrupted, &mut tally, out, err) {
         Ok(code) => code,
         Err(message) => {
-            let _ = writeln!(err, "error: {message}");
+            // Only the last line is the error: those before it are the output of pytest or git.
+            let (above, reason) = message.rsplit_once('\n').unwrap_or(("", &message));
+            if !above.is_empty() {
+                let _ = writeln!(err, "{above}");
+            }
+            // Every test passed with the mutation of a finding, whatever happened later.
+            let stand = if tally.found {
+                "; the findings above stand"
+            } else {
+                ""
+            };
+            let _ = writeln!(err, "error: {reason}{stand}");
             2
         }
     }
@@ -137,6 +149,7 @@ fn run(
     args: &cli::Check,
     before: Option<&BTreeSet<String>>,
     interrupted: &Arc<AtomicBool>,
+    tally: &mut Tally,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> Result<u8, String> {
@@ -152,11 +165,10 @@ fn run(
         Some(rev) => {
             let changes = diff::changes(&dir, rev)?;
             if let Some(why) = changes.nothing().filter(|_| !only) {
-                writeln!(out, "nothing to check: {why} since {rev}")
-                    .map_err(|error| error.to_string())?;
                 if let Some(verdicts) = verdicts {
                     verdicts.write("")?;
                 }
+                print(out, &format!("nothing to check: {why} since {rev}"))?;
                 return Ok(0);
             }
             Some(changes.files)
@@ -179,10 +191,10 @@ fn run(
     // fork says can take back what is printed.
     let edited = only || touched(&files, changes);
     let (baseline, mut server) = first_run(&runner, &watched, forks && !edited, err)?;
-    let passed = baseline_tests(&baseline)?;
-    if let Some(before) = before {
-        none_lost(before, &passed)?;
-    }
+    let passed = match before {
+        Some(before) => still_pass(before, &baseline)?,
+        None => baseline_tests(&baseline).map_err(|why| why.message(None))?,
+    };
     let Chosen {
         places,
         unexecuted,
@@ -203,12 +215,11 @@ fn run(
     };
     let mut counter = Counter::new(&dir, places.len());
     let runners = runners(&runner, &extra);
-    let mut tally = Tally::default();
-    let first = judge_changed(&shared, &runners, &mut counter, &mut tally, out, err)?;
+    let first = judge_changed(&shared, &runners, &mut counter, tally, out, err)?;
     let rest = first..places.len();
     if forks && edited && !rest.is_empty() {
         // Started earlier, it could hold what the sessions that judged the changed lines need.
-        server = later_server(&runner, &watched, &passed, &mut tally, err)?;
+        server = later_server(&runner, &watched, &passed, tally, err)?;
     }
     if let Some(server) = server
         && !forked(&shared, rest.clone(), server, &runner, &mut counter, err)?
@@ -217,31 +228,29 @@ fn run(
         drop(verdicts);
         // Nothing the forks' process said counts, what the tests execute included. Only the tests that
         // passed are remembered, as a mutation may have broken what some of them need.
-        return run(args, Some(&passed), interrupted, out, err);
+        return run(args, Some(&passed), interrupted, tally, out, err);
     }
-    judge_all(&shared, rest, &runners, &mut counter, &mut tally, out, err)?;
-    let control = last_control(&runner, &passed, shared.timeout, &mut tally);
-    name_unchecked(err, &mut unchecked, changes.is_some());
-    let summary = tally.summary(places.len(), unexecuted.len(), baseline.elapsed, started);
-    writeln!(out, "{summary}").map_err(|error| error.to_string())?;
-    let Tally {
-        noticed,
-        missed,
-        unknown,
-        verdicts: mut lines,
-        ..
-    } = tally;
+    judge_all(&shared, rest, &runners, &mut counter, tally, out, err)?;
+    last_control(&runner, &passed, shared.timeout, tally)?;
     if interrupted.load(Ordering::Relaxed) {
         return Err(stopped(Stop::Interrupted));
     }
-    control?;
+    name_unchecked(err, &mut unchecked, changes.is_some());
+    let summary = tally.summary(places.len(), unexecuted.len(), baseline.elapsed, started);
     if let Some(verdicts) = verdicts {
+        let mut lines = std::mem::take(&mut tally.verdicts);
         for (position, line) in unexecuted {
             lines.insert(position, line);
         }
         verdicts.write(&lines.concat())?;
     }
-    exit_code(noticed, missed, unknown)
+    let code = exit_code(tally.noticed, tally.missed, tally.unknown)?;
+    print(out, &summary)?;
+    Ok(code)
+}
+
+fn print(out: &mut impl Write, text: &str) -> Result<(), String> {
+    writeln!(out, "{text}").map_err(|error| format!("cannot write to stdout: {error}"))
 }
 
 /// The workspaces of `jobs` besides the first, no more than the places need.
@@ -345,10 +354,18 @@ fn last_control(
         .map_err(stopped)?;
     tally.spent.confirmations += 1;
     tally.spent.confirmation_time += ran.elapsed;
-    let after = baseline_tests(&ran).map_err(|error| {
-        format!("the tests passed before the check but not after it, so no verdict counts: {error}")
-    })?;
-    none_lost(passed, &after)
+    still_pass(passed, &ran).map(|_| ())
+}
+
+/// The tests that passed in `ran`, a run without a mutation after others with one, if none of `before`
+/// is missing.
+fn still_pass(before: &BTreeSet<String>, ran: &Ran) -> Result<BTreeSet<String>, String> {
+    let after = match baseline_tests(ran) {
+        Err(NoBaseline::NonePassed) => BTreeSet::new(),
+        after => after.map_err(|why| why.message(Some(before)))?,
+    };
+    none_lost(before, &after)?;
+    Ok(after)
 }
 
 /// Whether as many tests of each function pass `after` mutations ran as `before`: one that is
@@ -369,12 +386,21 @@ fn none_lost(before: &BTreeSet<String>, after: &BTreeSet<String>) -> Result<(), 
     if lost.is_empty() {
         return Ok(());
     }
+    let was = if lost.len() == 1 { "was" } else { "were" };
     Err(format!(
-        "{} tests passed before the check but not after it, so no verdict counts; not run or \
-         skipped: {}",
-        lost.len(),
+        "{NO_COUNT}: {} passed before it but {was} skipped or did not run after it: {}{DAMAGE}",
+        counted(lost.len(), "test"),
         first_five(&lost)
     ))
+}
+
+const NO_COUNT: &str = "the check does not count";
+const DAMAGE: &str = "; a mutation may have damaged a file or a database the tests need";
+
+/// `1 test` or `2 tests`.
+fn counted(count: usize, what: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {what}{plural}")
 }
 
 /// The node id of the function of `test`, without its parameters.
@@ -382,8 +408,13 @@ fn function(test: &str) -> &str {
     test.split_once('[').map_or(test, |(function, _)| function)
 }
 
+/// The first five of `names` and how many more there are.
 fn first_five(names: &[impl Borrow<str>]) -> String {
-    names[..names.len().min(5)].join(", ")
+    let first = names[..names.len().min(5)].join(", ");
+    match names.len().saturating_sub(5) {
+        0 => first,
+        more => format!("{first} and {more} more"),
+    }
 }
 
 fn say_size(err: &mut impl Write, places: &[Place<'_>], diff: bool, baseline: Duration) {
@@ -415,11 +446,7 @@ fn name_unchecked(err: &mut impl Write, files: &mut [(usize, String)], diff: boo
     } else {
         "most mutations in functions not checked, no passing test executed them in the pytest process"
     };
-    let more = match files.len().saturating_sub(5) {
-        0 => String::new(),
-        more => format!(" and {more} more"),
-    };
-    let _ = writeln!(err, "warning: {what}: {}{more}", first_five(&named));
+    let _ = writeln!(err, "warning: {what}: {}", first_five(&named));
 }
 
 /// The progress: a terminal gets the name of each place with its first answer, a file at most a line a
@@ -556,7 +583,10 @@ fn cannot_write(path: &Path, error: &std::io::Error) -> String {
 
 fn exit_code(noticed: usize, missed: usize, unknown: usize) -> Result<u8, String> {
     if unknown > 0 && noticed + missed == 0 {
-        return Err("no checked mutation got a reliable answer".into());
+        return Err(match unknown {
+            1 => "the only mutation got no reliable answer".into(),
+            _ => format!("none of the {unknown} mutations got a reliable answer"),
+        });
     }
     Ok(u8::from(missed > 0))
 }
@@ -753,6 +783,8 @@ struct Tally {
     by_collection: usize,
     missed: usize,
     unknown: usize,
+    /// Whether a finding is printed.
+    found: bool,
     spent: Spent,
     /// One line of the verdicts file per reported place.
     verdicts: Vec<String>,
@@ -834,7 +866,7 @@ fn judge_all(
                 let place = &shared.places[reported];
                 reported += 1;
                 if line.first().is_some_and(|first| !first.shares_line(place)) {
-                    print_finding(out, dir, &mut line)?;
+                    tally.found |= print_finding(out, dir, &mut line)?;
                 }
                 tally.spent.add(judged.spent);
                 tally.verdicts.push(format!(
@@ -865,23 +897,25 @@ fn judge_all(
                 }
             }
         }
-        print_finding(out, dir, &mut line)
+        tally.found |= print_finding(out, dir, &mut line)?;
+        Ok(())
     })?;
     failure.map_or(Ok(()), Err)
 }
 
-/// Prints the unnoticed mutations of one line as one finding and forgets them.
+/// Prints the unnoticed mutations of one line as one finding and forgets them; `false` without any.
 fn print_finding(
     out: &mut impl Write,
     dir: &Path,
     line: &mut Vec<&Place<'_>>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let Some(first) = line.first() else {
-        return Ok(());
+        return Ok(false);
     };
     let text = finding(&shown(dir, &first.path), line);
     line.clear();
-    writeln!(out, "{text}").map_err(|error| error.to_string())
+    print(out, &text)?;
+    Ok(true)
 }
 
 fn failures(ran: &Ran) -> impl Iterator<Item = &String> {
@@ -1190,7 +1224,8 @@ fn unexecuted_lines(
     let unexecuted = &lines(false) - &lines(true);
     let named: Vec<String> = unexecuted.iter().map(u32::to_string).collect();
     let more = if named.len() > 5 { ", ..." } else { "" };
-    (!named.is_empty()).then(|| (named.len(), format!("{file}:{}{more}", first_five(&named))))
+    let first = named[..named.len().min(5)].join(", ");
+    (!named.is_empty()).then(|| (named.len(), format!("{file}:{first}{more}")))
 }
 
 /// The places a test executed, and the verdicts file's line of each other with its position in `found`.
@@ -1254,65 +1289,134 @@ fn no_workspace(error: &std::io::Error) -> String {
 
 fn stopped(stop: Stop) -> String {
     match stop {
-        Stop::Interrupted => "interrupted; the test processes were killed".into(),
+        Stop::Interrupted => "interrupted, the check is not finished".into(),
         Stop::Failed(message) => message,
     }
 }
 
+/// Why a run without a mutation has no list of passing tests.
+enum NoBaseline {
+    /// tooweak's own code in the test process refused to go on.
+    Refused(String),
+    TimedOut,
+    /// What pytest did, and the lines of its output to print above.
+    Pytest(String, String),
+    /// These tests.
+    Failed(Vec<String>),
+    NonePassed,
+}
+
+impl NoBaseline {
+    /// The error: with `before`, the tests that passed before the mutations ran, it says what changed.
+    fn message(self, before: Option<&BTreeSet<String>>) -> String {
+        let start = match before {
+            None => "nothing was checked".into(),
+            Some(_) => format!("{NO_COUNT}: the tests passed before it but not after it"),
+        };
+        match self {
+            NoBaseline::Refused(why) => format!("{start}: {why}"),
+            NoBaseline::TimedOut if before.is_none() => format!("{start}: the tests timed out"),
+            NoBaseline::TimedOut => format!(
+                "{NO_COUNT}: the tests passed before it but timed out after it, without any mutation"
+            ),
+            NoBaseline::Pytest(why, above) if above.is_empty() => format!("{start}: {why}"),
+            NoBaseline::Pytest(why, above) => {
+                format!("{above}\n{start}: {why} (its output is above)")
+            }
+            NoBaseline::Failed(tests) => {
+                let fail = if tests.len() == 1 { "fails" } else { "fail" };
+                let (count, named) = (counted(tests.len(), "test"), first_five(&tests));
+                let Some(before) = before else {
+                    return format!("{start}: {count} {fail} without any mutation: {named}");
+                };
+                // Another one may have been skipped before, or have a new id.
+                let passed = if tests.iter().all(|test| before.contains(test)) {
+                    " passed before it but"
+                } else {
+                    ""
+                };
+                format!(
+                    "{NO_COUNT}: {count}{passed} {fail} after it, without any mutation: \
+                     {named}{DAMAGE}"
+                )
+            }
+            NoBaseline::NonePassed => {
+                format!("{start}: no test passed, each was skipped or expected to fail")
+            }
+        }
+    }
+}
+
+/// The lines of pytest's `output` that say the most: at most five, its errors if it shows any.
+fn excerpt(output: &str) -> String {
+    let lines: Vec<&str> = output.lines().map(str::trim_end).collect();
+    let mut told: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| line.starts_with("E "))
+        .collect();
+    if told.is_empty() {
+        told = lines.into_iter().filter(|line| !line.is_empty()).collect();
+    }
+    told[told.len().saturating_sub(5)..].join("\n")
+}
+
 /// The tests that passed without any mutation.
-fn baseline_tests(baseline: &Ran) -> Result<BTreeSet<String>, String> {
+fn baseline_tests(baseline: &Ran) -> Result<BTreeSet<String>, NoBaseline> {
     let ended = match baseline.ended {
+        Some(Ended::TimedOut) => return Err(NoBaseline::TimedOut),
         Some(Ended::Exited(Some(code))) => format!("exit code {code}"),
         _ => "a signal".into(),
     };
+    let pytest = |why: String| Err(NoBaseline::Pytest(why, excerpt(&baseline.output)));
     if !baseline.recorded {
+        let refused = baseline.output.lines().find_map(|line| {
+            let (_, why) = line.split_once("ERROR: tooweak")?;
+            Some(
+                why.strip_prefix(": ")
+                    .map_or(format!("tooweak{why}"), str::to_owned),
+            )
+        });
+        if let Some(why) = refused {
+            return Err(NoBaseline::Refused(why));
+        }
         let unreadable = baseline
             .unreadable
             .as_ref()
             .map(|reason| format!("; the plugin's record did not parse: {reason}"))
             .unwrap_or_default();
-        return Err(format!(
-            "the test command ended with {ended} before pytest finished a session{unreadable}:\n{}",
-            baseline.output
+        return pytest(format!(
+            "the test command ended with {ended} before pytest finished a session{unreadable}"
+        ));
+    }
+    // Before the empty outcomes: by default, one file that cannot be collected stops the session.
+    if !baseline.errors.is_empty() {
+        return pytest(format!(
+            "pytest could not collect {}",
+            first_five(&baseline.errors)
         ));
     }
     if baseline.outcomes.is_empty() {
-        return Err(format!("pytest collected no tests:\n{}", baseline.output));
+        return pytest("pytest collected no tests".into());
     }
     if !baseline.completed() {
-        return Err(format!(
-            "the test command ended with {ended}, not as a finished pytest session:\n{}",
-            baseline.output
+        return pytest(format!(
+            "the test command ended with {ended}, not as a finished pytest session"
         ));
     }
-    if !baseline.errors.is_empty() {
-        return Err(format!(
-            "pytest could not collect {}:\n{}",
-            baseline.errors.join(", "),
-            baseline.output
-        ));
-    }
-    let failed: Vec<&str> = baseline
-        .outcomes
-        .iter()
-        .filter(|(_, outcome)| **outcome == Outcome::Failed)
-        .map(|(test, _)| test.as_str())
-        .collect();
+    let ended_as = |wanted: Outcome| {
+        let tests = baseline.outcomes.iter();
+        tests
+            .filter(move |(_, outcome)| **outcome == wanted)
+            .map(|(test, _)| test.clone())
+    };
+    let failed: Vec<String> = ended_as(Outcome::Failed).collect();
     if !failed.is_empty() {
-        return Err(format!(
-            "{} tests fail without any mutation, so no mutation can be judged: {}",
-            failed.len(),
-            first_five(&failed)
-        ));
+        return Err(NoBaseline::Failed(failed));
     }
-    let passed: BTreeSet<String> = baseline
-        .outcomes
-        .iter()
-        .filter(|(_, outcome)| **outcome == Outcome::Passed)
-        .map(|(test, _)| test.clone())
-        .collect();
+    let passed: BTreeSet<String> = ended_as(Outcome::Passed).collect();
     if passed.is_empty() {
-        return Err("no test passed: every collected test was skipped".into());
+        return Err(NoBaseline::NonePassed);
     }
     Ok(passed)
 }
@@ -1667,8 +1771,139 @@ mod tests {
     fn unanswered_mutations_change_the_exit_code_only_when_nothing_else_answered() {
         assert_eq!(exit_code(0, 1, 9), Ok(1));
         assert_eq!(exit_code(9, 0, 1), Ok(0));
-        assert!(exit_code(0, 0, 3).is_err());
+        assert_eq!(
+            exit_code(0, 0, 3),
+            Err("none of the 3 mutations got a reliable answer".into())
+        );
+        assert_eq!(
+            exit_code(0, 0, 1),
+            Err("the only mutation got no reliable answer".into())
+        );
         assert_eq!(exit_code(0, 0, 0), Ok(0));
+    }
+
+    /// The error of a run without a mutation that is no baseline, or none after mutations ran.
+    fn no_baseline(ran: &Ran, before: Option<&[&str]>) -> String {
+        let before = before.map(|tests| tests.iter().map(ToString::to_string).collect());
+        match before {
+            Some(before) => still_pass(&before, ran).expect_err("an error"),
+            None => match baseline_tests(ran) {
+                Ok(_) => panic!("a baseline"),
+                Err(why) => why.message(None),
+            },
+        }
+    }
+
+    #[test]
+    fn an_error_names_what_happened_before_and_after_the_mutations() {
+        use Outcome::{Failed, Passed, Skipped};
+        let exited = |code| Ended::Exited(Some(code));
+        let unrecorded = |output: &str, ended| Ran {
+            recorded: false,
+            output: output.into(),
+            ..ran(&[], false, ended)
+        };
+        let old = "Reading\nERROR: tooweak needs Python 3.12 or newer, found 3.11.9\n";
+        let taken = "ERROR: tooweak: every sys.monitoring tool id is taken\n";
+        let uncollected = Ran {
+            errors: ["a", "b", "c", "d", "e", "f"].map(String::from).to_vec(),
+            ..ran(&[], false, exited(2))
+        };
+        let six = ["a", "b", "c", "d", "e", "f"].map(|name| (name, Failed));
+        for (ran, first, then) in [
+            (
+                unrecorded(old, exited(4)),
+                "tooweak needs Python 3.12 or newer, found 3.11.9",
+                None,
+            ),
+            (
+                unrecorded(taken, exited(4)),
+                "every sys.monitoring tool id is taken",
+                None,
+            ),
+            (
+                unrecorded("", Ended::Exited(None)),
+                "the test command ended with a signal before pytest finished a session",
+                None,
+            ),
+            (
+                uncollected,
+                "pytest could not collect a, b, c, d, e and 1 more",
+                None,
+            ),
+            (
+                ran(&[], false, exited(5)),
+                "pytest collected no tests",
+                None,
+            ),
+            (
+                ran(&[("a", Passed)], false, exited(7)),
+                "the test command ended with exit code 7, not as a finished pytest session",
+                None,
+            ),
+            (
+                ran(&six, false, exited(1)),
+                "6 tests fail without any mutation: a, b, c, d, e and 1 more",
+                Some("6 tests fail after it, without any mutation: a, b, c, d, e and 1 more"),
+            ),
+            (
+                ran(&[("a", Failed)], false, exited(1)),
+                "1 test fails without any mutation: a",
+                Some("1 test passed before it but fails after it, without any mutation: a"),
+            ),
+            (
+                ran(&[("a", Skipped)], false, exited(0)),
+                "no test passed, each was skipped or expected to fail",
+                Some("2 tests passed before it but were skipped or did not run after it: a, b"),
+            ),
+        ] {
+            assert_eq!(
+                no_baseline(&ran, None),
+                format!("nothing was checked: {first}")
+            );
+            let then = then.map_or(
+                format!("the tests passed before it but not after it: {first}"),
+                |then| format!("{then}{DAMAGE}"),
+            );
+            assert_eq!(
+                no_baseline(&ran, Some(&["a", "b"])),
+                format!("the check does not count: {then}")
+            );
+        }
+    }
+
+    #[test]
+    fn at_most_five_lines_of_pytest_are_shown_its_errors_first() {
+        for (output, shown) in [
+            ("", ""),
+            ("\n \n", ""),
+            ("a\n\n b  \nc\nd\ne\nf\n", " b\nc\nd\ne\nf"),
+            ("E   one\nEnd\n\nE   two \nlast\n", "E   one\nE   two"),
+            (
+                "E 1\nE 2\nE 3\nE 4\nE 5\nE 6\nlast",
+                "E 2\nE 3\nE 4\nE 5\nE 6",
+            ),
+        ] {
+            assert_eq!(excerpt(output), shown, "{output:?}");
+            let ran = Ran {
+                output: output.into(),
+                ..ran(&[], false, Ended::Exited(Some(5)))
+            };
+            let above = if shown.is_empty() {
+                String::new()
+            } else {
+                format!("{shown}\n")
+            };
+            let end = if shown.is_empty() {
+                ""
+            } else {
+                " (its output is above)"
+            };
+            assert_eq!(
+                no_baseline(&ran, None),
+                format!("{above}nothing was checked: pytest collected no tests{end}")
+            );
+        }
     }
 
     #[test]
@@ -1677,7 +1912,10 @@ mod tests {
         let lost = |before: &[&str], after: &[&str]| {
             none_lost(&tests(before), &tests(after))
                 .err()
-                .and_then(|error| Some(error.split_once("skipped: ")?.1.to_owned()))
+                .and_then(|error| {
+                    let (_, named) = error.split_once(" after it: ")?;
+                    Some(named.strip_suffix(DAMAGE)?.to_owned())
+                })
         };
         assert_eq!(lost(&["a", "b[1]"], &["a", "b[1]", "c"]), None);
         assert_eq!(lost(&["a", "b[0.1]"], &["a", "b[0.7]"]), None);

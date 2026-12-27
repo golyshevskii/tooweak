@@ -91,7 +91,7 @@ impl Dirs {
         ran.ended = Some(ended);
         ran.elapsed = elapsed;
         ran.compiled |= fs::read_dir(&self.marks)?.next().is_some();
-        ran.output = tail(&self.log, 30)?;
+        ran.output = tail(&self.log)?;
         Ok(ran)
     }
 }
@@ -193,7 +193,7 @@ pub(crate) struct Ran {
     /// Whether a process that failed to collect compiled the mutated text itself.
     pub(crate) errors_compiled: bool,
     pub(crate) elapsed: Duration,
-    /// The last lines of the command's combined output.
+    /// The end of the command's combined output.
     pub(crate) output: String,
     /// Why no fork may check the mutation or, in the baseline, the project.
     pub(crate) refused: Option<String>,
@@ -310,7 +310,11 @@ impl Runner<'_> {
         command: &mut Command,
     ) -> Result<(u32, mpsc::Receiver<Option<i32>>), Stop> {
         let mut child = command.spawn().map_err(|error| {
-            Stop::Failed(format!("cannot run `{}`: {error}", self.command.join(" ")))
+            Stop::Failed(format!(
+                "cannot run `{}`: {error}; set the test command as `pytest = [...]` in \
+                 `[tool.tooweak]`",
+                self.command.join(" ")
+            ))
         })?;
         let group = child.id();
         let (sender, receiver) = mpsc::channel();
@@ -336,7 +340,7 @@ impl Runner<'_> {
                 kill_group(group);
                 if receiver.recv_timeout(Duration::from_secs(5)).is_err() {
                     return Err(Stop::Failed(format!(
-                        "cannot kill the test process group {group}"
+                        "cannot kill the test process group {group}; check for tests that still run"
                     )));
                 }
                 return if interrupted {
@@ -382,15 +386,21 @@ fn lines<'a>(items: impl Iterator<Item = impl AsRef<str> + 'a>) -> String {
     })
 }
 
-fn tail(path: &Path, count: usize) -> io::Result<String> {
+/// The end of a log without the colours of a terminal.
+fn tail(path: &Path) -> io::Result<String> {
     let mut file = fs::File::open(path)?;
     let length = file.metadata()?.len();
     file.seek(SeekFrom::Start(length.saturating_sub(64 * 1024)))?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     let text = String::from_utf8_lossy(&bytes);
-    let all: Vec<&str> = text.lines().collect();
-    Ok(all[all.len().saturating_sub(count)..].join("\n"))
+    let mut parts = text.split("\u{1b}[");
+    let first = parts.next().unwrap_or_default().to_owned();
+    Ok(parts.fold(first, |plain, part| {
+        let colour = |codes: &str| codes.chars().all(|c| c.is_ascii_digit() || c == ';');
+        let cut = part.split_once('m').filter(|(codes, _)| colour(codes));
+        plain + cut.map_or(part, |(_, after)| after)
+    }))
 }
 
 fn collect(out: &Path) -> io::Result<Ran> {
@@ -592,9 +602,11 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         fs::write(&path, lines).expect("written");
-        assert_eq!(tail(&path, 2).expect("read"), "line 99998\nline 99999");
-        fs::write(&path, "x".repeat(100_000)).expect("written");
-        assert_eq!(tail(&path, 2).expect("read").len(), 64 * 1024);
+        let end = tail(&path).expect("read");
+        assert!(end.ends_with("line 99998\nline 99999"), "{end}");
+        assert_eq!(end.len(), 64 * 1024);
+        fs::write(&path, "\u{1b}[31mE  \u{1b}[0m x\u{1b}[1;31m\n\u{1b}[K my\n").expect("written");
+        assert_eq!(tail(&path).expect("read"), "E   x\nK my\n");
     }
 
     #[test]
