@@ -65,22 +65,22 @@ fn parse(text: &str) -> Result<Config, String> {
     let table = table.as_table().ok_or("`tool.tooweak` must be a table")?;
     let mut config = Config::default();
     for (key, value) in table {
-        if key == "fast-mode" {
-            config.fast_mode = value.as_bool().ok_or("`fast-mode` must be true or false")?;
-            continue;
-        }
-        if key == "diff-only" {
-            config.diff_only = value.as_bool().ok_or("`diff-only` must be true or false")?;
-            continue;
-        }
-        if key != "pytest" && key != "exclude" {
-            return Err(format!("unknown key `{key}` in `[tool.tooweak]`"));
-        }
-        let strings = strings(value).ok_or(format!("`{key}` must be a list of strings"))?;
+        let flag = || {
+            let flag = value.as_bool();
+            flag.ok_or_else(|| format!("`{key}` must be true or false"))
+        };
+        let list = || strings(value).ok_or_else(|| format!("`{key}` must be a list of strings"));
         match key.as_str() {
-            "pytest" if strings.is_empty() => return Err("`pytest` must not be empty".into()),
-            "pytest" => config.pytest = strings,
-            _ => config.exclude = strings.into_iter().map(PathBuf::from).collect(),
+            "pytest" => {
+                config.pytest = list()?;
+                if config.pytest.is_empty() {
+                    return Err("`pytest` must not be empty".into());
+                }
+            }
+            "exclude" => config.exclude = list()?.into_iter().map(PathBuf::from).collect(),
+            "fast-mode" => config.fast_mode = flag()?,
+            "diff-only" => config.diff_only = flag()?,
+            _ => return Err(format!("unknown key `{key}` in `[tool.tooweak]`")),
         }
     }
     Ok(config)

@@ -108,7 +108,7 @@ print(module.VALUE)
 @pytest.mark.parametrize(
     "body",
     [
-        "source_to_code = staticmethod(lambda data, path, **_: compile(data, path, 'exec'))",
+        "source_to_code = staticmethod(lambda data, path, *_, **__: compile(data, path, 'exec'))",
         "get_code = lambda self, name: self.source_to_code(self.get_data(self.path), self.path)",
     ],
 )
@@ -233,3 +233,145 @@ def test_a_plugin_is_mutated_when_pytest_was_imported_before_this_module(project
     )
     assert python(project, code, target=None).splitlines()[0] == "2"
     assert marks(project)
+
+
+SCRIPT = '''#!{python}
+"""Doc."""
+
+from __future__ import annotations
+
+import multiprocessing
+import runpy
+import sys
+
+import other
+
+VALUE = 1
+
+
+def value(_: int) -> int:
+    return VALUE
+
+
+if __name__ == "__main__":
+    print(VALUE, other.VALUE, __doc__, __file__, __spec__, __package__, globals().get("__cached__"), value.__annotations__)
+    print(sys.argv, sys.path, sys.modules["__main__"].__dict__ is globals())
+    if "spawn" in sys.argv:
+        with multiprocessing.get_context("spawn").Pool(1) as pool:
+            print(pool.map(value, [0]))
+    if "again" in sys.argv:
+        print(runpy.run_path(__file__, run_name="tool")["__package__"], sys.path)
+    sys.exit(VALUE)
+'''
+RUN_PATH = "import runpy, sys; {before}found = runpy.run_path({path!r}, run_name={name!r}); print(found['VALUE'], found['__loader__'], sys.path)"
+
+
+def ran(project: Path, command: list[str], cwd: str, **served: str) -> tuple[int, str, str]:
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("TOOWEAK_")}
+    environment |= {"PYTHONPATH": str(SRC), "PYTHONDONTWRITEBYTECODE": "1"} | served
+    for variable in OWN:
+        environment.pop(variable, None)
+    done = subprocess.run(
+        command, cwd=project / cwd, env=environment, capture_output=True, text=True, timeout=60, check=False
+    )
+    return done.returncode, done.stdout, done.stderr
+
+
+@pytest.mark.parametrize(
+    ("command", "cwd"),
+    [
+        (["{python}", "target.py", "a", "b"], "project"),
+        (["{python}", "project/target.py"], "."),
+        (["{python}", "{root}/project/target.py"], "marks"),
+        (["{python}", "link.py"], "links"),
+        (["{root}/project/target.py", "c"], "."),
+        (["{python}", "target.py", "spawn"], "project"),
+        (["{python}", "target.py", "again"], "project"),
+        (["{python}", "-c", RUN_PATH.format(before="", path="target.py", name="__main__")], "project"),
+        (["{python}", "-c", RUN_PATH.format(before="", path="target.py", name="tool")], "project"),
+        (
+            [
+                "{python}",
+                "-c",
+                RUN_PATH.format(before="sys.argv = ['target.py', 'x']; ", path="target.py", name="tool"),
+            ],
+            "project",
+        ),
+    ],
+)
+def test_a_file_run_by_its_path_runs_the_patch_as_if_it_were_on_disk(
+    project: Path, command: list[str], cwd: str
+) -> None:
+    target, text = project / "project" / "target.py", SCRIPT.replace("{python}", sys.executable)
+    patched = text.replace("VALUE = 1", "VALUE = 2")
+    (project / "patch.txt").write_text(patched)
+    (project / "links").mkdir()
+    (project / "links" / "link.py").symlink_to(target)
+    command = [part.replace("{python}", sys.executable).replace("{root}", str(project)) for part in command]
+    target.write_text(patched)
+    target.chmod(0o755)
+    on_disk = ran(project, command, cwd)
+    target.write_text(text)
+    served = ran(
+        project,
+        command,
+        cwd,
+        TOOWEAK_TARGET=os.path.realpath(target),
+        TOOWEAK_PATCH=str(project / "patch.txt"),
+        TOOWEAK_MARKS=str(project / "marks"),
+    )
+    assert on_disk[1].startswith("2 "), on_disk
+    assert served == on_disk
+    assert marks(project)
+
+
+def test_a_path_run_before_the_fork_runs_the_patch_after_it(project: Path) -> None:
+    code = (
+        "import runpy, sys; run = lambda: runpy.run_path('target.py')['VALUE']; before = run(); "
+        f"runpy.run_path({str(SRC / 'sitecustomize.py')!r})['_install'](*sys.argv[1:]); print(before, run())"
+    )
+    target = os.path.realpath(project / "project" / "target.py")
+    command = [sys.executable, "-c", code, target, str(project / "patch.txt"), str(project / "marks")]
+    assert ran(project, command, "project") == (0, "1 2\n", "")
+
+
+def test_with_a_safe_path_a_script_does_not_find_its_neighbour(project: Path) -> None:
+    target = project / "project" / "target.py"
+    target.write_text("import other\n")
+    (project / "patch.txt").write_text("import other  # patched\n")
+    served = {"TOOWEAK_PATCH": str(project / "patch.txt"), "TOOWEAK_MARKS": str(project / "marks")}
+    code, _, error = ran(
+        project, [sys.executable, "-P", "target.py"], "project", TOOWEAK_TARGET=os.path.realpath(target), **served
+    )
+    assert code == 1
+    assert "No module named 'other'" in error
+
+
+@pytest.mark.parametrize("order", [("project", "twin"), ("twin", "project")])
+def test_a_relative_path_is_the_target_only_in_its_directory(project: Path, order: tuple[str, str]) -> None:
+    (project / "twin").mkdir()
+    (project / "twin" / "target.py").write_text("VALUE = 3\n")
+    code = (
+        "import os, runpy, sys\nfor name in sys.argv[1:]:\n"
+        "    os.chdir('../' + name); print(name, runpy.run_path('target.py')['VALUE'])"
+    )
+    served = {"TOOWEAK_PATCH": str(project / "patch.txt"), "TOOWEAK_MARKS": str(project / "marks")}
+    target = os.path.realpath(project / "project" / "target.py")
+    done = ran(project, [sys.executable, "-c", code, *order], "project", TOOWEAK_TARGET=target, **served)
+    values = {"project": 2, "twin": 3}
+    assert done == (0, "".join(f"{name} {values[name]}\n" for name in order), "")
+
+
+def test_the_hook_takes_only_the_main_module_of_the_target(project: Path) -> None:
+    code = (
+        "import sys; hook = sys.path_hooks[-1]; print(hook('target.py').find_spec('other'))\n"
+        "try: hook('other.py')\nexcept ImportError: print('refused')"
+    )
+    assert python(project, code) == "None\nrefused"
+
+
+def test_another_file_run_by_its_path_keeps_its_text(project: Path) -> None:
+    (project / "project" / "script.py").write_text("import target\n\nVALUE = 1\nprint(VALUE, target.VALUE)\n")
+    served = {"TOOWEAK_PATCH": str(project / "patch.txt"), "TOOWEAK_MARKS": str(project / "marks")}
+    target = os.path.realpath(project / "project" / "target.py")
+    assert ran(project, [sys.executable, "script.py"], "project", TOOWEAK_TARGET=target, **served) == (0, "1 2\n", "")
