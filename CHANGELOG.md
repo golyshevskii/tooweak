@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1](https://github.com/golyshevskii/tooweak/compare/v0.9.0...v0.9.1) - 2026-12-28
+
+### Fixed
+
+- *(check)* run the mutated text in a file run by its path ([#35](https://github.com/golyshevskii/tooweak/pull/35))
+
+### Other
+
+- *(readme)* put the reasons first and drop what the CLI contract repeats ([#39](https://github.com/golyshevskii/tooweak/pull/39))
+- *(check)* split check.rs into modules and shorten its argument lists ([#38](https://github.com/golyshevskii/tooweak/pull/38))
+
 ## [0.9.0](https://github.com/golyshevskii/tooweak/compare/v0.8.1...v0.9.0) - 2026-12-27
 
 ### Added
