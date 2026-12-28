@@ -793,6 +793,7 @@ mod tests {
             "while a[i] > 0:\n    a[i] -= 1\n",
             "while i < n:\n    for x in y:\n        if x:\n            i += 1\n",
             "while i < n:\n    while True:\n        i += 1\n",
+            "while i < n:\n    def f(): ...\n    i += 1\n",
         ] {
             assert!(swapped(untouched).is_empty(), "{untouched}");
         }
@@ -806,6 +807,18 @@ mod tests {
         ] {
             assert_eq!(swapped(source), [line], "{source}");
         }
+    }
+
+    #[test]
+    fn the_condition_the_body_and_the_else_of_a_while_loop_are_searched() {
+        assert_eq!(
+            mutants("while a < b:\n    f()\nelse:\n    g()\n"),
+            [
+                "TWK001 while a <= b:\n    f()\nelse:\n    g()",
+                "TWK007 while a < b:\n    pass\nelse:\n    g()",
+                "TWK007 while a < b:\n    f()\nelse:\n    pass"
+            ]
+        );
     }
 
     #[test]
