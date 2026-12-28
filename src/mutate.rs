@@ -7,6 +7,8 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use ruff_python_ast::comparable::ComparableExpr;
+use ruff_python_ast::helpers::any_over_expr;
 use ruff_python_ast::token::{TokenKind, Tokens};
 use ruff_python_ast::visitor::{Visitor, walk_except_handler, walk_expr, walk_pattern, walk_stmt};
 use ruff_python_ast::{self as ast, BoolOp, CmpOp, Expr, Operator, Stmt, UnaryOp};
@@ -96,6 +98,7 @@ pub(crate) fn mutations(source: &str) -> Result<Vec<Mutation>, String> {
         index: LineIndex::from_source_text(source),
         found: Vec::new(),
         quantifiers: !binds_a_quantifier(&parsed.syntax().body),
+        loops: Vec::new(),
     };
     finder.visit_body(&parsed.syntax().body);
     let off = suppressed(source, parsed.tokens(), &finder.index);
@@ -243,6 +246,8 @@ struct Finder<'a> {
     found: Vec<Mutation>,
     /// Whether `any` and `all` are the built-in functions in this file.
     quantifiers: bool,
+    /// The conditions of the `while` loops around the statement, in its own function.
+    loops: Vec<&'a Expr>,
 }
 
 /// Whether anything in the file binds the name `any` or `all`, or may do so by `import *`.
@@ -419,6 +424,13 @@ impl Finder<'_> {
             Operator::Sub => "+=",
             _ => return,
         };
+        // Running backwards, a loop counter hangs the tests and can fill the memory.
+        let target = ComparableExpr::from(&*node.target);
+        let counts =
+            |test: &&Expr| any_over_expr(test, |part| ComparableExpr::from(part) == target);
+        if self.loops.iter().any(counts) {
+            return;
+        }
         if let Some(range) = self.operator(node.target.end(), node.value.start()) {
             self.push(Rule::Arithmetic, range, flipped, node.range);
         }
@@ -504,7 +516,7 @@ fn is_false_zero_or_empty_dict(value: &Expr) -> bool {
     }
 }
 
-impl<'a> Visitor<'a> for Finder<'_> {
+impl<'a> Visitor<'a> for Finder<'a> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         let first = self.found.len();
         match stmt {
@@ -535,11 +547,23 @@ impl<'a> Visitor<'a> for Finder<'_> {
             Stmt::AugAssign(node) => self.augmented(node),
             _ => {}
         }
-        walk_stmt(self, stmt);
-        if let Stmt::FunctionDef(function) = stmt
-            && let Some(body) = function.body.first()
-        {
-            self.mark_body(first, body.start());
+        match stmt {
+            Stmt::While(node) => {
+                self.visit_expr(&node.test);
+                self.loops.push(&node.test);
+                self.visit_body(&node.body);
+                self.loops.pop();
+                self.visit_body(&node.orelse);
+            }
+            Stmt::FunctionDef(function) => {
+                let outer = std::mem::take(&mut self.loops);
+                walk_stmt(self, stmt);
+                self.loops = outer;
+                if let Some(body) = function.body.first() {
+                    self.mark_body(first, body.start());
+                }
+            }
+            _ => walk_stmt(self, stmt),
         }
     }
 
@@ -752,6 +776,36 @@ mod tests {
             mutants("def f():\n    return a or False\n")
                 .contains(&"TWK005 def f():\n    return None".to_string())
         );
+    }
+
+    #[test]
+    fn a_counter_in_the_condition_of_its_while_loop_stays() {
+        let swapped = |source: &str| -> Vec<u32> {
+            let found = mutations(source).expect("the source parses");
+            let arithmetic = found
+                .iter()
+                .filter(|mutation| mutation.rule == Rule::Arithmetic);
+            arithmetic.map(|mutation| mutation.line).collect()
+        };
+        for untouched in [
+            "while i < n:\n    i += 1\n",
+            "while self.i < n:\n    self.i += 1\n",
+            "while a[i] > 0:\n    a[i] -= 1\n",
+            "while i < n:\n    for x in y:\n        if x:\n            i += 1\n",
+            "while i < n:\n    while True:\n        i += 1\n",
+        ] {
+            assert!(swapped(untouched).is_empty(), "{untouched}");
+        }
+        for (source, line) in [
+            ("while i < n:\n    j += 1\n", 2),
+            ("while self.i < n:\n    other.i += 1\n", 2),
+            ("while i < n:\n    f = i\nelse:\n    i += 1\n", 4),
+            ("while i < n:\n    f = i\ni += 1\n", 3),
+            ("while i < n:\n    def f(i):\n        i += 1\n", 3),
+            ("for i in n:\n    i += 1\n", 2),
+        ] {
+            assert_eq!(swapped(source), [line], "{source}");
+        }
     }
 
     #[test]
