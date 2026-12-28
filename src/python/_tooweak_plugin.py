@@ -156,16 +156,9 @@ class Probe:
                 session.items.sort(key=lambda item: order[item.nodeid])
 
     def _monitor(self) -> None:
-        monitoring = sys.monitoring
-        free = [tool for tool in range(5, -1, -1) if monitoring.get_tool(tool) is None]
-        if not free:
+        self.tool = _tooweak_fork.watch_lines("tooweak", self._line)
+        if self.tool is None:
             raise pytest.UsageError("tooweak: every sys.monitoring tool id is taken")
-        self.tool = free[0]
-        monitoring.use_tool_id(self.tool, "tooweak")
-        monitoring.register_callback(self.tool, monitoring.events.LINE, self._line)
-        # `PY_START` has no callback: enabling it makes CPython 3.13 and 3.14 report the line of a body that
-        # shares its function's first line, as in `def f(): return 1`, which they otherwise skip.
-        monitoring.set_events(self.tool, monitoring.events.LINE | monitoring.events.PY_START)
 
     def _line(self, code: types.CodeType, line: int | None) -> object:
         current = self.current
@@ -235,10 +228,8 @@ class Probe:
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_sessionfinish(self, session: pytest.Session) -> object:
         self.current = None
-        if self.tool is not None:
-            sys.monitoring.set_events(self.tool, 0)
-            sys.monitoring.free_tool_id(self.tool)
-            self.tool = None
+        _tooweak_fork.stop_watching(self.tool)
+        self.tool = None
         if self.forked:
             _tooweak_fork.leave(session, lambda: _write(self.out, self._record()), self.shared)
         outcome = yield
