@@ -61,8 +61,8 @@ of a line, or alone on the line above, switches the rule off there; `# !TWK004 !
 
 - **Noticed**: a test fails, or the mutation breaks the collection. The first failure ends the run.
 - **Not noticed**: every test passes. This is a finding.
-- **No reliable answer**: a timeout (10 s plus twice the first run; `# !TWK004` there avoids the wait), a crash
-  outside tests, tests that did not run or never loaded the mutation, or a collection error it perhaps did not cause.
+- **No reliable answer**: a timeout (10 s plus twice the first run; its rule switched off there avoids the wait), a
+  crash outside tests, tests that did not run or never loaded the mutation, or a collection error it perhaps did not cause.
 
 | Code | Meaning |
 |---|---|

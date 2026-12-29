@@ -33,7 +33,8 @@ that agree write the same bytes, with any `--jobs`.
 `<file>.tests` next to it names the tests that noticed each mutation, in lines like
 `src/shop/tax.py:2:18 TWK006 tests/test_tax.py::test_total`. Look there when a verdict changes between two runs:
 a test that depends on the order, the time or the memory notices what it does not check. The first failure ends
-a run and the order follows measured times, so two runs may name different tests.
+a run and the order follows measured times, so two runs may name different tests. It is written just before
+`<file>` appears.
 
 | Verdict | Meaning |
 |---|---|

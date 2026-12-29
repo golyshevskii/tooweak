@@ -108,6 +108,12 @@ fn tooweak(dir: &Path, args: &[&str]) -> Output {
         .expect("tooweak runs")
 }
 
+/// Removes a verdicts file outside the project and the file with the tests next to it.
+fn forget(verdicts: &Path) {
+    let _ = fs::remove_file(verdicts);
+    let _ = fs::remove_file(verdicts.with_extension("verdicts.tests"));
+}
+
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -243,7 +249,7 @@ fn reports_only_the_mutation_no_test_notices() {
         .output()
         .expect("tooweak runs");
     let written = fs::read_to_string(&verdicts).unwrap_or_default();
-    let _ = fs::remove_file(&verdicts);
+    forget(&verdicts);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     assert_eq!(
         written,
@@ -393,7 +399,7 @@ fn a_multi_line_comparison_is_executed_and_an_unused_function_is_counted() {
         .output()
         .expect("tooweak runs");
     let written = fs::read_to_string(&verdicts).unwrap_or_default();
-    let _ = fs::remove_file(&verdicts);
+    forget(&verdicts);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     assert_eq!(findings(&out), ["src/shop/limits.py:4: TWK001"]);
     assert_eq!(
@@ -764,7 +770,7 @@ fn a_hanging_mutation_is_killed_with_its_children_and_only_timeouts_exit_two() {
         .output()
         .expect("tooweak runs");
     let written = fs::read_to_string(&verdicts).unwrap_or_default();
-    let _ = fs::remove_file(&verdicts);
+    forget(&verdicts);
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
     assert_eq!(
         written,
@@ -4709,6 +4715,37 @@ fn the_file_next_to_the_verdicts_names_the_test_that_noticed_each_mutation() {
                 !dir.path().join(left).exists(),
                 "a failed check leaves {left}"
             );
+        }
+    }
+}
+
+#[test]
+fn verdicts_that_cannot_be_published_leave_no_tests_file() {
+    // The tests take away what the check still has to rename or put a directory in its way.
+    for (harm, path) in [
+        (
+            "pathlib.Path('verdicts.partial').unlink(missing_ok=True)",
+            "verdicts",
+        ),
+        (
+            "pathlib.Path('verdicts.tests').mkdir(exist_ok=True)",
+            "verdicts.tests",
+        ),
+    ] {
+        let tests = format!(
+            "import pathlib\n\nfrom shop import path\n\n\ndef test_path():\n    {harm}\n    \
+             assert path() == 'data.txt'\n"
+        );
+        let dir = shop(PATH, &tests, false);
+        let out = command(dir.path(), python313(), &["check"])
+            .env("TOOWEAK_VERDICTS", "verdicts")
+            .output()
+            .expect("tooweak runs");
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
+        let error = format!("error: cannot write the verdicts file {path}: ");
+        assert!(last_line(&out).starts_with(&error), "{}", last_line(&out));
+        for left in ["verdicts", "verdicts.tests", "verdicts.partial"] {
+            assert!(!dir.path().join(left).is_file(), "{path}: {left} is left");
         }
     }
 }

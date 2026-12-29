@@ -36,8 +36,9 @@ pub(super) struct Verdicts {
 impl Verdicts {
     fn write(mut self, text: &str, tests: &str) -> Result<(), String> {
         if let Some(file) = &mut self.file {
+            let names = beside(&self.path, ".tests");
+            fs::write(&names, tests).map_err(|error| cannot_write(&names, &error))?;
             file.write_all(text.as_bytes())
-                .and_then(|()| fs::write(beside(&self.path, ".tests"), tests))
                 .and_then(|()| fs::rename(&self.partial, &self.path))
                 .map_err(|error| cannot_write(&self.path, &error))?;
         }
@@ -50,6 +51,7 @@ impl Drop for Verdicts {
     fn drop(&mut self) {
         if self.file.take().is_some() {
             let _ = fs::remove_file(&self.partial);
+            let _ = fs::remove_file(beside(&self.path, ".tests"));
         }
     }
 }
