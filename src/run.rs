@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
@@ -34,12 +34,16 @@ pub(crate) struct Workspace {
 impl Workspace {
     pub(crate) fn new() -> io::Result<Workspace> {
         static CREATED: AtomicUsize = AtomicUsize::new(0);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |time| time.as_nanos());
-        let count = CREATED.fetch_add(1, Ordering::Relaxed);
-        let dir = env::temp_dir().join(format!("tooweak-{}-{nanos}-{count}", std::process::id()));
-        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        let dir = loop {
+            let count = CREATED.fetch_add(1, Ordering::Relaxed);
+            // Short: the path of a Unix socket has at most 103 bytes on macOS, and fast mode needs one.
+            let dir = env::temp_dir().join(format!("tooweak-{}-{count}", std::process::id()));
+            match fs::DirBuilder::new().mode(0o700).create(&dir) {
+                // A killed check left it, and its process ID came round again.
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                made => break made.map(|()| dir)?,
+            }
+        };
         let workspace = Workspace {
             dir: dir.canonicalize()?,
         };
@@ -627,6 +631,25 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn a_workspace_takes_no_directory_that_is_there() {
+        let first = Workspace::new().expect("a workspace");
+        let name = first.dir.to_string_lossy().into_owned();
+        let (stem, count) = name.rsplit_once('-').expect("a count");
+        let count: usize = count.parse().expect("a number");
+        // Other tests make workspaces at the same time and may pass some of these numbers.
+        let taken: Vec<PathBuf> = (count + 1..count + 50)
+            .map(|count| PathBuf::from(format!("{stem}-{count}")))
+            .filter(|dir| fs::create_dir(dir).is_ok())
+            .collect();
+        let second = Workspace::new().expect("a workspace");
+        assert!(!taken.contains(&second.dir), "{:?}", second.dir);
+        for dir in &taken {
+            assert_eq!(fs::read_dir(dir).expect("still there").count(), 0);
+            fs::remove_dir(dir).expect("removed");
+        }
     }
 
     #[test]

@@ -175,7 +175,7 @@ fn ask_forks(
         }
         judged.spent.forks = usize::from(judged.verdict != Verdict::Survived);
         shared.remember(place, &judged.killed_by);
-        failed.extend(failures(&ran).cloned());
+        failed.extend(judged.failed.iter().cloned());
         answers.insert(index, judged);
     }
     let failed: Vec<String> = failed.into_iter().collect();
@@ -334,8 +334,8 @@ impl<'a> Trial<'_, 'a> {
         // only the mutation adds, as a new parameter.
         let mut confirmation = self.run(&self.text, Select::Without(&self.ordered))?;
         // The mapped run compiled the mutated file.
-        let none_failed = failures(&confirmation).next().is_none();
-        confirmation.compiled |= none_failed;
+        judged.failed = failures(&confirmation).cloned().collect();
+        confirmation.compiled |= judged.failed.is_empty();
         judged.verdict = verdict(&confirmation, &expected);
         judged.spent.confirm(confirmation.elapsed);
         Ok(judged)
@@ -362,6 +362,7 @@ impl<'a> Trial<'_, 'a> {
         let clear = !matches!(found, Verdict::Unknown(_));
         if clear {
             judged.verdict = found;
+            judged.failed = failures(&ran).cloned().collect();
         }
         Ok(clear)
     }

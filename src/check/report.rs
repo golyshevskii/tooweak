@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::choose::{Chosen, Place, Scope};
-use super::text::{at_lines, counted, five_files, function, key, shown};
+use super::text::{at_lines, at_rules, counted, five_files, function, key, shown};
 use super::verdict::{Judged, Reason, Spent, Verdict};
 use crate::mutate::Rule;
 
@@ -202,11 +202,26 @@ fn exit_code(states: States) -> Result<u8, String> {
     Ok(u8::from(states.missed > 0))
 }
 
-/// The mutations that got no answer for one reason, with their lines by file in the report's order.
+/// The mutations that got no answer for one reason, with their places by file in the report's order.
 struct Unanswered {
     reason: Reason,
     count: usize,
-    files: Vec<(String, BTreeSet<u32>)>,
+    files: Vec<(String, BTreeSet<(u32, Rule)>)>,
+}
+
+impl Unanswered {
+    /// Every place that timed out: each costs the whole limit again in the next check unless a
+    /// `# !TWK001` skips it. Of the others, at most five lines in five files.
+    fn places(&self) -> String {
+        let files = self.files.iter();
+        if self.reason == Reason::Timeout {
+            let files: Vec<String> = files.map(|(file, at)| at_rules(file, at)).collect();
+            return files.join("; ");
+        }
+        let lines = |at: &BTreeSet<(u32, Rule)>| at.iter().map(|(line, _)| *line).collect();
+        let files: Vec<String> = files.map(|(file, at)| at_lines(file, &lines(at))).collect();
+        five_files(&files)
+    }
 }
 
 #[derive(Default)]
@@ -223,6 +238,8 @@ pub(super) struct Tally {
     pub(super) fast_off: Option<String>,
     /// One line of the verdicts file per reported place.
     verdicts: Vec<String>,
+    /// `path:line:column RULE test` for each test that noticed a mutation.
+    pub(super) tests: String,
 }
 
 impl Tally {
@@ -234,6 +251,11 @@ impl Tally {
             judged.verdict.word(),
         );
         self.verdicts.push(format!("{key} {word}\n"));
+        if judged.verdict == Verdict::Noticed {
+            for test in &judged.failed {
+                let _ = writeln!(self.tests, "{key} {test}");
+            }
+        }
         match judged.verdict {
             Verdict::Noticed | Verdict::NoticedByCollection => self.states.noticed += 1,
             Verdict::Survived => {
@@ -241,13 +263,19 @@ impl Tally {
                 return true;
             }
             Verdict::Unknown(reason) => {
-                self.no_answer(reason, shown(dir, &place.path), place.mutation.line);
+                let mutation = &place.mutation;
+                self.no_answer(
+                    reason,
+                    shown(dir, &place.path),
+                    mutation.line,
+                    mutation.rule,
+                );
             }
         }
         false
     }
 
-    fn no_answer(&mut self, reason: Reason, path: String, line: u32) {
+    fn no_answer(&mut self, reason: Reason, path: String, line: u32, rule: Rule) {
         self.states.unknown += 1;
         let mut groups = self.unanswered.iter();
         let same = groups.position(|group| group.reason.is_like(&reason));
@@ -262,10 +290,10 @@ impl Tally {
         let group = &mut self.unanswered[at];
         group.count += 1;
         match group.files.iter_mut().find(|(file, _)| *file == path) {
-            Some((_, lines)) => {
-                lines.insert(line);
+            Some((_, places)) => {
+                places.insert((line, rule));
             }
-            None => group.files.push((path, BTreeSet::from([line]))),
+            None => group.files.push((path, BTreeSet::from([(line, rule)]))),
         }
     }
 
@@ -273,14 +301,12 @@ impl Tally {
     /// reason, which mutations got no answer, then the warnings.
     fn say_rest(&mut self, err: &mut dyn Write) {
         for group in std::mem::take(&mut self.unanswered) {
-            let files = group.files.iter();
-            let files: Vec<String> = files.map(|(file, lines)| at_lines(file, lines)).collect();
             let _ = writeln!(
                 err,
                 "no reliable answer for {}, {}: {}",
                 counted(group.count, "mutation"),
                 group.reason.message(),
-                five_files(&files)
+                group.places()
             );
         }
         for warning in std::mem::take(&mut self.warnings) {
@@ -606,16 +632,26 @@ mod tests {
         for file in 1..=6 {
             for line in 1..=14 {
                 let ended = Reason::Unfinished(format!("end {file} {line}"));
-                tally.no_answer(ended, format!("{file}.py"), line);
+                tally.no_answer(ended, format!("{file}.py"), line, Rule::Call);
             }
         }
-        tally.no_answer(Reason::Timeout, "a.py".into(), 4);
-        for file in ["x", "y", "x"] {
-            tally.no_answer(Reason::Collect(file.into()), "b.py".into(), 5);
+        for file in 1..=6 {
+            tally.no_answer(Reason::Timeout, format!("{file}.py"), 4, Rule::Boundary);
         }
-        tally.no_answer(Reason::NotRun, "b.py".into(), 6);
-        tally.no_answer(Reason::NotCompiled, "b.py".into(), 7);
-        assert_eq!(tally.states.unknown, 90);
+        for (line, rule) in [
+            (9, Rule::Call),
+            (12, Rule::Logic),
+            (4, Rule::Logic),
+            (4, Rule::Logic),
+        ] {
+            tally.no_answer(Reason::Timeout, "1.py".into(), line, rule);
+        }
+        for file in ["x", "y", "x"] {
+            tally.no_answer(Reason::Collect(file.into()), "b.py".into(), 5, Rule::Call);
+        }
+        tally.no_answer(Reason::NotRun, "b.py".into(), 6, Rule::Call);
+        tally.no_answer(Reason::NotCompiled, "b.py".into(), 7, Rule::Call);
+        assert_eq!(tally.states.unknown, 99);
         let mut err = Vec::new();
         tally.say_rest(&mut err);
         tally.say_rest(&mut err);
@@ -624,7 +660,8 @@ mod tests {
             "no reliable answer for 84 mutations, pytest did not finish its session (the first ended \
              with: end 1 1): 1.py:1, 2, 3, 4, 5, ...; 2.py:1, 2, 3, 4, 5, ...; 3.py:1, 2, 3, 4, 5, ...; \
              4.py:1, 2, 3, 4, 5, ...; 5.py:1, 2, 3, 4, 5, ...; and 1 more file\n\
-             no reliable answer for 1 mutation, timed out: a.py:4\n\
+             no reliable answer for 10 mutations, timed out: 1.py:4 TWK001, 4 TWK003, 9 TWK007, 12 TWK003; \
+             2.py:4 TWK001; 3.py:4 TWK001; 4.py:4 TWK001; 5.py:4 TWK001; 6.py:4 TWK001\n\
              no reliable answer for 2 mutations, pytest could not collect x, perhaps not because of the \
              mutation: b.py:5\n\
              no reliable answer for 1 mutation, pytest could not collect y, perhaps not because of the \

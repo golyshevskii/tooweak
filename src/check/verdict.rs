@@ -108,6 +108,8 @@ pub(super) struct Judged<'a> {
     pub(super) verdict: Verdict,
     /// The mapped tests that failed.
     pub(super) killed_by: Vec<&'a String>,
+    /// Every test that failed in the run that `verdict` comes from, for the file next to the verdicts.
+    pub(super) failed: Vec<String>,
     pub(super) spent: Spent,
 }
 
@@ -115,6 +117,7 @@ impl<'a> Judged<'a> {
     pub(super) fn mapped(ran: &Ran, place: &Place<'a>) -> Judged<'a> {
         Judged {
             verdict: verdict(ran, &place.tests),
+            failed: failures(ran).cloned().collect(),
             killed_by: failures(ran)
                 .filter_map(|test| place.tests.binary_search(&test).ok())
                 .map(|at| place.tests[at])
