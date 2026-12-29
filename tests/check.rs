@@ -773,7 +773,8 @@ fn a_hanging_mutation_is_killed_with_its_children_and_only_timeouts_exit_two() {
     );
     let stderr = text(&out.stderr);
     assert!(
-        stderr.contains("no reliable answer for 1 mutation, timed out: src/shop/wait.py:5\n"),
+        stderr
+            .contains("no reliable answer for 1 mutation, timed out: src/shop/wait.py:5 TWK003\n"),
         "{stderr}"
     );
     assert!(
@@ -1806,7 +1807,7 @@ fn only_a_terminal_hears_the_size_of_the_check_and_that_before_the_first_answer(
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(
         text(&out.stderr),
-        "no reliable answer for 1 mutation, timed out: spare.py:2\n"
+        "no reliable answer for 1 mutation, timed out: spare.py:2 TWK006\n"
     );
     let out = on_a_terminal(dir.path(), &["check"])
         .output()
@@ -1822,7 +1823,7 @@ fn only_a_terminal_hears_the_size_of_the_check_and_that_before_the_first_answer(
     );
     assert!(
         rest.starts_with(
-            "tried 1 of 2 mutations\r\nno reliable answer for 1 mutation, timed out: spare.py:2\r\n"
+            "tried 1 of 2 mutations\r\nno reliable answer for 1 mutation, timed out: spare.py:2 TWK006\r\n"
         ) || rest.starts_with(
             "tried 1 of 2 mutations\r\ntried 2 of 2 mutations\r\nno reliable answer for 1 mutation, "
         ),
@@ -3732,7 +3733,7 @@ fn a_hanging_fork_is_killed_with_its_children_and_gives_no_answer() {
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
     assert!(
         text(&out.stderr)
-            .contains("no reliable answer for 1 mutation, timed out: src/shop/wait.py:5\n"),
+            .contains("no reliable answer for 1 mutation, timed out: src/shop/wait.py:5 TWK003\n"),
         "{}",
         text(&out.stderr)
     );
@@ -3939,7 +3940,9 @@ fn forks_leave_no_process_and_few_directories() {
         .env("TMPDIR", temporary.path())
         .output()
         .expect("tooweak runs");
-    fs::remove_file(seen.path().join("verdicts")).expect("written");
+    for written in ["verdicts", "verdicts.tests"] {
+        fs::remove_file(seen.path().join(written)).expect("written");
+    }
     let (ends, started): (Vec<String>, Vec<String>) = pids(seen.path())
         .into_iter()
         .partition(|name| name.starts_with("end-"));
@@ -4645,4 +4648,111 @@ fn the_times_say_why_fast_mode_is_off_and_stand_in_every_finished_check() {
     );
     set_forks(dir, false);
     assert_eq!(off(&["check"]), "`fast-mode = false`");
+}
+
+/// Two functions, each with a test. The second test also depends on the process it runs in, as one that
+/// measures memory does: with the mutation it fails in a fork and passes in a new process.
+fn near_a_limit(fast: bool) -> TempDir {
+    let code = "def add(a, b):\n    return a + b\n\n\ndef area(a, b):\n    size = a * b\n    return size\n";
+    let tests = "import os\n\nfrom shop import add, area\n\nCOLLECTED_IN = os.getpid()\n\n\n\
+                 def test_add():\n    assert add(2, 3) == 5\n\n\n\
+                 def test_area():\n    more = 0 if os.getpid() == COLLECTED_IN else 5\n    \
+                 assert area(6, 2) + more not in (3 + 5, None)\n";
+    shop(code, tests, fast)
+}
+
+#[test]
+fn an_old_tests_file_that_cannot_be_removed_stops_the_check_before_any_test() {
+    let dir = near_a_limit(false);
+    write(dir.path(), "verdicts.tests/kept", "");
+    let out = command(dir.path(), python313(), &["check"])
+        .env("TOOWEAK_VERDICTS", "verdicts")
+        .output()
+        .expect("tooweak runs");
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
+    let error = last_line(&out);
+    assert!(
+        error.starts_with("error: cannot write the verdicts file verdicts.tests: "),
+        "{error}"
+    );
+    assert_eq!(text(&out.stdout), "", "tests ran");
+}
+
+#[test]
+fn the_file_next_to_the_verdicts_names_the_test_that_noticed_each_mutation() {
+    let add = "shop.py:2:12 TWK005 tests/test_shop.py::test_add\n\
+               shop.py:2:14 TWK006 tests/test_shop.py::test_add\n";
+    let area = "shop.py:6:14 TWK006 tests/test_shop.py::test_area\n";
+    let none = "shop.py:7:12 TWK005 tests/test_shop.py::test_area\n";
+    for (fast, tests) in [
+        (true, [add, area, none].concat()),
+        (false, [add, none].concat()),
+    ] {
+        let dir = near_a_limit(fast);
+        let check = || {
+            command(dir.path(), python313(), &["check"])
+                .env("TOOWEAK_VERDICTS", "verdicts")
+                .output()
+                .expect("tooweak runs")
+        };
+        let out = check();
+        let named = fs::read_to_string(dir.path().join("verdicts.tests")).expect("the tests");
+        assert_eq!(named, tests, "fast mode {fast}: {}", text(&out.stderr));
+        write(
+            dir.path(),
+            "tests/test_shop.py",
+            "def test_red():\n    assert False\n",
+        );
+        assert_eq!(check().status.code(), Some(2));
+        for left in ["verdicts", "verdicts.tests", "verdicts.partial"] {
+            assert!(
+                !dir.path().join(left).exists(),
+                "a failed check leaves {left}"
+            );
+        }
+    }
+}
+
+// Lines that only a child process runs are not mapped, so the run of the other tests notices this one.
+#[test]
+fn a_test_that_noticed_a_mutation_through_a_child_process_is_named() {
+    let tests = "import subprocess\nimport sys\n\nimport shop\n\n\n\
+                 def test_runs_it():\n    shop.one()\n\n\n\
+                 def test_child():\n    code = 'import shop; assert shop.one() == 1'\n    \
+                 subprocess.run([sys.executable, '-c', code], check=True)\n";
+    for fast in [true, false] {
+        let dir = shop("def one():\n    return 1\n", tests, fast);
+        let out = command(dir.path(), python313(), &["check"])
+            .env("TOOWEAK_VERDICTS", "verdicts")
+            .output()
+            .expect("tooweak runs");
+        let named = fs::read_to_string(dir.path().join("verdicts.tests")).unwrap_or_default();
+        assert_eq!(
+            named,
+            "shop.py:2:12 TWK005 tests/test_shop.py::test_child\n",
+            "fast mode {fast}: {}",
+            text(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn fast_mode_works_under_a_temporary_directory_of_eighty_characters() {
+    let dir = shop(
+        PATH,
+        "from shop import path\n\n\ndef test_path():\n    assert path() == 'data.txt'\n",
+        true,
+    );
+    // Not under the temporary directory of the machine, which may be long already.
+    let base = tempfile::tempdir_in("/tmp").expect("a temp dir");
+    let base = base.path().canonicalize().expect("a real path");
+    let long = base.join("x".repeat(79 - base.as_os_str().len()));
+    fs::create_dir(&long).expect("a directory is created");
+    let out = command(dir.path(), python313(), &["check"])
+        .env("TMPDIR", &long)
+        .env("TOOWEAK_VERDICTS", "verdicts")
+        .output()
+        .expect("tooweak runs");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(!times(&out).contains("fast mode off"), "{}", times(&out));
 }

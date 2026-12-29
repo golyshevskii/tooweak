@@ -81,7 +81,7 @@ fn run(
             let changes = diff::changes(&dir, rev)?;
             if let Some(why) = changes.nothing().filter(|_| !only) {
                 let times = report.tally.times(Duration::ZERO, started.elapsed());
-                if publish(verdicts, "", interrupted)? {
+                if publish(verdicts, "", "", interrupted)? {
                     report.say(&times);
                 }
                 report.print(&format!("nothing to check: {why} since {rev}"))?;
@@ -146,7 +146,7 @@ fn run(
     report.say_rest();
     let lines = report.tally.lines(&chosen.unexecuted);
     let times = report.tally.times(baseline.elapsed, started.elapsed());
-    if publish(verdicts, &lines, interrupted)? {
+    if publish(verdicts, &lines, &report.tally.tests, interrupted)? {
         report.say(&times);
     }
     report.answer(&chosen, scope, started)

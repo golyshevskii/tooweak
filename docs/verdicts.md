@@ -30,6 +30,11 @@ they tell every mutation of a file apart. The lines keep the report's order, wit
 lines first, and a mutation no test executed stands in its place among them. A line holds no time, test name or pytest output, so two runs
 that agree write the same bytes, with any `--jobs`.
 
+`<file>.tests` next to it names the tests that noticed each mutation, in lines like
+`src/shop/tax.py:2:18 TWK006 tests/test_tax.py::test_total`. Look there when a verdict changes between two runs:
+a test that depends on the order, the time or the memory notices what it does not check. The first failure ends
+a run and the order follows measured times, so two runs may name different tests.
+
 | Verdict | Meaning |
 |---|---|
 | `noticed` | A test failed with the mutation |
@@ -42,7 +47,7 @@ that agree write the same bytes, with any `--jobs`.
 | `unknown not-run` | An expected test did not pass or did not run |
 | `unknown not-compiled` | No test process compiled the mutated file |
 
-A file already at the path is removed when the check starts, and the new one appears only when the
+A file already at the path is removed when the check starts, `<file>.tests` too, and the new one appears only when the
 check finishes: until then the lines go to `<file>.partial`, removed if the check fails or is
 interrupted (`SIGKILL` leaves it). So a failed rerun never leaves the verdicts of an earlier run,
 and `compare.py` fails on a missing file instead of reading an empty one as a run that chose no

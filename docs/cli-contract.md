@@ -61,8 +61,8 @@ of a line, or alone on the line above, switches the rule off there; `# !TWK004 !
 
 - **Noticed**: a test fails, or the mutation breaks the collection. The first failure ends the run.
 - **Not noticed**: every test passes. This is a finding.
-- **No reliable answer**: a timeout (10 s plus twice the first run), a crash outside tests, tests that
-  did not run or never loaded the mutation, or a collection error it perhaps did not cause.
+- **No reliable answer**: a timeout (10 s plus twice the first run; `# !TWK004` there avoids the wait), a crash
+  outside tests, tests that did not run or never loaded the mutation, or a collection error it perhaps did not cause.
 
 | Code | Meaning |
 |---|---|
@@ -87,8 +87,8 @@ One pytest process collects the tests, and each mutation runs in a fork of it. N
 changed code of `--diff`, confirm every finding and recheck a sample of the forks: if one disagrees,
 no answer of a fork counts and the check starts again. Fast mode is off with `--jobs` above 1,
 under `pytest-xdist`, without a Unix socket in the temporary directory, or when the collection leaves
-a thread, a file or a socket open. Set `fast-mode = false` for tests that skip themselves in a fork
-or need hooks such as `pytest_sessionfinish`, which do not run there.
+a thread, a file or a socket open. Set `fast-mode = false` for tests that skip themselves in a fork, compare
+memory with a tight limit (a fork holds a little more) or need `pytest_sessionfinish`, which does not run there.
 
 ## Limits
 

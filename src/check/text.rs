@@ -4,7 +4,7 @@ use std::borrow::Borrow;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use crate::mutate::Mutation;
+use crate::mutate::{Mutation, Rule};
 
 /// `1 test` or `2 tests`.
 pub(super) fn counted(count: usize, what: &str) -> String {
@@ -44,6 +44,12 @@ pub(super) fn at_lines(file: &str, lines: &BTreeSet<u32>) -> String {
     let first: Vec<String> = lines.iter().take(5).map(u32::to_string).collect();
     let more = if lines.len() > 5 { ", ..." } else { "" };
     format!("{file}:{}{more}", first.join(", "))
+}
+
+/// `file:1 TWK001, 2 TWK003`: every line with its rule, all that a `# !TWK001` there needs.
+pub(super) fn at_rules(file: &str, places: &BTreeSet<(u32, Rule)>) -> String {
+    let places = places.iter().map(|(line, rule)| format!("{line} {rule}"));
+    format!("{file}:{}", places.collect::<Vec<_>>().join(", "))
 }
 
 /// `path:line:column RULE`, the key of a mutation in the verdicts file.

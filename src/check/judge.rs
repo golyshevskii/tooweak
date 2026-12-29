@@ -337,6 +337,7 @@ impl<'a> Trial<'_, 'a> {
         let none_failed = failures(&confirmation).next().is_none();
         confirmation.compiled |= none_failed;
         judged.verdict = verdict(&confirmation, &expected);
+        judged.failed = failures(&confirmation).cloned().collect();
         judged.spent.confirm(confirmation.elapsed);
         Ok(judged)
     }
@@ -362,6 +363,7 @@ impl<'a> Trial<'_, 'a> {
         let clear = !matches!(found, Verdict::Unknown(_));
         if clear {
             judged.verdict = found;
+            judged.failed = failures(&ran).cloned().collect();
         }
         Ok(clear)
     }
