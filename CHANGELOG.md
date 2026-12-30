@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0](https://github.com/golyshevskii/tooweak/compare/v0.9.1...v0.10.0) - 2026-12-30
+
+### Added
+
+- *(check)* [**breaking**] mutate `+=` and `-=` ([#36](https://github.com/golyshevskii/tooweak/pull/36))
+
+### Fixed
+
+- *(check)* name every timed-out mutation with its rule ([#40](https://github.com/golyshevskii/tooweak/pull/40))
+
 ## [0.9.1](https://github.com/golyshevskii/tooweak/compare/v0.9.0...v0.9.1) - 2026-12-28
 
 ### Fixed
