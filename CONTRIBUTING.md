@@ -1,5 +1,10 @@
 # Contributing to tooweak
 
+## Issues
+
+Report a bug or suggest an improvement in [Issues](https://github.com/golyshevskii/tooweak/issues). People and AI
+agents follow the same rules, in [the template](.github/ISSUE_TEMPLATE/report.md).
+
 ## Pull request titles and release versions
 
 Every ordinary pull request title must follow
