@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
+import math
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,7 +27,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.append(str(HERE.parent / "scripts"))
 
 from compare import label, read, section
-from records import results, slug
+from records import Invalid, load, results, slug
 
 SECTIONS = ("Blocks", "Explained", "Improvements", "Unconfirmed", "Unstable in the baseline", "Needs a human")
 KINDS = ("noticed", "missed", "unknown", "unexecuted")
@@ -198,6 +199,7 @@ def compare_report(
     accepted: Path | None = None,
     labels: Path = HERE / "labels.txt",
     explanations: Path = HERE / "explanations.txt",
+    holdout: frozenset[str] = frozenset(),
 ) -> tuple[str, bool]:
     """Return the Markdown report of a run and whether a confirmed transition blocks."""
     if not (baseline / "1").is_dir():
@@ -228,6 +230,7 @@ def compare_report(
     unlabeled = 0
     rules: dict[str, list[int]] = {}
     marks: dict[tuple[str, str], list[str | None]] = {}
+    held: dict[str, list[str | None]] = {name: [] for name in repositories if name in holdout}
     for repository in repositories:
         old, new = side(baseline / "1", repository) or Side(), side(used, repository) or Side()
         old_counts, new_counts = old.counts(), new.counts()
@@ -250,6 +253,8 @@ def compare_report(
                 found = useful(repository, key, fingerprint, known)
                 if name == "run":
                     marks.setdefault((repository, key.rsplit(":", 1)[0]), []).append(found)
+                    if repository in held:
+                        held[repository].append(found)
                     counts = rules.setdefault(key.split()[1], [0, 0, 0])
                     counts[0] += found == "useful"
                     counts[1] += found is not None
@@ -271,6 +276,7 @@ def compare_report(
         f"Useful lines: {share(len(marks) - len(rest), len(marks))}, "
         f"{sum(None in line for line in rest)} of the others with an unlabeled change.\n"
     )
+    text += held_out(held)
     text += measures(used, repositories)
     blocks = False
     for title, old_dir in (("the baseline", baseline / "1"), ("the accepted build", accepted)):
@@ -319,7 +325,7 @@ def measures(used: Path, repositories: list[str]) -> str:
     )
 
 
-def baseline_report(baseline: Path, labels: Path = HERE / "labels.txt") -> str:
+def baseline_report(baseline: Path, labels: Path = HERE / "labels.txt", holdout: frozenset[str] = frozenset()) -> str:
     """Write `unstable.txt` of the two baseline runs and return their metrics in Markdown."""
     for number in ("1", "2"):
         if not (baseline / number).is_dir():
@@ -334,6 +340,7 @@ def baseline_report(baseline: Path, labels: Path = HERE / "labels.txt") -> str:
         "| same verdicts | useful |\n|---|---|---|---|---|---|---|---|---|\n"
     )
     unstable_lines = []
+    held: dict[str, list[str | None]] = {name: [] for name in repositories if name in holdout}
     total = [0] * 9
     for repository in repositories:
         first, second = side(baseline / "1", repository) or Side(), side(baseline / "2", repository)
@@ -345,6 +352,8 @@ def baseline_report(baseline: Path, labels: Path = HERE / "labels.txt") -> str:
         shaky = unstable(baseline, repository)
         unstable_lines += [f"{repository} {key} {old} {new}\n" for key, (old, new) in shaky.items()]
         marks = [useful(repository, key, fingerprint, known) for key, fingerprint in first.findings.items()]
+        if repository in held:
+            held[repository] = marks
         good, marked = marks.count("useful"), sum(mark is not None for mark in marks)
         text += (
             f"| {repository} | {first.outcome}, {second.outcome} | {checked} | {' / '.join(map(str, counts))} | "
@@ -358,7 +367,42 @@ def baseline_report(baseline: Path, labels: Path = HERE / "labels.txt") -> str:
         f"{share(total[5], total[6])} | {share(total[7], total[8])} |\n"
     )
     (baseline / "unstable.txt").write_text("".join(unstable_lines), encoding="utf-8")
+    return text + (f"\n{held_out(held)}" if held else "")
+
+
+def held_out(held: dict[str, list[str | None]]) -> str:
+    """
+    Return the useful share of the held-out records, `held` with the label of each finding, all and without the largest.
+
+    One project can carry most of the findings, as autopep8 did, so the share is also given without it.
+    """
+    if not held:
+        return ""
+
+    def part(names: list[str]) -> str:
+        labels = [mark for name in names for mark in held[name]]
+        marked = [mark for mark in labels if mark is not None]
+        good = marked.count("useful")
+        text = "no share"
+        if marked:
+            low, high = interval(good, len(marked))
+            text = f"{good / len(marked):.1%}, 95% interval {low:.1%} to {high:.1%}"
+        return f"{share(good, len(marked))}, {text}; {len(labels) - len(marked)} unlabeled.\n"
+
+    text = f"Useful findings of the held-out records ({len(held)}): {part(list(held))}"
+    if len(held) > 1:
+        largest = max(held, key=lambda name: len(held[name]))
+        text += f"Without {largest}, which has the most: {part([name for name in held if name != largest])}"
     return text
+
+
+def interval(part: int, whole: int) -> tuple[float, float]:
+    """Return the 95% Wilson interval of a share; it takes the findings as independent, so it is at its narrowest."""
+    z = 1.96
+    value, spread = part / whole, z * z / whole
+    middle = (value + spread / 2) / (1 + spread)
+    half = z * math.sqrt((value * (1 - value) + spread / 4) / whole) / (1 + spread)
+    return middle - half, middle + half
 
 
 def weighted(rules: dict[str, list[int]]) -> str:
@@ -435,14 +479,15 @@ def main() -> None:
     options = parser.parse_args()
     accepted = HERE / "accepted" if (HERE / "accepted").is_dir() else None
     try:
+        holdout = frozenset(record.repository for record in load() if record.holdout)
         if len(options.run) > 1:
             text, blocks = stability_report([Path(run) for run in options.run]), False
         elif options.run == ["baseline"]:
-            text, blocks = baseline_report(HERE / "baseline"), False
+            text, blocks = baseline_report(HERE / "baseline", holdout=holdout), False
             (HERE / "baseline" / "metrics.md").write_text(text, encoding="utf-8")
         else:
-            text, blocks = compare_report(Path(options.run[0]), HERE / "baseline", accepted)
-    except (FileNotFoundError, KeyError, ValueError) as error:
+            text, blocks = compare_report(Path(options.run[0]), HERE / "baseline", accepted, holdout=holdout)
+    except (FileNotFoundError, KeyError, ValueError, Invalid) as error:
         print(f"error: {error}", file=sys.stderr)
         sys.exit(2)
     sys.stdout.write(text)

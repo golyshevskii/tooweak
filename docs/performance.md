@@ -23,7 +23,7 @@ $ cargo build --release
 $ python scripts/bench.py --tooweak target/release/tooweak --jobs 1 --jobs 2 --jobs 4
 ```
 
-Each generated project has 24 small functions, five changes each:
+Each generated project has 24 small functions and gets 96 to 125 mutations:
 
 | Load | What it stands for |
 |---|---|
@@ -34,22 +34,21 @@ Each generated project has 24 small functions, five changes each:
 | `shared` | Five slow tests that check nothing run before the test that notices |
 | `hot` | A helper that 40 slow tests run without checking it |
 
-Seconds for a whole check, median of three runs, on a 10-core arm64 Mac with Python 3.13, pytest
-9.2.0 and pytest-xdist 3.9.0. Each column adds a step; the last two replace fast mode with `--jobs`.
+Seconds for a whole check with `0.10.0`, median of three runs, on a 10-core arm64 Mac with Python 3.13, pytest
+9.2.0 and pytest-xdist 3.9.0. `--jobs` above 1 replaces fast mode.
 
-| Load | First run | Step 1 | + 2 | + 3 | + 4, fast mode | 5, `--jobs 2` | 5, `--jobs 4` |
-|---|---|---|---|---|---|---|---|
-| `fast` | 0.2 | 17.3 | 17.3 | 17.1 | 2.9 | 10.3 | 5.8 |
-| `slow-start` | 0.7 | 82.5 | 82.5 | 82.4 | 69.2 | 42.7 | 22.3 |
-| `survivors` | 2.6 | 106.7 | 106.5 | 105.4 | 96.2 | 52.6 | 27.7 |
-| `xdist` | 0.9 | 110.0 | 109.9 | 110.3 | 112.0 | 58.8 | 31.6 |
-| `shared` | 7.5 | 63.9 | 61.7 | 25.2 | 9.5 | 17.6 | 13.3 |
-| `hot` | 2.6 | 45.2 | 32.9 | 32.0 | 28.4 | 18.0 | 11.1 |
+| Load | First run | Fast mode | `--jobs 2` | `--jobs 4` |
+|---|---|---|---|---|
+| `fast` | 0.2 | 2.9 | 10.8 | 5.9 |
+| `slow-start` | 0.7 | 70.7 | 43.6 | 23.1 |
+| `survivors` | 2.5 | 98.7 | 57.2 | 31.1 |
+| `xdist` | 0.9 | 113.4 | 60.7 | 33.2 |
+| `shared` | 7.0 | 17.1 | 25.8 | 20.6 |
+| `hot` | 2.6 | 31.0 | 23.0 | 14.7 |
 
-Measured before that last run was added: it adds about one first run to a check. Since then a fork
-also waits for a hanging change as long as a new process does.
-The verdicts are the same in every column. Fast mode gains little where each fork pays a slow
-session fixture or most changes go unnoticed, and nothing under `xdist`; there `--jobs` helps more.
+Fast mode wins where the tests themselves are quick. Where each fork pays a slow session fixture, most mutations
+go unnoticed, or `xdist` keeps fast mode off, `--jobs` helps more. Every column notices the same number of
+mutations, except that `xdist` with `--jobs 4` left 2 of 120 without a reliable answer in one run of three.
 
 `--verdicts DIR` saves the verdicts of every run and fails when two repeats of a load disagree; see
 [verdicts.md](verdicts.md) for comparing two builds.

@@ -25,7 +25,7 @@ def record(number: int, role: str = "random", **changes: object) -> dict[str, ob
 
 
 def valid_records() -> list[dict[str, object]]:
-    return [record(number, "reference") for number in range(5)] + [record(number) for number in range(5, 20)]
+    return [record(number, "reference") for number in range(5)] + [record(number) for number in range(5, 30)]
 
 
 def write(tmp_path: Path, records: list[dict[str, object]], lock: str = LOCK) -> Path:
@@ -41,7 +41,7 @@ def write(tmp_path: Path, records: list[dict[str, object]], lock: str = LOCK) ->
 def test_the_committed_corpus_is_complete() -> None:
     records = load()
     assert [item.role for item in records].count("reference") == 5
-    assert len(records) == 20
+    assert len(records) == 30
     assert all(item.lock.is_file() for item in records)
 
 
@@ -49,6 +49,12 @@ def test_a_valid_corpus_loads(tmp_path: Path) -> None:
     records = load(write(tmp_path, valid_records()))
     assert records[0].volume == "corpus-owner-project-0"
     assert records[0].lock == tmp_path / "locks" / "owner-project-0.txt"
+
+
+def test_only_a_record_marked_so_is_held_out(tmp_path: Path) -> None:
+    records = valid_records()
+    records[9]["holdout"] = True
+    assert [item.repository for item in load(write(tmp_path, records)) if item.holdout] == ["owner/project-9"]
 
 
 @pytest.mark.parametrize(
@@ -59,6 +65,7 @@ def test_a_valid_corpus_loads(tmp_path: Path) -> None:
         (7, {"repository": "OWNER/Project-2"}, "OWNER/Project-2 is listed twice"),
         (7, {"role": "holdout"}, "owner/project-7: unknown role holdout"),
         (7, {"kind": "docs"}, "owner/project-7: unknown kind docs"),
+        (2, {"holdout": True}, "owner/project-2: a reference record cannot be held out"),
         (7, {"passed": 49}, "owner/project-7: fewer than 50 passed tests"),
     ],
 )
@@ -80,10 +87,10 @@ def test_an_unknown_or_missing_field_is_named(tmp_path: Path) -> None:
 
 def test_a_wrong_split_of_roles_is_refused(tmp_path: Path) -> None:
     records = valid_records()
-    with pytest.raises(Invalid, match=r"^the corpus needs 5 reference and 15 random records, not 5 and 14$"):
+    with pytest.raises(Invalid, match=r"^the corpus needs 5 reference and 25 random records, not 5 and 24$"):
         load(write(tmp_path, records[:-1]))
     records[0]["role"] = "random"
-    with pytest.raises(Invalid, match=r"^the corpus needs 5 reference and 15 random records, not 4 and 16$"):
+    with pytest.raises(Invalid, match=r"^the corpus needs 5 reference and 25 random records, not 4 and 26$"):
         load(write(tmp_path, records))
 
 
@@ -134,7 +141,13 @@ def test_the_random_five_of_a_commit_are_pinned() -> None:
     assert names == PINNED
 
 
-PINNED = ["pallets/click", "agronholm/typeguard", "alpacahq/alpaca-mcp-server", "jpadilla/pyjwt", "python-attrs/attrs"]
+PINNED = [
+    "pallets/click",
+    "encode/django-rest-framework",
+    "agronholm/typeguard",
+    "alpacahq/alpaca-mcp-server",
+    "jpadilla/pyjwt",
+]
 
 
 def test_the_ready_mark_changes_with_every_pinned_field_of_a_record(tmp_path: Path) -> None:
