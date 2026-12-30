@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from report import baseline_report, compare_report, stability_report
+from report import baseline_report, compare_report, held_out as held_out_text, stability_report
 
 SUMMARY = "checked {} mutations: x; total 1.0s\n"
 
@@ -235,12 +235,33 @@ def test_without_a_baseline_the_report_says_how_to_take_it(tmp_path: Path) -> No
         compare_report(run, tmp_path / "empty")
 
 
-def test_the_command_exits_two_on_an_unreadable_verdicts_file(tmp_path: Path) -> None:
+def checkout(tmp_path: Path) -> None:
+    """Copy what `corpus/report.py` reads, without the runs of this machine."""
     root = Path(__file__).resolve().parents[2]
     for name in ("corpus", "scripts"):
         (tmp_path / name).mkdir()
         for file in (root / name).glob("*.py"):
             shutil.copy(file, tmp_path / name)
+    shutil.copy(root / "corpus" / "corpus.json", tmp_path / "corpus")
+    shutil.copytree(root / "corpus" / "locks", tmp_path / "corpus" / "locks")
+
+
+def test_the_command_takes_the_held_out_records_from_the_corpus(tmp_path: Path) -> None:
+    checkout(tmp_path)
+    _, run = layout(tmp_path / "corpus", {A: "missed"}, {A: "missed"})
+    for directory in (tmp_path / "corpus" / "baseline" / "1", tmp_path / "corpus" / "baseline" / "2", run / "1"):
+        record(directory, {A: "missed"}, name="scrapy-parsel")
+    summary = json.loads((run / "run.json").read_text())
+    (run / "run.json").write_text(json.dumps({**summary, "records": ["owner/a", "scrapy/parsel"]}))
+    script = tmp_path / "corpus" / "report.py"
+    for argument in ("baseline", str(run)):
+        done = subprocess.run([sys.executable, str(script), argument], capture_output=True, text=True, check=False)
+        assert done.returncode == 0, done.stderr
+        assert "Useful findings of the held-out records (1): 0/0, no share; 1 unlabeled.\n" in done.stdout
+
+
+def test_the_command_exits_two_on_an_unreadable_verdicts_file(tmp_path: Path) -> None:
+    checkout(tmp_path)
     _, run = layout(tmp_path / "corpus", {A: "noticed"}, {A: "noticed"})
     (run / "1" / "owner-a.verdicts").write_text("cut\n")
     script = tmp_path / "corpus" / "report.py"
@@ -466,3 +487,72 @@ def test_a_run_stopped_at_the_limit_is_refused(tmp_path: Path) -> None:
     record(each[1] / "1", None, "stopped", None)
     with pytest.raises(ValueError, match="owner/a: stopped at the limit in"):
         stability_report(each)
+
+
+def held_out(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """Lay out a run of owner/a, which is not held out, and of owner/b with 3 findings and owner/c with 2, which are."""
+    base, run = layout(tmp_path, {A: "missed"}, {A: "missed"})
+    places = {"owner-b": (1, 2, 3), "owner-c": (1, 2)}
+    for name, numbers in places.items():
+        for directory in (base / "1", base / "2", run / "1"):
+            record(directory, {f"src/a.py:{number}:1 TWK001": "missed" for number in numbers}, name=name)
+    summary = json.loads((run / "run.json").read_text())
+    (run / "run.json").write_text(json.dumps({**summary, "records": ["owner/a", "owner/b", "owner/c"]}))
+    labels = tmp_path / "labels.txt"
+    marks = [("a", A, "useful"), ("b", "src/a.py:1:1 TWK001", "useful"), ("b", "src/a.py:2:1 TWK001", "useful")]
+    marks += [("c", "src/a.py:1:1 TWK001", "useful"), ("c", "src/a.py:2:1 TWK001", "equivalent")]
+    labels.write_text("".join(f"owner/{name} {key} {'f' * 12} {mark}\n" for name, key, mark in marks))
+    return base, run, labels
+
+
+HELD_OUT = (
+    "Useful findings of the held-out records (2): 3/4, 75.0%, 95% interval 30.1% to 95.4% "
+    "if they were independent; 1 unlabeled.\n"
+    "Without owner/b, which has the most: 1/2, 50.0%, 95% interval 9.5% to 90.5% if they were independent; 0 unlabeled.\n"
+)
+
+
+def test_the_held_out_records_have_a_share_of_their_own(tmp_path: Path) -> None:
+    base, run, labels = held_out(tmp_path)
+    holdout = frozenset({"owner/b", "owner/c", "owner/not-in-this-run"})
+    assert HELD_OUT in compare_report(run, base, labels=labels, holdout=holdout)[0]
+    assert baseline_report(base, labels, holdout).endswith("\n" + HELD_OUT)
+
+
+def test_a_run_without_held_out_records_does_not_mention_them(tmp_path: Path) -> None:
+    base, run, labels = held_out(tmp_path)
+    assert "held-out" not in compare_report(run, base, labels=labels, holdout=frozenset())[0]
+    assert "held-out" not in baseline_report(base, labels, frozenset())
+
+
+def test_held_out_records_without_a_label_have_no_share(tmp_path: Path) -> None:
+    base, run, _ = held_out(tmp_path)
+    text, _ = compare_report(run, base, labels=tmp_path / "none.txt", holdout=frozenset({"owner/c"}))
+    assert "Useful findings of the held-out records (1): 0/0, no share; 2 unlabeled.\n" in text
+    assert "Without" not in text
+
+
+def test_a_share_at_the_edge_keeps_its_interval_within_it() -> None:
+    assert "0/15, 0.0%, 95% interval 0.0% to 20.4%" in held_out_text({"owner/a": ["noise"] * 15})
+    assert "15/15, 100.0%, 95% interval 79.6% to 100.0%" in held_out_text({"owner/a": ["useful"] * 15})
+
+
+def test_held_out_records_without_findings_name_no_largest() -> None:
+    assert "Without" not in held_out_text({"owner/a": [], "owner/b": []})
+
+
+def test_the_command_exits_two_on_a_broken_corpus(tmp_path: Path) -> None:
+    checkout(tmp_path)
+    (tmp_path / "corpus" / "locks" / "pallets-click.txt").unlink()
+    script = tmp_path / "corpus" / "report.py"
+    done = subprocess.run([sys.executable, str(script), "baseline"], capture_output=True, text=True, check=False)
+    assert (done.returncode, done.stderr) == (2, "error: pallets/click: no lock file locks/pallets-click.txt\n")
+
+
+def test_the_stability_of_saved_runs_does_not_need_the_corpus(tmp_path: Path) -> None:
+    checkout(tmp_path)
+    (tmp_path / "corpus" / "corpus.json").unlink()
+    paths = [str(path) for path in runs(tmp_path, *[{A: "noticed"}] * 4)]
+    script = tmp_path / "corpus" / "report.py"
+    done = subprocess.run([sys.executable, str(script), *paths], capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr

@@ -381,7 +381,9 @@ def ignoring_tree(work: Path, *left: str) -> str:
     tree = work / "tree"
     tree.mkdir()
     git(tree, "init", "-q")
-    (tree / ".gitignore").write_text("__pycache__/\n.pytest_cache/\n.hypothesis/\n.mypy_cache/\n*version.py\nbuild/\n")
+    (tree / ".gitignore").write_text(
+        "__pycache__/\n.pytest_cache/\n.hypothesis/\n.mypy_cache/\n.coverage\n*version.py\nbuild/\n"
+    )
     git(tree, "add", ".gitignore")
     git(tree, "commit", "-qm", "one")
     for name in left:
@@ -397,7 +399,7 @@ def test_the_run_script_refuses_a_head_it_cannot_check_out(tmp_path: Path) -> No
 
 
 def test_the_run_script_removes_the_caches_a_run_leaves_and_keeps_generated_version_files(tmp_path: Path) -> None:
-    caches = ["pkg/__pycache__/a.pyc", ".pytest_cache/v", ".hypothesis/db", "tests/mypy/.mypy_cache/x"]
+    caches = ["pkg/__pycache__/a.pyc", ".pytest_cache/v", ".hypothesis/db", "tests/mypy/.mypy_cache/x", ".coverage"]
     versions = ["src/pkg/_version.py", "src/other/version.py"]
     head = ignoring_tree(tmp_path, *caches, *versions)
     done = run_script(tmp_path, head)

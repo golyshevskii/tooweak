@@ -42,6 +42,7 @@ class Record:
     head: str
     passed: int
     passed_ids: str
+    holdout: bool = False  # chosen after the rules were tuned on the others, so its findings can check them
     root: Path = HERE
 
     @property
@@ -60,8 +61,8 @@ class Record:
 def checked(item: dict[str, Any], root: Path) -> Record:
     name = item.get("repository", "?")
     wanted = {field.name for field in fields(Record)} - {"root"}
-    if item.keys() != wanted:
-        missing = [f"missing {key}" for key in sorted(wanted - item.keys())]
+    if item.keys() | {"holdout"} != wanted:
+        missing = [f"missing {key}" for key in sorted(wanted - item.keys() - {"holdout"})]
         unknown = [f"unknown {key}" for key in sorted(item.keys() - wanted)]
         raise Invalid(f"{name}: fields differ: {', '.join(missing + unknown)}")
     record = Record(**item, root=root)
@@ -72,6 +73,10 @@ def checked(item: dict[str, Any], root: Path) -> Record:
         raise Invalid(f"{name}: unknown role {record.role}")
     if record.kind not in KINDS:
         raise Invalid(f"{name}: unknown kind {record.kind}")
+    if not isinstance(record.holdout, bool):
+        raise Invalid(f"{name}: holdout is not true or false")
+    if record.holdout and record.role == "reference":
+        raise Invalid(f"{name}: a reference record cannot be held out")
     if record.passed < 50:
         raise Invalid(f"{name}: fewer than 50 passed tests")
     if not record.lock.is_file():
@@ -96,9 +101,9 @@ def load(path: Path = HERE / "corpus.json") -> list[Record]:
             raise Invalid(f"{record.repository} is listed twice")
         seen.add(record.repository.lower())
     roles = [record.role for record in records]
-    if (roles.count("reference"), roles.count("random")) != (5, 15):
+    if (roles.count("reference"), roles.count("random")) != (5, 25):
         raise Invalid(
-            f"the corpus needs 5 reference and 15 random records, "
+            f"the corpus needs 5 reference and 25 random records, "
             f"not {roles.count('reference')} and {roles.count('random')}"
         )
     return records

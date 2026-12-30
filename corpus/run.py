@@ -35,7 +35,7 @@ from records import SETS, Invalid, Record, chosen, load, results
 
 SET_LIMITS = {"reference": 120.0, "random": 900.0, "full": None}
 AT_ONCE = 5
-# Builds up to 0.8.1, the baseline among them, print the rules of a finding in its first line and
+# Builds up to 0.8.1 print the rules of a finding in its first line and
 # `checked 0 mutations: ...` as the last line of stdout.
 SUMMARY = re.compile(r"^(?:checked (?P<checked>\d+)|(?:ok: )?\d+) mutations?\b.*s\)?$", re.MULTILINE)
 FINDING = re.compile(
@@ -49,7 +49,7 @@ rm -rf /work/out && mkdir /work/out
 cd /work/tree
 test "$(cat /work/ready 2>/dev/null)" = "$3" || { echo "not prepared: run corpus/prepare.py" >&2; exit 97; }
 find . -path ./.git -prune -o -type d \\( -name __pycache__ -o -name .pytest_cache -o -name .hypothesis -o -name .mypy_cache \\) \
-  -prune -exec rm -rf {} + || { echo "cannot remove the caches of earlier runs" >&2; exit 98; }
+  -prune -exec rm -rf {} + -o -type f -name .coverage -exec rm -f {} + || { echo "cannot remove the caches of earlier runs" >&2; exit 98; }
 { git reset -q --hard "$2" && git clean -fdq && test "$(git rev-parse HEAD)" = "$2" \
   && changed=$(git status --porcelain) && test -z "$changed"; } || { echo "the tree differs from the head" >&2; exit 98; }
 left=$(git ls-files --others --ignored --exclude-standard | grep -Ev '(^|/)_?version\\.py$')

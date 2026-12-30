@@ -1,14 +1,15 @@
 # The public corpus
 
-Twenty public Python projects, one approved pull request each, pinned with every test dependency.
+Thirty public Python projects, one approved pull request each, pinned with every test dependency.
 A build of `tooweak` runs `tooweak check --diff <base>` on them and is compared mutation by
-mutation with the baseline of `0.8.0` and with the last accepted build, when there is one. For work
+mutation with the baseline of `0.10.0` and with the last accepted build, when there is one. For work
 on tooweak itself; nothing here ships in the wheel.
 
 ## Records
 
 `corpus.json` holds each record: repository, role, pull request, the merge commit (head) and its
-first parent (base), the kind of change, and the number and fingerprint of the tests that pass.
+first parent (base), the kind of change, the number and fingerprint of the tests that pass, and
+whether it is held out.
 `locks/` pins each test environment as hashed PyPI wheels for Linux aarch64 and x86_64.
 
 A project was taken when:
@@ -23,17 +24,27 @@ A project was taken when:
 The five records added on 2026-12-26 (autopep8, pyupgrade, pyjwt, h2, pytest-bdd) also have a pull
 request written by a person, whose changed code the pinned tests execute, and tests that passed 15 times in a row.
 
+Ten more are held out: added on 2026-12-30, after the rules had been tuned on the first twenty, to check the rules on
+projects they have not seen. They are marked `holdout` in `corpus.json`, and the report gives their useful share apart.
+Once their findings are used to change a rule, the mark goes; seeing them in a report is not such a use. They follow
+the conditions above, except that:
+
+- a project has more than 500 stars and commits of people on its default branch in the last 90 days;
+- its tests take at most 5 seconds under plain pytest and passed 15 times in a row;
+- the pull request comes from the account of a person, though an agent may have written the code, and changes what the
+  code outside the tests does, not only its imports, comments or layout. Three of the ten change no tests.
+
 A record changes only by an amendment that names the reason; a poor result of tooweak is not one.
 
 | Set | Records | Limit | When |
 |---|---|---|---|
 | `reference` | five fast records with something to check | 120 s | every change to how tooweak chooses, runs or judges mutations |
-| `random` | five of the other fifteen, chosen by the commit of the checkout | 900 s | with `reference`, on a change to the rules, the scope or the test runs |
-| `full` | all twenty | none | before a release |
+| `random` | five of the other twenty-five, chosen by the commit of the checkout | 900 s | with `reference`, on a change to the rules, the scope or the test runs |
+| `full` | all thirty | none | before a release |
 
 ## Running
 
-Docker is required; the first preparation downloads about 2 GB. A report needs the
+Docker is required; the first preparation downloads about 3 GB. A report needs the
 [baseline](#baseline-and-accepted-build) of this machine. One `prepare.py` or `run.py` runs at a
 time on a machine, whatever the checkout. Keep the machine awake (`caffeinate -s`): a sleep can change a verdict.
 
@@ -64,20 +75,25 @@ address or the host is open; `CORPUS_PROBES="host:port ..."` adds targets of you
 - **Useful findings**: the share weighted by rule and the number of unlabeled findings, both in the
   report of every run.
 
-## State of 0.8.0
+## State of 0.10.0
 
 | Measure | Result |
 |---|---|
-| Useful findings of the first run, weighted by rule | 47.9%, 92 of 192, all labeled |
-| Without a reliable answer | 115 of 2427 mutations in each of the first two runs; 84 of them in pluggy |
-| Stability, four full runs | 2 of 2429 verdicts differ, both by a timeout |
-| Seconds summed over the records, the same runs | 2075 to 2099, a spread of 1.2% |
-| False findings in the five newest records | 15 of 89, all in autopep8 |
+| Useful findings of the first run | 62.9%, 190 of 302, all labeled |
+| The same on the first twenty records | 52.5%, 94 of 179 |
+| The same on the ten held out | 78.0%, 96 of 123; 61.2%, 41 of 67, without prettytable |
+| Findings in the changed lines themselves | 6 of 302; the others are in code that new or changed tests run |
+| Without a reliable answer in the first run | 136 of 3781 mutations, 103 of them in pluggy and pytest-bdd |
+| Stability, four full runs | 8 of 3783 verdicts differ, none in the ten: 5 by a timeout, and 3 in pytest-bdd were noticed in one run and missed in three |
+| Seconds summed over the records, the same runs | 2690 to 2783, a spread of 3.5% |
+| False findings in the ten | 0 of 123 |
 
-Each of those 89 changes was also made in the file itself and the whole suite run twice. In 15 the suite
-failed: autopep8 tests its command line by running `autopep8.py` by its path, and up to `0.9.0` such a process
-ran the original code. Later versions run the mutated code there and report all 15 as noticed. They are labeled
-`noise`, as a test exists already: lines 626, 3749, 3997, 4045, 4053, 4067, 4074 and 4115, and `3721:48`.
+The share of the ten is high because of one project: in prettytable 55 of 56 findings are useful, 25 of them in one
+constructor. Five of the ten have no findings. The three pull requests that change no tests have 12 mutations in all,
+every one noticed.
+
+Each of the 123 changes was also made in the file itself, and the whole suite passed twice with it. 88 of the mutations
+reported as noticed were made the same way, and plain pytest failed with every one.
 
 ## Baseline and accepted build
 
@@ -87,7 +103,7 @@ them. Take the runs themselves once on each machine, after moving the runs of an
 shows only the seconds when they came out as committed:
 
 ```console
-$ uv run --no-project python corpus/build.py v0.8.0
+$ uv run --no-project python corpus/build.py v0.10.0
 $ uv run --no-project python corpus/run.py corpus/out/tooweak-<commit> full --no-repeat --out corpus/baseline/1
 $ uv run --no-project python corpus/run.py corpus/out/tooweak-<commit> full --no-repeat --out corpus/baseline/2
 $ uv run --no-project python corpus/report.py baseline

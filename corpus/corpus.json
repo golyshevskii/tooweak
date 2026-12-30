@@ -198,5 +198,115 @@
   "head": "36e8a5120e811febd383e936d12a5bf59a6cdf0b",
   "passed": 140,
   "passed_ids": "67deb33ab9404640"
+ },
+ {
+  "repository": "PyCQA/pyflakes",
+  "role": "random",
+  "kind": "code",
+  "pull": 904,
+  "base": "8d33e0eba43fb3e71a918f8e7dc1c0c21fede8c6",
+  "head": "9f0a7f9c8feb4d086a918a708bb778b38ce7a248",
+  "passed": 766,
+  "passed_ids": "71763091e7d72622",
+  "holdout": true
+ },
+ {
+  "repository": "prettytable/prettytable",
+  "role": "random",
+  "kind": "mixed",
+  "pull": 633,
+  "base": "5be7258cd330258235362e7b77086da608f65b5c",
+  "head": "b275b7a74c120fdaa5b15b0e2bd4438aab2599b6",
+  "passed": 343,
+  "passed_ids": "1558c65c8dcedfb4",
+  "holdout": true
+ },
+ {
+  "repository": "getsentry/responses",
+  "role": "random",
+  "kind": "mixed",
+  "pull": 838,
+  "base": "70b2a836c41179f81890cc03f8b0cc5b1eba66f1",
+  "head": "e68019c21a2d8ff0ab48484d4d6f1d81a3fc100b",
+  "passed": 261,
+  "passed_ids": "d0e6c856a8e32061",
+  "holdout": true
+ },
+ {
+  "repository": "mido/mido",
+  "role": "random",
+  "kind": "mixed",
+  "pull": 674,
+  "base": "5bc189bdee902014408c79cef27e66ba8666384a",
+  "head": "d261ee41db32717fb73dfaa14162159fb6529ef5",
+  "passed": 127,
+  "passed_ids": "f1f3a53af20a62bb",
+  "holdout": true
+ },
+ {
+  "repository": "encode/django-rest-framework",
+  "role": "random",
+  "kind": "mixed",
+  "pull": 10149,
+  "base": "de14e02357d2a2e221aa54c458719827b4178ed3",
+  "head": "8958b5a6acfd5a73ea03fca236feeb2b2442952e",
+  "passed": 1613,
+  "passed_ids": "2974dde13530d264",
+  "holdout": true
+ },
+ {
+  "repository": "oauthlib/oauthlib",
+  "role": "random",
+  "kind": "mixed",
+  "pull": 990,
+  "base": "63c6104325c1697b0f64793ec9df589d7aa24d58",
+  "head": "51e33dd2484818b4b2b4114507e9b78613dcd173",
+  "passed": 837,
+  "passed_ids": "1380cf892c977e8a",
+  "holdout": true
+ },
+ {
+  "repository": "python-validators/validators",
+  "role": "random",
+  "kind": "mixed",
+  "pull": 439,
+  "base": "c615278d857f0c4c88c0df886e398f668abff1f6",
+  "head": "030f6495c0674a46d431a6b60d407a189be607ee",
+  "passed": 1029,
+  "passed_ids": "e4c950a6649c4374",
+  "holdout": true
+ },
+ {
+  "repository": "python-semver/python-semver",
+  "role": "random",
+  "kind": "code",
+  "pull": 511,
+  "base": "e5f2c0fb238d788eee7383b683f4df4e33f72b23",
+  "head": "b630316d69260cf10caaf7dec86db70137254161",
+  "passed": 536,
+  "passed_ids": "e57f7bf73ac4e889",
+  "holdout": true
+ },
+ {
+  "repository": "alecthomas/voluptuous",
+  "role": "random",
+  "kind": "mixed",
+  "pull": 545,
+  "base": "4bb43521fc3b0cbdc9c7b8cd2fd93e9b569675a8",
+  "head": "f5143526608dff2d60984b53d5ee0d5cf01f0ccd",
+  "passed": 199,
+  "passed_ids": "792bf64052d67a08",
+  "holdout": true
+ },
+ {
+  "repository": "scrapy/parsel",
+  "role": "random",
+  "kind": "code",
+  "pull": 372,
+  "base": "d3be0a05b132cf3e42e4b8bacd36c389dc96d7d7",
+  "head": "7b816e73751174101b7e1fb7bc4870cba890f8a6",
+  "passed": 512,
+  "passed_ids": "e97794936ccb6f51",
+  "holdout": true
  }
 ]
