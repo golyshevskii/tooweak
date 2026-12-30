@@ -26,7 +26,8 @@ request written by a person, whose changed code the pinned tests execute, and te
 
 Ten more are held out: added on 2026-12-30, after the rules had been tuned on the first twenty, to check the rules on
 projects they have not seen. They are marked `holdout` in `corpus.json`, and the report gives their useful share apart.
-Once their findings are used to change a rule, the mark goes; seeing them in a report is not such a use. They follow the conditions above, except that:
+Once their findings are used to change a rule, the mark goes; seeing them in a report is not such a use. They follow
+the conditions above, except that:
 
 - a project has more than 500 stars and commits of people on its default branch in the last 90 days;
 - its tests take at most 5 seconds under plain pytest and passed 15 times in a row;

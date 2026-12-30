@@ -47,8 +47,8 @@ Seconds for a whole check with `0.10.0`, median of three runs, on a 10-core arm6
 | `hot` | 2.5 | 31.0 | 23.0 | 14.7 |
 
 Fast mode wins where the tests that notice a mutation are quick. Where each fork pays a slow session fixture or slow
-tests, many mutations go unnoticed, or `xdist` keeps fast mode off, `--jobs` helps more. Every column notices the same number of
-mutations, except that `xdist` with `--jobs 4` left 2 of 120 without a reliable answer in one run of three.
+tests, many mutations go unnoticed, or `xdist` keeps fast mode off, `--jobs` helps more. Every column notices the same
+number of mutations, except that `xdist` with `--jobs 4` left 2 of 120 without a reliable answer in one run of three.
 
 `--verdicts DIR` saves the verdicts of every run and fails when two repeats of a load disagree; see
 [verdicts.md](verdicts.md) for comparing two builds.

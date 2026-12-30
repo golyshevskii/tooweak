@@ -7,8 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from report import baseline_report, compare_report, stability_report
-from report import held_out as held_out_text
+from report import baseline_report, compare_report, held_out as held_out_text, stability_report
 
 SUMMARY = "checked {} mutations: x; total 1.0s\n"
 
