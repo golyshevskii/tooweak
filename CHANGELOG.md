@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.1](https://github.com/golyshevskii/tooweak/compare/v0.10.0...v0.10.1) - 2026-12-30
+
+### Other
+
+- *(readme)* shorten the introduction and replace the logo ([#46](https://github.com/golyshevskii/tooweak/pull/46))
+- *(corpus)* add ten held-out projects and take the baseline of 0.10.0 ([#45](https://github.com/golyshevskii/tooweak/pull/45))
+- *(corpus)* take uv 0.14.0, which drops a compromised certificate authority ([#44](https://github.com/golyshevskii/tooweak/pull/44))
+- *(issues)* add a template with rules for people and AI agents ([#42](https://github.com/golyshevskii/tooweak/pull/42))
+
 ## [0.10.0](https://github.com/golyshevskii/tooweak/compare/v0.9.1...v0.10.0) - 2026-12-30
 
 ### Added
