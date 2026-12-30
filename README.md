@@ -16,12 +16,7 @@
 
 Would your tests fail if a function ignored its input and always returned the default? Coverage only
 tells you that the line ran. In a Python project tested with pytest, `tooweak` makes one small change (a
-mutation) at a time, reruns the tests that execute it, and shows each mutation they missed. This is called
-mutation testing.
-
-- **Made for pull requests.** `--diff` checks the lines you changed first, then the code your new and changed tests run.
-- **Confirmed.** A mutation is reported only when every test that passed before still passes with it.
-- **Local.** `tooweak` needs no model, network or account, and never edits your source files.
+mutation) at a time, reruns the tests that execute it, and shows each mutation they missed.
 
 ## Quick start
 
