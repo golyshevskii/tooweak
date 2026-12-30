@@ -65,6 +65,8 @@ def test_only_a_record_marked_so_is_held_out(tmp_path: Path) -> None:
         (7, {"repository": "OWNER/Project-2"}, "OWNER/Project-2 is listed twice"),
         (7, {"role": "holdout"}, "owner/project-7: unknown role holdout"),
         (7, {"kind": "docs"}, "owner/project-7: unknown kind docs"),
+        (7, {"holdout": "false"}, "owner/project-7: holdout is not true or false"),
+        (7, {"holdout": None}, "owner/project-7: holdout is not true or false"),
         (2, {"holdout": True}, "owner/project-2: a reference record cannot be held out"),
         (7, {"passed": 49}, "owner/project-7: fewer than 50 passed tests"),
     ],

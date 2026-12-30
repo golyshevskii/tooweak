@@ -386,23 +386,23 @@ def held_out(held: dict[str, list[str | None]]) -> str:
         text = "no share"
         if marked:
             low, high = interval(good, len(marked))
-            text = f"{good / len(marked):.1%}, 95% interval {low:.1%} to {high:.1%}"
+            text = f"{good / len(marked):.1%}, 95% interval {low:.1%} to {high:.1%} if they were independent"
         return f"{share(good, len(marked))}, {text}; {len(labels) - len(marked)} unlabeled.\n"
 
     text = f"Useful findings of the held-out records ({len(held)}): {part(list(held))}"
-    if len(held) > 1:
-        largest = max(held, key=lambda name: len(held[name]))
+    largest = max(held, key=lambda name: len(held[name]))
+    if len(held) > 1 and held[largest]:
         text += f"Without {largest}, which has the most: {part([name for name in held if name != largest])}"
     return text
 
 
 def interval(part: int, whole: int) -> tuple[float, float]:
-    """Return the 95% Wilson interval of a share; it takes the findings as independent, so it is at its narrowest."""
+    """Return the 95% Wilson interval of a share. Findings of one project resemble each other, so the true one is wider."""
     z = 1.96
     value, spread = part / whole, z * z / whole
     middle = (value + spread / 2) / (1 + spread)
     half = z * math.sqrt((value * (1 - value) + spread / 4) / whole) / (1 + spread)
-    return middle - half, middle + half
+    return max(0.0, middle - half), min(1.0, middle + half)
 
 
 def weighted(rules: dict[str, list[int]]) -> str:
@@ -479,14 +479,15 @@ def main() -> None:
     options = parser.parse_args()
     accepted = HERE / "accepted" if (HERE / "accepted").is_dir() else None
     try:
-        holdout = frozenset(record.repository for record in load() if record.holdout)
         if len(options.run) > 1:
             text, blocks = stability_report([Path(run) for run in options.run]), False
-        elif options.run == ["baseline"]:
-            text, blocks = baseline_report(HERE / "baseline", holdout=holdout), False
-            (HERE / "baseline" / "metrics.md").write_text(text, encoding="utf-8")
         else:
-            text, blocks = compare_report(Path(options.run[0]), HERE / "baseline", accepted, holdout=holdout)
+            holdout = frozenset(record.repository for record in load() if record.holdout)
+            if options.run == ["baseline"]:
+                text, blocks = baseline_report(HERE / "baseline", holdout=holdout), False
+                (HERE / "baseline" / "metrics.md").write_text(text, encoding="utf-8")
+            else:
+                text, blocks = compare_report(Path(options.run[0]), HERE / "baseline", accepted, holdout=holdout)
     except (FileNotFoundError, KeyError, ValueError, Invalid) as error:
         print(f"error: {error}", file=sys.stderr)
         sys.exit(2)

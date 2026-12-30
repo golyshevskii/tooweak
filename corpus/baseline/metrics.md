@@ -32,5 +32,5 @@
 | tox-dev/pyproject-api | contentful, contentful | 13 | 12 / 1 / 0 / 0 | 0/13 | 1 | 23.21, 23.34 | 13/13 | 1/1 |
 | all | | 3781 | 3343 / 302 / 136 / 2 | 136/3781 | 302 | | 3777/3783 | 190/302 |
 
-Useful findings of the held-out records (10): 96/123, 78.0%, 95% interval 69.9% to 84.5%; 0 unlabeled.
-Without prettytable/prettytable, which has the most: 41/67, 61.2%, 95% interval 49.2% to 72.0%; 0 unlabeled.
+Useful findings of the held-out records (10): 96/123, 78.0%, 95% interval 69.9% to 84.5% if they were independent; 0 unlabeled.
+Without prettytable/prettytable, which has the most: 41/67, 61.2%, 95% interval 49.2% to 72.0% if they were independent; 0 unlabeled.

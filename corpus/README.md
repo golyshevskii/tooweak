@@ -26,10 +26,10 @@ request written by a person, whose changed code the pinned tests execute, and te
 
 Ten more are held out: added on 2026-12-30, after the rules had been tuned on the first twenty, to check the rules on
 projects they have not seen. They are marked `holdout` in `corpus.json`, and the report gives their useful share apart.
-Once their findings are used to change a rule, the mark goes. They follow the conditions above, except that:
+Once their findings are used to change a rule, the mark goes; seeing them in a report is not such a use. They follow the conditions above, except that:
 
 - a project has more than 500 stars and commits of people on its default branch in the last 90 days;
-- its tests take at most 5 seconds and passed 15 times in a row;
+- its tests take at most 5 seconds under plain pytest and passed 15 times in a row;
 - the pull request comes from the account of a person, though an agent may have written the code, and changes what the
   code outside the tests does, not only its imports, comments or layout. Three of the ten change no tests.
 
@@ -81,13 +81,15 @@ address or the host is open; `CORPUS_PROBES="host:port ..."` adds targets of you
 | Useful findings of the first run | 62.9%, 190 of 302, all labeled |
 | The same on the first twenty records | 52.5%, 94 of 179 |
 | The same on the ten held out | 78.0%, 96 of 123; 61.2%, 41 of 67, without prettytable |
-| Without a reliable answer | 136 of 3781 mutations, 103 of them in pluggy and pytest-bdd |
-| Stability, four full runs | 8 of 3783 verdicts differ, 5 by a timeout and 3 in pytest-bdd; none in the ten |
+| Findings in the changed lines themselves | 6 of 302; the others are in code that new or changed tests run |
+| Without a reliable answer in the first run | 136 of 3781 mutations, 103 of them in pluggy and pytest-bdd |
+| Stability, four full runs | 8 of 3783 verdicts differ, none in the ten: 5 by a timeout, and 3 in pytest-bdd were noticed in one run and missed in three |
 | Seconds summed over the records, the same runs | 2690 to 2783, a spread of 3.5% |
 | False findings in the ten | 0 of 123 |
 
 The share of the ten is high because of one project: in prettytable 55 of 56 findings are useful, 25 of them in one
-constructor. A pull request without tests gives few mutations: the three have 12, all noticed.
+constructor. Five of the ten have no findings. The three pull requests that change no tests have 12 mutations in all,
+every one noticed.
 
 Each of the 123 changes was also made in the file itself, and the whole suite passed twice with it. 88 of the mutations
 reported as noticed were made the same way, and plain pytest failed with every one.

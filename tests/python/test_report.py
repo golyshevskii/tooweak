@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from report import baseline_report, compare_report, stability_report
+from report import held_out as held_out_text
 
 SUMMARY = "checked {} mutations: x; total 1.0s\n"
 
@@ -499,15 +500,16 @@ def held_out(tmp_path: Path) -> tuple[Path, Path, Path]:
     summary = json.loads((run / "run.json").read_text())
     (run / "run.json").write_text(json.dumps({**summary, "records": ["owner/a", "owner/b", "owner/c"]}))
     labels = tmp_path / "labels.txt"
-    marks = [("a", A, "useful"), ("b", "src/a.py:1:1 TWK001", "useful"), ("b", "src/a.py:2:1 TWK001", "noise")]
+    marks = [("a", A, "useful"), ("b", "src/a.py:1:1 TWK001", "useful"), ("b", "src/a.py:2:1 TWK001", "useful")]
     marks += [("c", "src/a.py:1:1 TWK001", "useful"), ("c", "src/a.py:2:1 TWK001", "equivalent")]
     labels.write_text("".join(f"owner/{name} {key} {'f' * 12} {mark}\n" for name, key, mark in marks))
     return base, run, labels
 
 
 HELD_OUT = (
-    "Useful findings of the held-out records (2): 2/4, 50.0%, 95% interval 15.0% to 85.0%; 1 unlabeled.\n"
-    "Without owner/b, which has the most: 1/2, 50.0%, 95% interval 9.5% to 90.5%; 0 unlabeled.\n"
+    "Useful findings of the held-out records (2): 3/4, 75.0%, 95% interval 30.1% to 95.4% "
+    "if they were independent; 1 unlabeled.\n"
+    "Without owner/b, which has the most: 1/2, 50.0%, 95% interval 9.5% to 90.5% if they were independent; 0 unlabeled.\n"
 )
 
 
@@ -529,3 +531,29 @@ def test_held_out_records_without_a_label_have_no_share(tmp_path: Path) -> None:
     text, _ = compare_report(run, base, labels=tmp_path / "none.txt", holdout=frozenset({"owner/c"}))
     assert "Useful findings of the held-out records (1): 0/0, no share; 2 unlabeled.\n" in text
     assert "Without" not in text
+
+
+def test_a_share_at_the_edge_keeps_its_interval_within_it() -> None:
+    assert "0/15, 0.0%, 95% interval 0.0% to 20.4%" in held_out_text({"owner/a": ["noise"] * 15})
+    assert "15/15, 100.0%, 95% interval 79.6% to 100.0%" in held_out_text({"owner/a": ["useful"] * 15})
+
+
+def test_held_out_records_without_findings_name_no_largest() -> None:
+    assert "Without" not in held_out_text({"owner/a": [], "owner/b": []})
+
+
+def test_the_command_exits_two_on_a_broken_corpus(tmp_path: Path) -> None:
+    checkout(tmp_path)
+    (tmp_path / "corpus" / "locks" / "pallets-click.txt").unlink()
+    script = tmp_path / "corpus" / "report.py"
+    done = subprocess.run([sys.executable, str(script), "baseline"], capture_output=True, text=True, check=False)
+    assert (done.returncode, done.stderr) == (2, "error: pallets/click: no lock file locks/pallets-click.txt\n")
+
+
+def test_the_stability_of_saved_runs_does_not_need_the_corpus(tmp_path: Path) -> None:
+    checkout(tmp_path)
+    (tmp_path / "corpus" / "corpus.json").unlink()
+    paths = [str(path) for path in runs(tmp_path, *[{A: "noticed"}] * 4)]
+    script = tmp_path / "corpus" / "report.py"
+    done = subprocess.run([sys.executable, str(script), *paths], capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr

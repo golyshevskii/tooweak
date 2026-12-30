@@ -73,6 +73,8 @@ def checked(item: dict[str, Any], root: Path) -> Record:
         raise Invalid(f"{name}: unknown role {record.role}")
     if record.kind not in KINDS:
         raise Invalid(f"{name}: unknown kind {record.kind}")
+    if not isinstance(record.holdout, bool):
+        raise Invalid(f"{name}: holdout is not true or false")
     if record.holdout and record.role == "reference":
         raise Invalid(f"{name}: a reference record cannot be held out")
     if record.passed < 50:

@@ -23,31 +23,31 @@ $ cargo build --release
 $ python scripts/bench.py --tooweak target/release/tooweak --jobs 1 --jobs 2 --jobs 4
 ```
 
-Each generated project has 24 small functions and gets 96 to 125 mutations:
+Each generated project has 24 small functions and 96 to 125 mutations that some test runs:
 
 | Load | What it stands for |
 |---|---|
 | `fast` | Strong tests, no fixtures: a run costs about a pytest start |
 | `slow-start` | A session fixture that takes 0.5 s, like a heavy service |
-| `survivors` | Half the tests assert nothing; 40 unrelated tests take 2 s in all |
+| `survivors` | Half the tests of the functions assert nothing; 40 unrelated tests take 2 s in all |
 | `xdist` | As `slow-start`, with `-n 2` in the test command |
 | `shared` | Five slow tests that check nothing run before the test that notices |
 | `hot` | A helper that 40 slow tests run without checking it |
 
 Seconds for a whole check with `0.10.0`, median of three runs, on a 10-core arm64 Mac with Python 3.13, pytest
-9.2.0 and pytest-xdist 3.9.0. `--jobs` above 1 replaces fast mode.
+9.2.0 and pytest-xdist 3.9.0. One job runs in fast mode, except under `xdist`; more jobs run without it.
 
-| Load | First run | Fast mode | `--jobs 2` | `--jobs 4` |
+| Load | First run | `--jobs 1` | `--jobs 2` | `--jobs 4` |
 |---|---|---|---|---|
 | `fast` | 0.2 | 2.9 | 10.8 | 5.9 |
 | `slow-start` | 0.7 | 70.7 | 43.6 | 23.1 |
-| `survivors` | 2.5 | 98.7 | 57.2 | 31.1 |
+| `survivors` | 2.4 | 98.7 | 57.2 | 31.1 |
 | `xdist` | 0.9 | 113.4 | 60.7 | 33.2 |
 | `shared` | 7.0 | 17.1 | 25.8 | 20.6 |
-| `hot` | 2.6 | 31.0 | 23.0 | 14.7 |
+| `hot` | 2.5 | 31.0 | 23.0 | 14.7 |
 
-Fast mode wins where the tests themselves are quick. Where each fork pays a slow session fixture, most mutations
-go unnoticed, or `xdist` keeps fast mode off, `--jobs` helps more. Every column notices the same number of
+Fast mode wins where the tests that notice a mutation are quick. Where each fork pays a slow session fixture or slow
+tests, many mutations go unnoticed, or `xdist` keeps fast mode off, `--jobs` helps more. Every column notices the same number of
 mutations, except that `xdist` with `--jobs 4` left 2 of 120 without a reliable answer in one run of three.
 
 `--verdicts DIR` saves the verdicts of every run and fails when two repeats of a load disagree; see
