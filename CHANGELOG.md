@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.2](https://github.com/golyshevskii/tooweak/compare/v0.10.1...v0.10.2) - 2026-12-31
+
+### Fixed
+
+- *(diff)* count every test when text below the last one is removed ([#53](https://github.com/golyshevskii/tooweak/pull/53))
+- *(check)* report a mutation as not noticed only when every test passes in one session ([#52](https://github.com/golyshevskii/tooweak/pull/52))
+- *(check)* keep `+` and `-` in the next value of a `while` loop variable ([#50](https://github.com/golyshevskii/tooweak/pull/50))
+
 ## [0.10.1](https://github.com/golyshevskii/tooweak/compare/v0.10.0...v0.10.1) - 2026-12-30
 
 ### Other
