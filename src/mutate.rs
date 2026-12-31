@@ -99,6 +99,7 @@ pub(crate) fn mutations(source: &str) -> Result<Vec<Mutation>, String> {
         found: Vec::new(),
         quantifiers: !binds_a_quantifier(&parsed.syntax().body),
         loops: Vec::new(),
+        steps: Vec::new(),
     };
     finder.visit_body(&parsed.syntax().body);
     let off = suppressed(source, parsed.tokens(), &finder.index);
@@ -248,6 +249,8 @@ struct Finder<'a> {
     quantifiers: bool,
     /// The conditions of the `while` loops around the statement, in its own function.
     loops: Vec<&'a Expr>,
+    /// The values assigned to a variable in one of `loops`.
+    steps: Vec<TextRange>,
 }
 
 /// Whether anything in the file binds the name `any` or `all`, or may do so by `import *`.
@@ -412,8 +415,38 @@ impl Finder<'_> {
             Operator::Div => "*",
             _ => return,
         };
+        let step = || {
+            self.steps
+                .iter()
+                .any(|value| value.contains_range(node.range))
+        };
+        if matches!(node.op, Operator::Add | Operator::Sub) && step() {
+            return;
+        }
         if let Some(range) = self.operator(node.left.end(), node.right.start()) {
             self.push(Rule::Arithmetic, range, flipped, node.range);
+        }
+    }
+
+    /// Whether `target` is, or unpacks into, a variable in the condition of a `while` loop around it.
+    fn controls_a_loop(&self, target: &Expr) -> bool {
+        match target {
+            Expr::Tuple(node) => node.elts.iter().any(|part| self.controls_a_loop(part)),
+            Expr::List(node) => node.elts.iter().any(|part| self.controls_a_loop(part)),
+            Expr::Starred(node) => self.controls_a_loop(&node.value),
+            _ => {
+                let target = ComparableExpr::from(target);
+                let holds =
+                    |test: &&Expr| any_over_expr(test, |part| ComparableExpr::from(part) == target);
+                self.loops.iter().any(holds)
+            }
+        }
+    }
+
+    // Running backwards, such a variable hangs the tests and can fill the memory.
+    fn assigned(&mut self, targets: &[Expr], value: &Expr) {
+        if targets.iter().any(|target| self.controls_a_loop(target)) {
+            self.steps.push(value.range());
         }
     }
 
@@ -424,11 +457,7 @@ impl Finder<'_> {
             Operator::Sub => "+=",
             _ => return,
         };
-        // Running backwards, a loop counter hangs the tests and can fill the memory.
-        let target = ComparableExpr::from(&*node.target);
-        let counts =
-            |test: &&Expr| any_over_expr(test, |part| ComparableExpr::from(part) == target);
-        if self.loops.iter().any(counts) {
+        if self.controls_a_loop(&node.target) {
             return;
         }
         if let Some(range) = self.operator(node.target.end(), node.value.start()) {
@@ -544,13 +573,22 @@ impl<'a> Visitor<'a> for Finder<'a> {
                     }
                 }
             }
-            Stmt::AugAssign(node) => self.augmented(node),
+            Stmt::Assign(node) => self.assigned(&node.targets, &node.value),
+            Stmt::AnnAssign(node) => {
+                if let Some(value) = &node.value {
+                    self.assigned(std::slice::from_ref(&node.target), value);
+                }
+            }
+            Stmt::AugAssign(node) => {
+                self.augmented(node);
+                self.assigned(std::slice::from_ref(&node.target), &node.value);
+            }
             _ => {}
         }
         match stmt {
             Stmt::While(node) => {
-                self.visit_expr(&node.test);
                 self.loops.push(&node.test);
+                self.visit_expr(&node.test);
                 self.visit_body(&node.body);
                 self.loops.pop();
                 self.visit_body(&node.orelse);
@@ -575,6 +613,7 @@ impl<'a> Visitor<'a> for Finder<'a> {
             Expr::BoolOp(node) => self.bool_op(node),
             Expr::Compare(node) => self.compare(node),
             Expr::BinOp(node) => self.bin_op(node),
+            Expr::Named(node) => self.assigned(std::slice::from_ref(&node.target), &node.value),
             Expr::Call(node) if !is_logging(node) => {
                 self.quantifier(node);
                 self.flags(node);
@@ -806,6 +845,52 @@ mod tests {
             ("for i in n:\n    i += 1\n", 2),
         ] {
             assert_eq!(swapped(source), [line], "{source}");
+        }
+    }
+
+    #[test]
+    fn plus_and_minus_in_the_next_value_of_a_while_loop_variable_stay() {
+        let swapped = |source: &str| -> Vec<(u32, u32)> {
+            let found = mutations(source).expect("the source parses");
+            let arithmetic = found
+                .iter()
+                .filter(|mutation| mutation.rule == Rule::Arithmetic);
+            arithmetic
+                .map(|mutation| (mutation.line, mutation.column))
+                .collect()
+        };
+        for untouched in [
+            "while i < n:\n    i = i + 1\n",
+            "while i < n:\n    i: int = i + 1\n",
+            "while low < high:\n    high = middle - 1\n",
+            "while self.i < n:\n    self.i = self.i + 1\n",
+            "while i >= 0:\n    i = s.find(x, i + 1)\n",
+            "while i < n:\n    j = i = i + 1\n",
+            "while b < n:\n    a, b = b, a + b\n",
+            "while b < n:\n    [a, *b] = f(a + b)\n",
+            "while i < n:\n    i += k - 1\n",
+            "while i < n:\n    f(i := i + 1)\n",
+            "while (i := s.find(x, i + 1)) >= 0:\n    f(i)\n",
+        ] {
+            assert!(swapped(untouched).is_empty(), "{untouched}");
+        }
+        for (source, places) in [
+            ("while i < n:\n    j = i + 1\n", [(2, 11)].as_slice()),
+            ("while i < n:\n    j, k = i + 1, 2\n", &[(2, 14)]),
+            ("while i < n:\n    a[i] = b + 1\n", &[(2, 14)]),
+            ("while a[i + 1]:\n    a[i + 1] = 2\n", &[(1, 11), (2, 9)]),
+            ("while i < n:\n    i = i * 2 + k / 2\n", &[(2, 11), (2, 19)]),
+            ("while i < n:\n    f(j := i + 1)\n", &[(2, 14)]),
+            ("while i < n:\n    i: a + b\n    f(a - b)\n", &[(3, 9)]),
+            ("while i < n:\n    f()\nelse:\n    i = i + 1\n", &[(4, 11)]),
+            ("while i < n:\n    f()\ni = i + 1\n", &[(3, 7)]),
+            (
+                "while i < n:\n    def f(i):\n        i = i + 1\n",
+                &[(3, 15)],
+            ),
+            ("for i in n:\n    i = i + 1\n", &[(2, 11)]),
+        ] {
+            assert_eq!(swapped(source), places, "{source}");
         }
     }
 
