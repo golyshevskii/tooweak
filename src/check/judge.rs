@@ -22,8 +22,6 @@ pub(super) struct Shared<'a> {
     pub(super) places: &'a [Place<'a>],
     pub(super) scope: Scope<'a>,
     dir: &'a Path,
-    /// Whether the check is in fast mode.
-    forks: bool,
     /// Set when a run failed: no thread takes another place.
     stop: AtomicBool,
     /// The tests that noticed an earlier mutation, by file, latest first.
@@ -41,7 +39,6 @@ impl<'a> Shared<'a> {
         dir: &'a Path,
         places: &'a [Place<'a>],
         scope: Scope<'a>,
-        forks: bool,
         baseline: &'a Ran,
         passed: &'a BTreeSet<String>,
     ) -> Shared<'a> {
@@ -49,7 +46,6 @@ impl<'a> Shared<'a> {
             places,
             scope,
             dir,
-            forks,
             stop: AtomicBool::new(false),
             killers: Mutex::default(),
             controls: Mutex::default(),
@@ -303,48 +299,29 @@ impl<'a> Trial<'_, 'a> {
         self.runner.run(&mode, Some(self.shared.timeout))
     }
 
-    /// The mapped tests first; only a mutation they all pass with meets the rest of the passing tests.
+    /// The mapped tests first; only a mutation they all pass with meets every test.
     fn judge(&self) -> Result<Judged<'a>, String> {
-        let (shared, place) = (self.shared, self.place);
         let mapped = self.run(&self.text, Select::Only(&self.ordered))?;
-        let mut judged = Judged::mapped(&mapped, place);
+        let mut judged = Judged::mapped(&mapped, self.place);
         if matches!(judged.verdict, Verdict::Unknown(Reason::Collect(_)))
             && mapped.errors_compiled
             && self.collects_unchanged(&mut judged.spent)?
         {
             judged.verdict = Verdict::NoticedByCollection;
         }
-        if judged.verdict != Verdict::Survived {
-            return Ok(judged);
+        // A single test has already run as pytest runs it: alone.
+        let alone = self.shared.passed.len() == 1 && mapped.left_out == 0;
+        if judged.verdict == Verdict::Survived && !alone {
+            self.ask_every_test(&mut judged)?;
         }
-        // In fast mode `judge_survivor` confirms the other lines with every test; a changed one gets the same.
-        if shared.forks && place.changed && self.ask_every_test(&mut judged)? {
-            return Ok(judged);
-        }
-        let mapped_tests: BTreeSet<&String> = place.tests.iter().copied().collect();
-        let expected: Vec<&String> = shared
-            .passed
-            .iter()
-            .filter(|test| !mapped_tests.contains(test))
-            .collect();
-        if expected.is_empty() && mapped.left_out == 0 {
-            return Ok(judged);
-        }
-        // The mapped tests already passed with this mutation. The rest run in pytest's order, also a test that
-        // only the mutation adds, as a new parameter.
-        let mut confirmation = self.run(&self.text, Select::Without(&self.ordered))?;
-        // The mapped run compiled the mutated file.
-        judged.failed = failures(&confirmation).cloned().collect();
-        confirmation.compiled |= judged.failed.is_empty();
-        judged.verdict = verdict(&confirmation, &expected);
-        judged.spent.confirm(confirmation.elapsed);
         Ok(judged)
     }
 
-    /// Asks every test of the baseline in a new process about a mutation no test noticed in a fork. Without
-    /// a clear answer, [`Trial::judge`] decides.
+    /// Asks every test in a new process about a mutation no test noticed in a fork. Without a clear
+    /// answer, [`Trial::judge`] decides.
     fn judge_survivor(&self, mut judged: Judged<'a>) -> Result<Judged<'a>, String> {
-        if !self.ask_every_test(&mut judged)? {
+        self.ask_every_test(&mut judged)?;
+        if matches!(judged.verdict, Verdict::Unknown(_)) {
             let spent = judged.spent;
             judged = self.judge()?;
             judged.spent.add(spent);
@@ -352,19 +329,15 @@ impl<'a> Trial<'_, 'a> {
         Ok(judged)
     }
 
-    /// Runs every test of the baseline together with a mutation the mapped tests passed with, and returns
-    /// whether `judged` now holds a clear answer.
-    fn ask_every_test(&self, judged: &mut Judged<'_>) -> Result<bool, String> {
+    /// Judges a mutation the mapped tests passed with by one run of every test in pytest's order: tests that
+    /// pass in two processes may fail in one, where they share state.
+    fn ask_every_test(&self, judged: &mut Judged<'_>) -> Result<(), String> {
         let ran = self.run(&self.text, Select::All)?;
         judged.spent.confirm(ran.elapsed);
         let expected: Vec<&String> = self.shared.passed.iter().collect();
-        let found = verdict(&ran, &expected);
-        let clear = !matches!(found, Verdict::Unknown(_));
-        if clear {
-            judged.verdict = found;
-            judged.failed = failures(&ran).cloned().collect();
-        }
-        Ok(clear)
+        judged.verdict = verdict(&ran, &expected);
+        judged.failed = failures(&ran).cloned().collect();
+        Ok(())
     }
 
     /// Whether the mapped tests collect with the file's own text, so that a collection error under the

@@ -292,17 +292,6 @@ def test_a_test_another_plugin_deselects_last_does_not_count_as_left_out(
     assert probed.records[0]["left_out"] == 0
 
 
-def test_the_tests_that_are_not_skipped_keep_the_order_pytest_chose(
-    pytester: pytest.Pytester, probe: Callable[..., Probed]
-) -> None:
-    pytester.makepyfile(
-        test_three="def test_c():\n    pass\n\n\ndef test_b():\n    pass\n\n\ndef test_a():\n    pass\n"
-    )
-    probed = probe("-v", skip=["test_three.py::test_b", "test_three.py::gone"])
-    probed.result.assert_outcomes(passed=2, deselected=1)
-    probed.result.stdout.fnmatch_lines(["*test_three.py::test_c PASSED*", "*test_three.py::test_a PASSED*"])
-
-
 def test_the_baseline_records_how_long_each_test_took(pytester: pytest.Pytester, probe: Callable[..., Probed]) -> None:
     pytester.makepyfile(
         calc=CALC,

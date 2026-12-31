@@ -1,9 +1,9 @@
 //! `tooweak check`: the baseline run, the choice of mutations, one verdict per mutation, the report.
 //!
 //! A mutation is first run against the tests that executed its span in the baseline, those that
-//! noticed an earlier mutation of the file first, then the fastest. If they all pass, the other
-//! passing tests run with the same mutation, and only a mutation that survives both, compiled by
-//! some test process, is reported. With `--jobs`, several mutations are judged at once, each in
+//! noticed an earlier mutation of the file first, then the fastest. If they all pass, every test
+//! runs with the same mutation in one process, and only a mutation that survives that too, compiled
+//! by some test process, is reported. With `--jobs`, several mutations are judged at once, each in
 //! its own workspace; the report keeps the order of the places.
 
 mod baseline;
@@ -122,7 +122,7 @@ fn run(
     report.tally.warnings = std::mem::take(&mut chosen.warnings);
     let places = &chosen.places;
     let extra = more_workspaces(args.jobs, places.len())?;
-    let shared = Shared::new(&dir, places, scope, forks, &baseline, &passed);
+    let shared = Shared::new(&dir, places, scope, &baseline, &passed);
     report.start(places, scope, baseline.elapsed);
     let runners = runners(&runner, &extra);
     report.tally.states.unexecuted = chosen.unexecuted_in_functions;
