@@ -1405,6 +1405,18 @@ fn diff_counts_every_test_when_a_class_or_the_top_of_a_file_loses_something_else
 }
 
 #[test]
+fn diff_with_a_whole_test_rewritten_leaves_the_one_right_above_alone() {
+    let old = "    def test_tax(self):\n        assert tax(2) == 4\n";
+    let new = "    def test_taxes(self):\n        assert tax(3) == 5\n";
+    let tests = format!(
+        "from lib import fee, tax\n\n\nclass TestLib:\n    def test_nothing(self):\n        pass\n    \
+         def test_fee(self):\n        assert fee(2) == 3\n{old}"
+    );
+    let name = "tests/test_lib.py";
+    assert_eq!(diffed(&[(name, &tests)], &[(name, old, new)]).0, 2);
+}
+
+#[test]
 fn diff_counts_every_caller_when_a_helper_loses_what_was_below_its_last_function() {
     let limit = "\n\nLIMIT = 3\n";
     let own = "    assert got\n";
