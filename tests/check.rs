@@ -1309,6 +1309,94 @@ fn diff_tells_a_removed_decorator_from_a_removed_assert() {
     }
 }
 
+// Git places what was removed below a function at its last line, like a removed last `assert`.
+#[test]
+fn diff_tells_what_was_below_the_last_test_from_its_own_lines() {
+    let conftest = "import pytest\n\n\n@pytest.fixture\ndef two():\n    return 2\n";
+    let fixture = "\n\n@pytest.fixture\ndef two():\n    return 7\n";
+    let own = "    assert tax(1) == 3\n";
+    let text = "    assert tax(1) != \"\"\"\nno\n\"\"\"\n";
+    let below_own = format!("{own}{fixture}");
+    for (last, to, count) in [
+        (fixture, "", 4),
+        ("\n\nLIMIT = 7\n", "", 4),
+        (&below_own, "", 4),
+        (&below_own, "    assert tax(1)\n", 4),
+        (own, "", 2),
+        (own, "    assert tax(1)\n", 2),
+        (text, "", 2),
+        ("    # soon\n", "", 2),
+    ] {
+        let tests = format!(
+            "import pytest\nfrom lib import fee, tax\n\n\ndef test_fee(two):\n    assert fee(two) in (3, 8)\n\n\n\
+             def test_tax():\n    assert tax(2) == 4\n{last}"
+        );
+        let name = "tests/test_lib.py";
+        let files = [("tests/conftest.py", conftest), (name, &tests)];
+        assert_eq!(
+            diffed(&files, &[(name, last, to)]).0,
+            count,
+            "{last} -> {to}"
+        );
+    }
+}
+
+#[test]
+fn diff_counts_every_test_when_a_class_or_the_top_of_a_file_loses_something_else() {
+    let name = "tests/test_lib.py";
+    let fixture = "\n    @pytest.fixture\n    def two(self):\n        return 2\n";
+    let class = format!(
+        "import pytest\nfrom lib import fee, tax\n\n\nclass TestLib:\n    def test_fee(self):\n        \
+         assert fee(2) == 3\n\n    def test_tax(self):\n        assert tax(2) == 4\n{fixture}"
+    );
+    assert_eq!(
+        diffed(&[(name, &class)], &[(name, fixture, "")]).0,
+        4,
+        "class"
+    );
+
+    // Right below the test, and one that another file defines.
+    let suite = "from lib import fee\n\n\nclass Suite:\n    def test_fee(self, two):\n        assert fee(two)\n";
+    let conftest = "import pytest\n\n\n@pytest.fixture\ndef two():\n    return 2\n";
+    let attribute = "    limit = 3\n";
+    for removed in [fixture, attribute] {
+        let class = format!(
+            "import pytest\nfrom lib import tax\nfrom suite import Suite\n\n\nclass TestLib(Suite):\n    \
+             def test_tax(self):\n        assert tax(2) == 4\n{removed}"
+        );
+        let files = [
+            ("tests/conftest.py", conftest),
+            ("tests/suite.py", suite),
+            (name, class.as_str()),
+        ];
+        assert_eq!(diffed(&files, &[(name, removed, "")]).0, 4, "{removed}");
+    }
+
+    let top = "import os\ndef test_fee():\n    from lib import fee\n    assert fee(2) == 3\n\n\n\
+               def test_tax():\n    from lib import tax\n    assert tax(2) == 4\n";
+    assert_eq!(
+        diffed(&[(name, top)], &[(name, "import os\n", "")]).0,
+        4,
+        "top"
+    );
+}
+
+#[test]
+fn diff_counts_every_caller_when_a_helper_loses_what_was_below_its_last_function() {
+    let limit = "\n\nLIMIT = 3\n";
+    let own = "    assert got\n";
+    let helpers = format!(
+        "def same(got, want):\n    assert got == want\n\n\ndef near(got, want):\n    \
+         assert abs(got - want) < 1\n{own}{limit}"
+    );
+    let tests = "from helpers import near, same\nfrom lib import fee, tax\n\n\n\
+                 def test_fee():\n    same(fee(2), 3)\n\n\ndef test_tax():\n    near(tax(2), 4)\n";
+    let name = "tests/helpers.py";
+    let files = [(name, helpers.as_str()), ("tests/test_lib.py", tests)];
+    assert_eq!(diffed(&files, &[(name, limit, "")]).0, 4);
+    assert_eq!(diffed(&files, &[(name, own, "")]).0, 2);
+}
+
 #[test]
 fn diff_says_that_python_files_were_only_deleted() {
     for source in ["x = 1\n", ""] {

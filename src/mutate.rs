@@ -126,8 +126,8 @@ pub(crate) struct Function {
     pub(crate) body: (u32, u32),
 }
 
-/// The functions of `source`, nested ones and methods included; none when it is not valid Python.
-pub(crate) fn functions(source: &str) -> Vec<Function> {
+/// The functions of `source`, nested ones and methods included; `None` when it is not valid Python.
+pub(crate) fn functions(source: &str) -> Option<Vec<Function>> {
     struct Functions(Vec<(TextRange, TextRange)>);
     impl<'a> Visitor<'a> for Functions {
         fn visit_stmt(&mut self, stmt: &'a Stmt) {
@@ -146,9 +146,7 @@ pub(crate) fn functions(source: &str) -> Vec<Function> {
             _ => &[],
         }
     }
-    let Ok(parsed) = parse_module(source) else {
-        return Vec::new();
-    };
+    let parsed = parse_module(source).ok()?;
     let mut found = Functions(Vec::new());
     found.visit_body(&parsed.syntax().body);
     let index = LineIndex::from_source_text(source);
@@ -157,7 +155,7 @@ pub(crate) fn functions(source: &str) -> Vec<Function> {
         whole: lines(whole),
         body: lines(body),
     };
-    found.0.into_iter().map(function).collect()
+    Some(found.0.into_iter().map(function).collect())
 }
 
 /// Keeps the replacement from fusing with its neighbours: `return[1]` must not become `returnNone`,
@@ -711,16 +709,19 @@ mod tests {
                       class C:\n    async def h(self): pass\n";
         let function = |whole, body| Function { whole, body };
         assert_eq!(
-            functions(source),
+            functions(source).expect("parses"),
             [
                 function((4, 9), (7, 9)),
                 function((7, 8), (8, 8)),
                 function((13, 13), (13, 13))
             ]
         );
-        assert!(functions("def f(:\n").is_empty());
+        assert!(functions("def f(:\n").is_none());
         let deep = format!("def f(x: {}a): pass\n", "a | ".repeat(3000));
-        assert_eq!(functions(&deep), [function((1, 1), (1, 1))]);
+        assert_eq!(
+            functions(&deep).expect("parses"),
+            [function((1, 1), (1, 1))]
+        );
     }
 
     #[test]

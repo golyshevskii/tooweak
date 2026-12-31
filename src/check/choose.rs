@@ -326,7 +326,9 @@ fn changed_tests(
         {
             continue;
         }
-        let functions = mutate::functions(&fs::read_to_string(path).unwrap_or_default());
+        let source = fs::read_to_string(path).unwrap_or_default();
+        let functions = mutate::functions(&source).unwrap_or_default();
+        let apart = removed_apart(&source, file);
         let undecorated: Vec<Function> = file
             .undecorated
             .iter()
@@ -335,8 +337,8 @@ fn changed_tests(
                 below.min_by_key(|function| function.whole.0).copied()
             })
             .collect();
-        found.extend(changed_here(path, file, &here, &undecorated));
-        let calls = changed_calls(file, &functions, undecorated);
+        found.extend(changed_here(path, file, &here, &undecorated, apart));
+        let calls = changed_calls(file, &functions, undecorated, apart);
         for (test, files) in &baseline.lines {
             let called = files.get(path).is_some_and(|lines| {
                 let runs = |body: (u32, u32)| lines.range(body.0..=body.1).next().is_some();
@@ -350,17 +352,47 @@ fn changed_tests(
     found
 }
 
+/// Whether a hunk removed text that was not all inside one function. In the new version its place can be
+/// the last line of the function above, so the text is put back below that line.
+fn removed_apart(source: &str, file: &FileChanges) -> bool {
+    let code = |line: &str| !matches!(line.trim_start().chars().next(), None | Some('#'));
+    file.removed.iter().any(|removed| {
+        let numbers = removed.after + 1..;
+        let mut lines = numbers
+            .zip(removed.text.lines())
+            .filter(|(_, line)| code(line));
+        let Some((first, _)) = lines.next() else {
+            return false;
+        };
+        let last = lines.last().map_or(first, |(line, _)| line);
+        let first = if removed.replaced {
+            first
+        } else {
+            removed.after
+        };
+        let kept = source.split_inclusive('\n').take(removed.after as usize);
+        let old: String = kept.chain([removed.text.as_str()]).collect();
+        // Cut off in the middle of a statement, it was inside one.
+        mutate::functions(&old).is_some_and(|functions| {
+            !functions
+                .iter()
+                .any(|function| function.whole.0 <= first && last <= function.whole.1)
+        })
+    })
+}
+
 /// Of the tests in `here`, those of the file at `path`, the ones whose function a change touches, or
-/// all when it lies outside their functions.
+/// all when it lies outside their functions or removed text `apart` from them.
 fn changed_here(
     path: &Path,
     file: &FileChanges,
     here: &[(&String, &TestInfo)],
     undecorated: &[Function],
+    apart: bool,
 ) -> Vec<String> {
     let span = |test: &TestInfo| test.span.filter(|_| test.defined == path);
     let spans: Vec<(u32, u32)> = here.iter().filter_map(|(_, test)| span(test)).collect();
-    let outside = file.outside(&spans);
+    let outside = apart || file.outside(&spans);
     let changed = |span: (u32, u32)| {
         file.touches(span, true) || undecorated.iter().any(|function| function.whole == span)
     };
@@ -370,14 +402,16 @@ fn changed_here(
         .collect()
 }
 
-/// The innermost function around each changed line, or all when one lies outside `functions`.
+/// The innermost function around each changed line, or all when one lies outside `functions` or text
+/// `apart` from them was removed.
 fn changed_calls(
     file: &FileChanges,
     functions: &[Function],
     undecorated: Vec<Function>,
+    apart: bool,
 ) -> Vec<Function> {
     let wholes: Vec<(u32, u32)> = functions.iter().map(|function| function.whole).collect();
-    if file.outside(&wholes) {
+    if apart || file.outside(&wholes) {
         return functions.to_vec();
     }
     let innermost = |line: u32| {

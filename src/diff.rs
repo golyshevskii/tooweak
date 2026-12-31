@@ -36,6 +36,17 @@ pub(crate) struct FileChanges {
     pub(crate) deleted_after: Vec<u32>,
     /// Lines from which on the first function lost a decorator.
     pub(crate) undecorated: Vec<u32>,
+    pub(crate) removed: Vec<Removed>,
+}
+
+/// The text one hunk removed.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Removed {
+    /// How many lines of the new version stand before it.
+    pub(crate) after: u32,
+    /// Whether other text came in its place.
+    pub(crate) replaced: bool,
+    pub(crate) text: String,
 }
 
 impl FileChanges {
@@ -199,6 +210,10 @@ fn parse(diff: &str) -> (Vec<(String, FileChanges)>, bool) {
                 } else if word.starts_with('@') && !file.undecorated.contains(&after) {
                     file.undecorated.push(after);
                 }
+                if let Some(removed) = file.removed.last_mut() {
+                    removed.text.push_str(text);
+                    removed.text.push('\n');
+                }
             }
         }
         if let (true, Some(name)) = (header, line.strip_prefix("+++ ")) {
@@ -225,6 +240,13 @@ fn parse(diff: &str) -> (Vec<(String, FileChanges)>, bool) {
                     file.deleted_after.push(start);
                 } else {
                     file.lines.push((start, start + count - 1));
+                }
+                if removed {
+                    file.removed.push(Removed {
+                        after: start - u32::from(count > 0),
+                        replaced: count > 0,
+                        text: String::new(),
+                    });
                 }
             }
         } else if let (Some(number), Some(text)) = (inserted, line.strip_prefix('+')) {
@@ -341,6 +363,11 @@ deleted file mode 100644
     fn hunks_become_line_ranges_and_deletion_points() {
         let (files, deleted) = parse(DIFF);
         assert!(deleted, "old.py");
+        let removed = |after, replaced, text: &str| Removed {
+            after,
+            replaced,
+            text: text.to_owned(),
+        };
         assert_eq!(
             files,
             [
@@ -350,6 +377,7 @@ deleted file mode 100644
                         lines: vec![(9, 9), (21, 21), (22, 22), (23, 23)],
                         deleted_after: vec![],
                         undecorated: vec![],
+                        removed: vec![removed(8, true, "-- x\n")],
                     }
                 ),
                 (
@@ -358,6 +386,10 @@ deleted file mode 100644
                         lines: vec![],
                         deleted_after: vec![11, 0],
                         undecorated: vec![],
+                        removed: vec![
+                            removed(11, false, "    assert x\n    assert y\n"),
+                            removed(0, false, "import os\n"),
+                        ],
                     }
                 ),
                 (
@@ -366,6 +398,7 @@ deleted file mode 100644
                         lines: vec![(3, 3)],
                         deleted_after: vec![],
                         undecorated: vec![],
+                        removed: vec![removed(2, true, "x = 1\n")],
                     }
                 ),
                 (
@@ -374,6 +407,7 @@ deleted file mode 100644
                         lines: vec![(12, 12), (14, 14), (26, 26), (36, 37)],
                         deleted_after: vec![],
                         undecorated: vec![],
+                        removed: vec![removed(35, true, "FREE = 1\n")],
                     }
                 ),
             ]
