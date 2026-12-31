@@ -317,11 +317,11 @@ impl<'a> Trial<'_, 'a> {
         Ok(judged)
     }
 
-    /// Asks every test in a new process about a mutation no test noticed in a fork. Without a clear
-    /// answer, [`Trial::judge`] decides.
+    /// Asks every test in a new process about a mutation no test noticed in a fork. [`Trial::judge`] tells
+    /// whose doing a collection error is; any other unclear answer stands, as a repeat may hide a crash.
     fn judge_survivor(&self, mut judged: Judged<'a>) -> Result<Judged<'a>, String> {
         self.ask_every_test(&mut judged)?;
-        if matches!(judged.verdict, Verdict::Unknown(_)) {
+        if matches!(judged.verdict, Verdict::Unknown(Reason::Collect(_))) {
             let spent = judged.spent;
             judged = self.judge()?;
             judged.spent.add(spent);
@@ -330,7 +330,7 @@ impl<'a> Trial<'_, 'a> {
     }
 
     /// Judges a mutation the mapped tests passed with by one run of every test in pytest's order: tests that
-    /// pass in two processes may fail in one, where they share state.
+    /// pass in two sessions may fail in one, where they share state.
     fn ask_every_test(&self, judged: &mut Judged<'_>) -> Result<(), String> {
         let ran = self.run(&self.text, Select::All)?;
         judged.spent.confirm(ran.elapsed);

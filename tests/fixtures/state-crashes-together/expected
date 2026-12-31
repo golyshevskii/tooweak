@@ -1,3 +1,4 @@
-# The tests end pytest only when they run in one process: passing in two is no finding.
+# The tests end pytest only when they run together, and only once: neither passing in two sessions nor
+# passing when repeated is a finding.
 src/orders.py:5 TWK006 unknown unfinished
 src/orders.py:5 TWK007 missed

@@ -2,7 +2,7 @@
 //!
 //! A mutation is first run against the tests that executed its span in the baseline, those that
 //! noticed an earlier mutation of the file first, then the fastest. If they all pass, every test
-//! runs with the same mutation in one process, and only a mutation that survives that too, compiled
+//! runs with the same mutation in one session, and only a mutation that survives that too, compiled
 //! by some test process, is reported. With `--jobs`, several mutations are judged at once, each in
 //! its own workspace; the report keeps the order of the places.
 
