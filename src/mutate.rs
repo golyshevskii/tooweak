@@ -249,7 +249,7 @@ struct Finder<'a> {
     quantifiers: bool,
     /// The conditions of the `while` loops around the statement, in its own function.
     loops: Vec<&'a Expr>,
-    /// The values assigned to a variable in one of `loops`.
+    /// The values the statement assigns to a variable in one of `loops`.
     steps: Vec<TextRange>,
 }
 
@@ -430,36 +430,41 @@ impl Finder<'_> {
 
     /// Whether `target` is, or unpacks into, a variable in the condition of a `while` loop around it.
     fn controls_a_loop(&self, target: &Expr) -> bool {
-        match target {
-            Expr::Tuple(node) => node.elts.iter().any(|part| self.controls_a_loop(part)),
-            Expr::List(node) => node.elts.iter().any(|part| self.controls_a_loop(part)),
-            Expr::Starred(node) => self.controls_a_loop(&node.value),
-            _ => {
-                let target = ComparableExpr::from(target);
-                let holds =
-                    |test: &&Expr| any_over_expr(test, |part| ComparableExpr::from(part) == target);
-                self.loops.iter().any(holds)
-            }
+        if let Some(parts) = parts(target) {
+            return parts.iter().any(|part| self.controls_a_loop(part));
         }
+        if let Expr::Starred(node) = target {
+            return self.controls_a_loop(&node.value);
+        }
+        let target = ComparableExpr::from(target);
+        let holds = |test: &&Expr| any_over_expr(test, |part| ComparableExpr::from(part) == target);
+        self.loops.iter().any(holds)
     }
 
     // Running backwards, such a variable hangs the tests and can fill the memory.
-    fn assigned(&mut self, targets: &[Expr], value: &Expr) {
-        if targets.iter().any(|target| self.controls_a_loop(target)) {
-            self.steps.push(value.range());
+    fn assigned(&mut self, target: &Expr, value: &Expr) {
+        match (parts(target), parts(value)) {
+            (Some(targets), Some(values)) if targets.len() == values.len() => {
+                for (target, value) in targets.iter().zip(values) {
+                    self.assigned(target, value);
+                }
+            }
+            _ if self.controls_a_loop(target) => self.steps.push(value.range()),
+            _ => {}
         }
     }
 
     /// Not `*=` and `/=`: the public corpus has too few to tell whether they are worth a run.
     fn augmented(&mut self, node: &ast::StmtAugAssign) {
+        if self.controls_a_loop(&node.target) {
+            self.steps.push(node.value.range());
+            return;
+        }
         let flipped = match node.op {
             Operator::Add => "-=",
             Operator::Sub => "+=",
             _ => return,
         };
-        if self.controls_a_loop(&node.target) {
-            return;
-        }
         if let Some(range) = self.operator(node.target.end(), node.value.start()) {
             self.push(Rule::Arithmetic, range, flipped, node.range);
         }
@@ -507,6 +512,15 @@ impl Finder<'_> {
     }
 }
 
+/// The elements of a tuple or a list display.
+fn parts(expr: &Expr) -> Option<&[Expr]> {
+    match expr {
+        Expr::Tuple(node) => Some(&node.elts),
+        Expr::List(node) => Some(&node.elts),
+        _ => None,
+    }
+}
+
 fn is_logging(call: &ast::ExprCall) -> bool {
     let Expr::Attribute(attribute) = call.func.as_ref() else {
         return false;
@@ -548,6 +562,7 @@ fn is_false_zero_or_empty_dict(value: &Expr) -> bool {
 impl<'a> Visitor<'a> for Finder<'a> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         let first = self.found.len();
+        self.steps.clear();
         match stmt {
             Stmt::Return(ast::StmtReturn {
                 value: Some(value),
@@ -573,16 +588,17 @@ impl<'a> Visitor<'a> for Finder<'a> {
                     }
                 }
             }
-            Stmt::Assign(node) => self.assigned(&node.targets, &node.value),
-            Stmt::AnnAssign(node) => {
-                if let Some(value) = &node.value {
-                    self.assigned(std::slice::from_ref(&node.target), value);
+            Stmt::Assign(node) => {
+                for target in &node.targets {
+                    self.assigned(target, &node.value);
                 }
             }
-            Stmt::AugAssign(node) => {
-                self.augmented(node);
-                self.assigned(std::slice::from_ref(&node.target), &node.value);
+            Stmt::AnnAssign(node) => {
+                if let Some(value) = &node.value {
+                    self.assigned(&node.target, value);
+                }
             }
+            Stmt::AugAssign(node) => self.augmented(node),
             _ => {}
         }
         match stmt {
@@ -613,7 +629,7 @@ impl<'a> Visitor<'a> for Finder<'a> {
             Expr::BoolOp(node) => self.bool_op(node),
             Expr::Compare(node) => self.compare(node),
             Expr::BinOp(node) => self.bin_op(node),
-            Expr::Named(node) => self.assigned(std::slice::from_ref(&node.target), &node.value),
+            Expr::Named(node) => self.assigned(&node.target, &node.value),
             Expr::Call(node) if !is_logging(node) => {
                 self.quantifier(node);
                 self.flags(node);
@@ -868,6 +884,7 @@ mod tests {
             "while i < n:\n    j = i = i + 1\n",
             "while b < n:\n    a, b = b, a + b\n",
             "while b < n:\n    [a, *b] = f(a + b)\n",
+            "while b:\n    a, *b = 1, 2, k + 1\n",
             "while i < n:\n    i += k - 1\n",
             "while i < n:\n    f(i := i + 1)\n",
             "while (i := s.find(x, i + 1)) >= 0:\n    f(i)\n",
@@ -878,6 +895,11 @@ mod tests {
             ("while i < n:\n    j = i + 1\n", [(2, 11)].as_slice()),
             ("while i < n:\n    j, k = i + 1, 2\n", &[(2, 14)]),
             ("while i < n:\n    a[i] = b + 1\n", &[(2, 14)]),
+            ("while a < n:\n    a, b = b, a + b\n", &[(2, 17)]),
+            (
+                "while a < n:\n    [a, (b, c)] = i + 1, (i - 1, i + 2)\n",
+                &[(2, 29), (2, 36)],
+            ),
             ("while a[i + 1]:\n    a[i + 1] = 2\n", &[(1, 11), (2, 9)]),
             ("while i < n:\n    i = i * 2 + k / 2\n", &[(2, 11), (2, 19)]),
             ("while i < n:\n    f(j := i + 1)\n", &[(2, 14)]),
