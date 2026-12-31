@@ -302,9 +302,9 @@ fn reports_only_the_mutation_no_test_notices() {
     let full = tests_per_run.values().filter(|count| **count == 7).count();
     assert_eq!(tests_per_run.len(), 17, "{runs}");
     assert_eq!(
-        full, 2,
-        "only the baseline and the last control run all seven tests: a confirmation skips the tests its mapped run \
-         passed: {runs}"
+        full, 5,
+        "the baseline, the last control and three confirmations, two of them stopped by the last test, run all \
+         seven tests: {runs}"
     );
     assert_eq!(snapshot(dir), before, "the project changed");
     assert_original_code_runs(dir);
@@ -1451,7 +1451,7 @@ fn a_confirmation_that_crashes_after_its_tests_is_no_answer() {
     write(
         dir,
         "tests/conftest.py",
-        "def pytest_sessionfinish(session):\n    if [item.name for item in session.items] == ['test_skipped']:\n        raise RuntimeError('boom')\n",
+        "import os\n\n\ndef pytest_sessionfinish(session):\n    if 'TOOWEAK_TARGET' in os.environ and len(session.items) == 2:\n        raise RuntimeError('boom')\n",
     );
     for name in ["test_cart.py", "test_config.py", "test_tax.py"] {
         fs::remove_file(dir.join("tests").join(name)).expect("removed");
@@ -2541,10 +2541,10 @@ fn diff_only_gives_the_verdicts_that_diff_gives_first() {
     let sum = "def total(a, b, c):\n    return (a + b +\n            c * 1)\n";
     let test = "from lib import tax\nfrom sums import total\n\n\ndef test_total():\n    tax(1)\n    \
                 assert total(0, 0, 1) > 0\n";
-    for (args, fast, taken) in [
-        (&["--jobs", "1"], true, "noticed"),
-        (&["--jobs", "2"], true, "missed"),
-        (&["--jobs", "1"], false, "missed"),
+    for (args, fast) in [
+        (&["--jobs", "1"], true),
+        (&["--jobs", "2"], true),
+        (&["--jobs", "1"], false),
     ] {
         let project = library(&[("src/z.py", Z)]);
         edit(project.path(), "src/z.py", "x + 1", "x + 7");
@@ -2556,7 +2556,7 @@ fn diff_only_gives_the_verdicts_that_diff_gives_first() {
             only,
             [
                 "src/z.py:2:12 TWK005 missed",
-                &format!("src/z.py:2:14 TWK006 {taken}")
+                "src/z.py:2:14 TWK006 noticed"
             ],
             "only both tests in one session notice it"
         );
@@ -3881,13 +3881,13 @@ fn a_check_whose_forks_broke_down_starts_again_with_what_a_new_process_executes(
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
 }
 
-// `test_count` fails without the tests the confirmation leaves out, and never imports the code.
+// `test_first` fails only in a confirmation, before a test imports the code.
 #[test]
 fn a_confirmation_that_fails_without_the_mutation_is_no_answer() {
     let project = lazy_project(&[(
         "test_lazy.py",
-        "def test_pick():\n    from lazy import pick\n\n    pick(1, 2)\n\n\n\
-         def test_count(request):\n    assert len(request.session.items) > 1\n",
+        "import os\n\n\ndef test_first():\n    assert 'TOOWEAK_TARGET' not in os.environ\n\n\n\
+         def test_pick():\n    from lazy import pick\n\n    pick(1, 2)\n",
     )]);
     set_forks(project.path(), false);
     let out = tooweak(project.path(), &["check", "src"]);

@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "python"
-OWN = ("TOOWEAK_FILES", "TOOWEAK_SELECT", "TOOWEAK_SKIP", "TOOWEAK_OUT")
+OWN = ("TOOWEAK_FILES", "TOOWEAK_SELECT", "TOOWEAK_OUT")
 
 
 @dataclass
@@ -45,9 +45,7 @@ def probe(
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [str(SRC), os.environ.get("PYTHONPATH")])))
     monkeypatch.setenv("PYTEST_PLUGINS", "_tooweak_plugin")
 
-    def run(
-        *args: str, files: Iterable[str] = (), select: Iterable[str] | None = None, skip: Iterable[str] | None = None
-    ) -> Probed:
+    def run(*args: str, files: Iterable[str] = (), select: Iterable[str] | None = None) -> Probed:
         lists = tmp_path_factory.mktemp("lists")
         out = tmp_path_factory.mktemp("out")
         monkeypatch.setenv("TOOWEAK_OUT", str(out))
@@ -57,12 +55,11 @@ def probe(
             monkeypatch.setenv("TOOWEAK_FILES", str(lists / "files"))
         else:
             monkeypatch.delenv("TOOWEAK_FILES", raising=False)
-        for variable, tests in (("TOOWEAK_SELECT", select), ("TOOWEAK_SKIP", skip)):
-            if tests is None:
-                monkeypatch.delenv(variable, raising=False)
-            else:
-                (lists / variable).write_text("".join(f"{test}\n" for test in tests))
-                monkeypatch.setenv(variable, str(lists / variable))
+        if select is None:
+            monkeypatch.delenv("TOOWEAK_SELECT", raising=False)
+        else:
+            (lists / "select").write_text("".join(f"{test}\n" for test in select))
+            monkeypatch.setenv("TOOWEAK_SELECT", str(lists / "select"))
         result = pytester.runpytest_subprocess(*args)
         records = [json.loads(path.read_text()) for path in sorted(out.glob("*.json"))]
         return Probed(result, records)

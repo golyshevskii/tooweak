@@ -4,8 +4,8 @@
 and how much each costs.
 
 1. **Stop at the first failure**, whatever `--maxfail` the test command sets.
-2. **Confirm with the other tests only.** A change the tests that executed it did not notice runs
-   once more, with the rest of the tests; in fast mode, with all of them.
+2. **Confirm only what looks unnoticed.** A change the tests that executed it did not notice runs once more,
+   with every test in one pytest session: tests that pass apart can fail together.
 3. **Likeliest killer first**: the tests that noticed an earlier change of the file, then the fastest.
 4. **[Fast mode](cli-contract.md#fast-mode)**, unless `fast-mode = false`: a noticed change costs a
    fork and its tests, not a pytest session. With `--diff`, new processes check the

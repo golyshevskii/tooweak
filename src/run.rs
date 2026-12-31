@@ -105,8 +105,6 @@ pub(crate) enum Select<'a> {
     All,
     /// Only these, in this order.
     Only(&'a [String]),
-    /// Every other one, in pytest's order.
-    Without(&'a [String]),
 }
 
 pub(crate) enum Mode<'a> {
@@ -297,15 +295,10 @@ impl Runner<'_> {
                     .env("TOOWEAK_TARGET", target)
                     .env("TOOWEAK_PATCH", patch)
                     .env("TOOWEAK_MARKS", &dirs.marks);
-                let listed = match select {
-                    Select::All => None,
-                    Select::Only(tests) => Some(("TOOWEAK_SELECT", tests)),
-                    Select::Without(tests) => Some(("TOOWEAK_SKIP", tests)),
-                };
-                if let Some((variable, tests)) = listed {
+                if let Select::Only(tests) = select {
                     let list = self.workspace.dir.join("select");
                     fs::write(&list, lines(tests.iter().map(String::as_str))).map_err(failed)?;
-                    command.env(variable, list);
+                    command.env("TOOWEAK_SELECT", list);
                 }
             }
         }

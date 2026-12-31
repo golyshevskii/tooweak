@@ -1,0 +1,4 @@
+# Every test runs the line, the fastest first, and they pass; in pytest's order the second one sees the
+# state the first one left and fails.
+src/orders.py:5 TWK006 noticed
+src/orders.py:5 TWK007 missed

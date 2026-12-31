@@ -1,0 +1,3 @@
+# A child process runs the line while the tests are collected, which a fork cannot see: it notices nothing, and
+# the new process that confirms it cannot collect. The collection noticed the mutation, as without forks.
+src/app.py:2 TWK005 noticed collect

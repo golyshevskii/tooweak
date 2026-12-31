@@ -6,7 +6,6 @@ variables name files with one entry per line:
 
 - `TOOWEAK_FILES`: real paths; records the lines of them each test executed, its place and its time.
 - `TOOWEAK_SELECT`: node ids; runs only those, in that order.
-- `TOOWEAK_SKIP`: node ids; runs all others, in pytest's order.
 
 Under xdist the controller records outcomes and the workers lines, so nothing is counted twice. A
 pytest started inside a test is left alone: the first one leaves the file `claimed` in `TOOWEAK_OUT`.
@@ -80,7 +79,6 @@ class Probe:
         files = _read_lines("TOOWEAK_FILES")
         self.files = None if files is None else set(files)
         self.select = _read_lines("TOOWEAK_SELECT")
-        self.skip = _read_lines("TOOWEAK_SKIP")
         self.left_out = 0
         self.outcomes: dict[str, str] = {}
         self.durations: dict[str, float] = {}
@@ -185,17 +183,15 @@ class Probe:
                 function = getattr(item, "function", None)
                 if function is not None:
                     self.tests[item.nodeid] = _definition(item, function)
-        if self.select is None and self.skip is None:
+        if self.select is None:
             return
-        listed = {test: index for index, test in enumerate(self.select or self.skip or ())}
-        only = self.select is not None
-        dropped = [item for item in items if (item.nodeid in listed) != only]
+        listed = {test: index for index, test in enumerate(self.select)}
+        dropped = [item for item in items if item.nodeid not in listed]
         if dropped:
             self.left_out = len(dropped)
             config.hook.pytest_deselected(items=dropped)
-        items[:] = [item for item in items if (item.nodeid in listed) == only]
-        if only:
-            items.sort(key=lambda item: listed[item.nodeid])
+        items[:] = [item for item in items if item.nodeid in listed]
+        items.sort(key=lambda item: listed[item.nodeid])
 
     @pytest.hookimpl(trylast=True)
     def pytest_runtest_logstart(self, nodeid: str) -> None:
