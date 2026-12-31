@@ -36,17 +36,17 @@ pub(crate) struct FileChanges {
     pub(crate) deleted_after: Vec<u32>,
     /// Lines from which on the first function lost a decorator.
     pub(crate) undecorated: Vec<u32>,
-    pub(crate) removed: Vec<Removed>,
+    pub(crate) hunks: Vec<Hunk>,
 }
 
-/// The text one hunk removed.
+/// What leads from the new version back to the old one.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Removed {
+pub(crate) struct Hunk {
     /// How many lines of the new version stand before it.
     pub(crate) after: u32,
-    /// Whether other text came in its place.
-    pub(crate) replaced: bool,
-    pub(crate) text: String,
+    /// How many lines it added.
+    pub(crate) added: u32,
+    pub(crate) removed: String,
 }
 
 impl FileChanges {
@@ -210,9 +210,9 @@ fn parse(diff: &str) -> (Vec<(String, FileChanges)>, bool) {
                 } else if word.starts_with('@') && !file.undecorated.contains(&after) {
                     file.undecorated.push(after);
                 }
-                if let Some(removed) = file.removed.last_mut() {
-                    removed.text.push_str(text);
-                    removed.text.push('\n');
+                if let Some(hunk) = file.hunks.last_mut() {
+                    hunk.removed.push_str(text);
+                    hunk.removed.push('\n');
                 }
             }
         }
@@ -241,13 +241,11 @@ fn parse(diff: &str) -> (Vec<(String, FileChanges)>, bool) {
                 } else {
                     file.lines.push((start, start + count - 1));
                 }
-                if removed {
-                    file.removed.push(Removed {
-                        after: start - u32::from(count > 0),
-                        replaced: count > 0,
-                        text: String::new(),
-                    });
-                }
+                file.hunks.push(Hunk {
+                    after: start - u32::from(count > 0),
+                    added: count,
+                    removed: String::new(),
+                });
             }
         } else if let (Some(number), Some(text)) = (inserted, line.strip_prefix('+')) {
             inserted = Some(number + 1);
@@ -363,10 +361,10 @@ deleted file mode 100644
     fn hunks_become_line_ranges_and_deletion_points() {
         let (files, deleted) = parse(DIFF);
         assert!(deleted, "old.py");
-        let removed = |after, replaced, text: &str| Removed {
+        let hunk = |after, added, removed: &str| Hunk {
             after,
-            replaced,
-            text: text.to_owned(),
+            added,
+            removed: removed.to_owned(),
         };
         assert_eq!(
             files,
@@ -377,7 +375,7 @@ deleted file mode 100644
                         lines: vec![(9, 9), (21, 21), (22, 22), (23, 23)],
                         deleted_after: vec![],
                         undecorated: vec![],
-                        removed: vec![removed(8, true, "-- x\n")],
+                        hunks: vec![hunk(8, 1, "-- x\n"), hunk(20, 3, "")],
                     }
                 ),
                 (
@@ -386,9 +384,9 @@ deleted file mode 100644
                         lines: vec![],
                         deleted_after: vec![11, 0],
                         undecorated: vec![],
-                        removed: vec![
-                            removed(11, false, "    assert x\n    assert y\n"),
-                            removed(0, false, "import os\n"),
+                        hunks: vec![
+                            hunk(11, 0, "    assert x\n    assert y\n"),
+                            hunk(0, 0, "import os\n"),
                         ],
                     }
                 ),
@@ -398,7 +396,7 @@ deleted file mode 100644
                         lines: vec![(3, 3)],
                         deleted_after: vec![],
                         undecorated: vec![],
-                        removed: vec![removed(2, true, "x = 1\n")],
+                        hunks: vec![hunk(2, 1, "x = 1\n")],
                     }
                 ),
                 (
@@ -407,7 +405,7 @@ deleted file mode 100644
                         lines: vec![(12, 12), (14, 14), (26, 26), (36, 37)],
                         deleted_after: vec![],
                         undecorated: vec![],
-                        removed: vec![removed(35, true, "FREE = 1\n")],
+                        hunks: vec![hunk(9, 5, ""), hunk(25, 1, ""), hunk(35, 2, "FREE = 1\n")],
                     }
                 ),
             ]

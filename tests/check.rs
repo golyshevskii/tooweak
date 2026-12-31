@@ -1317,13 +1317,28 @@ fn diff_tells_what_was_below_the_last_test_from_its_own_lines() {
     let own = "    assert tax(1) == 3\n";
     let text = "    assert tax(1) != \"\"\"\nno\n\"\"\"\n";
     let below_own = format!("{own}{fixture}");
+    // Git keeps the middle line, so what was removed starts inside the brackets.
+    let bracket = format!("    assert (\n        tax(1) == 3\n    )\n{fixture}");
+    // Alone, a line of the text is code outside every function.
+    let lines = "    text = \"\"\"one\n\ntwo\n\nthree\"\"\"\n";
     for (last, to, count) in [
         (fixture, "", 4),
         ("\n\nLIMIT = 7\n", "", 4),
         (&below_own, "", 4),
         (&below_own, "    assert tax(1)\n", 4),
+        (fixture, own, 4),
+        (
+            &bracket,
+            "    assert all([\n        tax(1) == 3\n    ])\n",
+            4,
+        ),
         (own, "", 2),
         (own, "    assert tax(1)\n", 2),
+        (
+            lines,
+            "    text = \"one\"\n\n    assert text\n\n    assert len(text) == 3\n",
+            2,
+        ),
         (text, "", 2),
         ("    # soon\n", "", 2),
     ] {
@@ -1371,6 +1386,14 @@ fn diff_counts_every_test_when_a_class_or_the_top_of_a_file_loses_something_else
         ];
         assert_eq!(diffed(&files, &[(name, removed, "")]).0, 4, "{removed}");
     }
+
+    // In one hunk with the first line of the next test.
+    let limit = "LIMIT = 3\n\n\ndef test_tax() -> None:\n";
+    let above = format!(
+        "from lib import fee, tax\n\n\ndef test_fee():\n    assert fee(2) == 3\n\n\n{limit}    assert tax(2) == 4\n"
+    );
+    let edits = [(name, limit, "def test_tax():\n")];
+    assert_eq!(diffed(&[(name, &above)], &edits).0, 4, "above");
 
     let top = "import os\ndef test_fee():\n    from lib import fee\n    assert fee(2) == 3\n\n\n\
                def test_tax():\n    from lib import tax\n    assert tax(2) == 4\n";

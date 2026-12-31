@@ -328,7 +328,7 @@ fn changed_tests(
         }
         let source = fs::read_to_string(path).unwrap_or_default();
         let functions = mutate::functions(&source).unwrap_or_default();
-        let apart = removed_apart(&source, file);
+        let apart = removed_apart(&source, &functions, file);
         let undecorated: Vec<Function> = file
             .undecorated
             .iter()
@@ -352,32 +352,47 @@ fn changed_tests(
     found
 }
 
-/// Whether a hunk removed text that was not all inside one function. In the new version its place can be
-/// the last line of the function above, so the text is put back below that line.
-fn removed_apart(source: &str, file: &FileChanges) -> bool {
+/// Whether a hunk removed text that was not all inside one function of the old version. In the new one
+/// its place can be the last line of the function above, so the old one is put together and parsed.
+fn removed_apart(source: &str, functions: &[Function], file: &FileChanges) -> bool {
     let code = |line: &str| !matches!(line.trim_start().chars().next(), None | Some('#'));
-    file.removed.iter().any(|removed| {
-        let numbers = removed.after + 1..;
-        let mut lines = numbers
-            .zip(removed.text.lines())
-            .filter(|(_, line)| code(line));
-        let Some((first, _)) = lines.next() else {
-            return false;
-        };
-        let last = lines.last().map_or(first, |(line, _)| line);
-        let first = if removed.replaced {
-            first
-        } else {
-            removed.after
-        };
-        let kept = source.split_inclusive('\n').take(removed.after as usize);
-        let old: String = kept.chain([removed.text.as_str()]).collect();
-        // Cut off in the middle of a statement, it was inside one.
-        mutate::functions(&old).is_some_and(|functions| {
-            !functions
+    let mut rest = source.split_inclusive('\n');
+    let mut old = String::new();
+    let (mut read, mut written) = (0, 0);
+    let mut removed = Vec::new();
+    for hunk in &file.hunks {
+        let kept = hunk.after.saturating_sub(read);
+        old.extend(rest.by_ref().take(kept as usize));
+        written += kept;
+        // Not a new function in the place of an old one, but a part of the function above.
+        let continues = hunk.added == 0
+            || functions
                 .iter()
-                .any(|function| function.whole.0 <= first && last <= function.whole.1)
-        })
+                .any(|function| function.whole.0 <= hunk.after && hunk.after < function.whole.1);
+        let mut first = continues.then_some(written);
+        let mut last = None;
+        for line in hunk.removed.lines() {
+            written += 1;
+            if code(line) {
+                first = first.or(Some(written));
+                last = Some(written);
+            }
+        }
+        removed.extend(first.zip(last));
+        old.push_str(&hunk.removed);
+        rest.by_ref().take(hunk.added as usize).for_each(drop);
+        read = hunk.after + hunk.added;
+    }
+    if removed.is_empty() {
+        return false;
+    }
+    old.extend(rest);
+    mutate::functions(&old).is_some_and(|functions| {
+        let inside = |&(first, last): &(u32, u32)| {
+            let mut wholes = functions.iter().map(|function| function.whole);
+            wholes.any(|whole| whole.0 <= first && last <= whole.1)
+        };
+        !removed.iter().all(inside)
     })
 }
 
