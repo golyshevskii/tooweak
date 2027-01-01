@@ -72,7 +72,7 @@ In CI, `--diff` needs the Git history: set `fetch-depth: 0` for `actions/checkou
 
 - **Mutations.** Ten [rules](docs/cli-contract.md#rules) make changes such as `<` → `<=`, `and` → `or`,
   `a or b` → `b`, `return x` → `return None`, `if x` → `if not x`, and a call → `pass`.
-- **Findings.** On one pull request from each of [thirty public projects](corpus/README.md), `0.10.3` reported 317
+- **Findings.** On one pull request from each of [thirty public projects](corpus/README.md), `tooweak` reported 317
   mutations. Two models and the project owner judged 196 of them worth a new or better test, 55 of those in one project. Most of the
   rest changed nothing you could observe, or nothing that matters.
 - **Time.** Tests run again for every mutation, so a slow suite makes a slow check. See
