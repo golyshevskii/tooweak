@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.3](https://github.com/golyshevskii/tooweak/compare/v0.10.2...v0.10.3) - 2027-01-01
+
+### Fixed
+
+- *(diff)* check the code behind a shared fixture for every test that uses it ([#58](https://github.com/golyshevskii/tooweak/pull/58))
+- *(check)* accept a test that passed under a new parameter id ([#56](https://github.com/golyshevskii/tooweak/pull/56))
+
+### Other
+
+- *(corpus)* take the baseline of 0.10.3 ([#59](https://github.com/golyshevskii/tooweak/pull/59))
+
 ## [0.10.2](https://github.com/golyshevskii/tooweak/compare/v0.10.1...v0.10.2) - 2026-12-31
 
 ### Fixed
