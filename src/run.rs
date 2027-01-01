@@ -218,10 +218,51 @@ impl Ran {
         matches!(self.ended, Some(Ended::Exited(Some(0 | 1))))
     }
 
-    pub(crate) fn passed(&self, tests: &[String]) -> bool {
-        let passes = |test| self.outcomes.get(test) == Some(&Outcome::Passed);
-        self.completed() && tests.iter().all(passes)
+    /// Whether each of `tests` passed: one whose id is gone, under a new id.
+    pub(crate) fn passed<'a>(&self, tests: impl Iterator<Item = &'a String> + Clone) -> bool {
+        // A test that kept its id and was skipped is not replaced by another one of its function.
+        let skipped = |test| {
+            self.outcomes
+                .get(test)
+                .is_some_and(|ended| *ended != Outcome::Passed)
+        };
+        self.completed() && !tests.clone().any(skipped) && self.lost(tests).is_empty()
     }
+
+    /// The tests by which fewer of a function passed than `tests` has of it. Parameters are only counted, as
+    /// an id may hold a value that is new in every run.
+    pub(crate) fn lost<'a>(&self, tests: impl Iterator<Item = &'a String>) -> Vec<&'a str> {
+        let passes = |test: &str| self.outcomes.get(test) == Some(&Outcome::Passed);
+        let (same, others): (Vec<&str>, Vec<&str>) =
+            tests.map(String::as_str).partition(|test| passes(test));
+        if others.is_empty() {
+            return others;
+        }
+        let mut left: BTreeMap<&str, usize> = BTreeMap::new();
+        for test in self.outcomes.keys().filter(|test| passes(test)) {
+            *left.entry(function(test)).or_default() += 1;
+        }
+        let mut is_lost = |test: &&str| match left.get_mut(function(test)) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
+                false
+            }
+            _ => true,
+        };
+        same.into_iter()
+            .chain(others)
+            .filter(|test| is_lost(test))
+            .collect()
+    }
+}
+
+/// The node id of the function of `test`, without its parameters.
+pub(crate) fn function(test: &str) -> &str {
+    // A directory may have a bracket in its name.
+    let name = test.find("::").unwrap_or(0);
+    test[name..]
+        .find('[')
+        .map_or(test, |bracket| &test[..name + bracket])
 }
 
 pub(crate) struct Runner<'a> {

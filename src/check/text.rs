@@ -12,15 +12,6 @@ pub(super) fn counted(count: usize, what: &str) -> String {
     format!("{count} {what}{plural}")
 }
 
-/// The node id of the function of `test`, without its parameters.
-pub(super) fn function(test: &str) -> &str {
-    // A directory may have a bracket in its name.
-    let name = test.find("::").unwrap_or(0);
-    test[name..]
-        .find('[')
-        .map_or(test, |bracket| &test[..name + bracket])
-}
-
 /// The first five of `names` and how many more there are.
 pub(super) fn first_five(names: &[impl Borrow<str>]) -> String {
     let first = names[..names.len().min(5)].join(", ");

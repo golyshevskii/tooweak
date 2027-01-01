@@ -1,11 +1,11 @@
 //! The runs without a mutation: the first one, and those that show the mutations damaged nothing.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use super::report::Tally;
-use super::text::{counted, first_five, function};
+use super::text::{counted, first_five};
 use crate::fork::Server;
 use crate::run::{Ended, Mode, Outcome, Ran, Runner};
 
@@ -23,7 +23,7 @@ pub(super) fn later_server<'a>(
         tally.fast_off = ran.refused;
         return Ok(server);
     }
-    if ran.passed(&select) {
+    if ran.passed(select.iter()) {
         return Ok(server);
     }
     if let Some(server) = server {
@@ -56,25 +56,14 @@ pub(super) fn still_pass(before: &BTreeSet<String>, ran: &Ran) -> Result<BTreeSe
         Err(NoBaseline::NonePassed) => BTreeSet::new(),
         after => after.map_err(|why| why.message(Some(before)))?,
     };
-    none_lost(before, &after)?;
+    none_lost(before, ran)?;
     Ok(after)
 }
 
-/// Whether as many tests of each function pass `after` mutations ran as `before`: one that is
+/// Whether as many tests of each function pass in `after`, once mutations ran, as `before`: one that is
 /// skipped or no longer collected fails nothing.
-fn none_lost(before: &BTreeSet<String>, after: &BTreeSet<String>) -> Result<(), String> {
-    // Parameters are only counted, as an id may hold a value that is new in every run.
-    let mut left: BTreeMap<&str, usize> = BTreeMap::new();
-    for test in after {
-        *left.entry(function(test)).or_default() += 1;
-    }
-    let mut lost = Vec::new();
-    for test in before.intersection(after).chain(before.difference(after)) {
-        match left.get_mut(function(test)) {
-            Some(count) if *count > 0 => *count -= 1,
-            _ => lost.push(test.as_str()),
-        }
-    }
+fn none_lost(before: &BTreeSet<String>, after: &Ran) -> Result<(), String> {
+    let lost = after.lost(before.iter());
     if lost.is_empty() {
         return Ok(());
     }
@@ -396,9 +385,10 @@ mod tests {
 
     #[test]
     fn a_test_is_lost_when_fewer_parameters_of_its_function_pass() {
-        let tests = |names: &[&str]| names.iter().map(ToString::to_string).collect();
         let lost = |before: &[&str], after: &[&str]| {
-            none_lost(&tests(before), &tests(after))
+            let before = before.iter().map(ToString::to_string).collect();
+            let after: Vec<_> = after.iter().map(|test| (*test, Outcome::Passed)).collect();
+            none_lost(&before, &ran(&after, false, Ended::Exited(Some(0))))
                 .err()
                 .and_then(|error| {
                     let (_, named) = error.split_once(" after it: ")?;

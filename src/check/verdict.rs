@@ -150,10 +150,7 @@ pub(super) fn verdict(ran: &Ran, expected: &[&String]) -> Verdict {
         let last = lines.find(|line| !line.is_empty()).unwrap_or_default();
         return Verdict::Unknown(Reason::Unfinished(last.chars().take(120).collect()));
     }
-    if expected
-        .iter()
-        .any(|test| ran.outcomes.get(*test) != Some(&Outcome::Passed))
-    {
+    if !ran.passed(expected.iter().copied()) {
         return Verdict::Unknown(Reason::NotRun);
     }
     if !ran.compiled {
@@ -249,5 +246,28 @@ mod tests {
         }
         assert_eq!(Verdict::Noticed.word(), "noticed");
         assert_eq!(Verdict::Survived.word(), "missed");
+    }
+
+    #[test]
+    fn a_new_parameter_id_stands_for_one_that_is_gone_but_not_for_a_skipped_test() {
+        use Outcome::{Passed, Skipped};
+        let word = |expected: &[&str], outcomes: &[(&str, Outcome)]| {
+            let expected: Vec<String> = expected.iter().map(ToString::to_string).collect();
+            let expected: Vec<&String> = expected.iter().collect();
+            verdict(&ran(outcomes, true, Ended::Exited(Some(0))), &expected).word()
+        };
+        assert_eq!(word(&["f[1]"], &[("f[2]", Passed)]), "missed");
+        assert_eq!(word(&["f[1]"], &[("g[2]", Passed)]), "unknown not-run");
+        assert_eq!(word(&["f[1]"], &[("f[2]", Skipped)]), "unknown not-run");
+        assert_eq!(
+            word(&["f[1]", "f[2]"], &[("f[1]", Passed)]),
+            "unknown not-run",
+            "one pass does not stand for two"
+        );
+        assert_eq!(
+            word(&["f[1]"], &[("f[1]", Skipped), ("f[2]", Passed)]),
+            "unknown not-run",
+            "its id did not change"
+        );
     }
 }

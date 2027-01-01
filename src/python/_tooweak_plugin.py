@@ -5,7 +5,7 @@ Every process that runs tests writes `<pid>.json` into `TOOWEAK_OUT` once pytest
 variables name files with one entry per line:
 
 - `TOOWEAK_FILES`: real paths; records the lines of them each test executed, its place and its time.
-- `TOOWEAK_SELECT`: node ids; runs only those, in that order.
+- `TOOWEAK_SELECT`: node ids; runs only those, in that order, and for an id that is gone its function.
 
 Under xdist the controller records outcomes and the workers lines, so nothing is counted twice. A
 pytest started inside a test is left alone: the first one leaves the file `claimed` in `TOOWEAK_OUT`.
@@ -67,6 +67,26 @@ def _definition(item: pytest.Item, function: Callable[..., object]) -> dict[str,
             lines, start = inspect.getsourcelines(function)
             span = [start, start + len(lines) - 1]
     return {"path": path, "defined": defined, "span": span}
+
+
+def _function(test: str) -> str:
+    """Return the node id of the function of `test`, without its parameters."""
+    # A directory may have a bracket in its name.
+    path, colons, name = test.partition("::")
+    return path + colons + name.partition("[")[0]
+
+
+def _places(items: list[pytest.Item], select: list[str]) -> dict[str, int]:
+    """
+    Return the place in `select` of each item it names, by node id.
+
+    An id that no item has may hold a value that is new in every process: it names every test of its function.
+    """
+    places = {test: index for index, test in enumerate(select)}
+    gone = places.keys() - {item.nodeid for item in items}
+    functions = {_function(test): places[test] for test in reversed(select) if test in gone}
+    found = {item.nodeid: places.get(item.nodeid, functions.get(_function(item.nodeid))) for item in items}
+    return {test: place for test, place in found.items() if place is not None}
 
 
 class Probe:
@@ -148,7 +168,7 @@ class Probe:
             session.config.option.maxfail = 1
         select = request["select"]
         if select is not None:
-            order = {test: index for index, test in enumerate(select)}
+            order = _places(session.items, select)
             session.items[:] = [item for item in session.items if item.nodeid in order]
             if request["ordered"]:
                 session.items.sort(key=lambda item: order[item.nodeid])
@@ -185,7 +205,7 @@ class Probe:
                     self.tests[item.nodeid] = _definition(item, function)
         if self.select is None:
             return
-        listed = {test: index for index, test in enumerate(self.select)}
+        listed = _places(items, self.select)
         dropped = [item for item in items if item.nodeid not in listed]
         if dropped:
             self.left_out = len(dropped)

@@ -8,9 +8,10 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::choose::{Chosen, Place, Scope};
-use super::text::{at_lines, at_rules, counted, five_files, function, key, shown};
+use super::text::{at_lines, at_rules, counted, five_files, key, shown};
 use super::verdict::{Judged, Reason, Spent, Verdict};
 use crate::mutate::Rule;
+use crate::run::function;
 
 /// How many mutations ended in each way.
 #[derive(Debug, Default, Clone, Copy)]

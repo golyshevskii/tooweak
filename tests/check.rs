@@ -1735,6 +1735,31 @@ fn a_test_whose_id_changes_between_runs_is_not_gone() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
 }
 
+// The process that forks after the changed lines collects the tests again, under new ids.
+#[test]
+fn diff_forks_for_the_rest_when_the_id_of_a_test_is_random() {
+    let dir = shop(
+        "def one(a):\n    return a or 1\n\n\ndef two(a):\n    return a or 2\n",
+        "import random\n\nimport pytest\nfrom shop import one, two\n\n\n\
+         @pytest.mark.parametrize(\"seed\", [random.random()])\ndef test_both(seed):\n    \
+         assert one(None) == 1\n    assert two(None) == 2\n",
+        true,
+    );
+    git(dir.path(), &["init", "--quiet"]);
+    git(dir.path(), &["add", "."]);
+    git(dir.path(), &["commit", "--quiet", "-m", "base"]);
+    edit(dir.path(), "shop.py", "return a or 1", "return a  or 1");
+    edit(dir.path(), "tests/test_shop.py", "== 2", "== 2  # two");
+    let out = timed(dir.path(), &["check", "--diff", "HEAD"]);
+    assert_eq!(
+        findings(&out),
+        ["shop.py:2: TWK004", "shop.py:6: TWK004"],
+        "{}",
+        summary(&out)
+    );
+    assert_eq!(in_forks(&out), 2, "{}", summary(&out));
+}
+
 #[test]
 fn a_failing_test_that_the_mutation_adds_notices_it() {
     let cases = "import pytest\nfrom lazy import size\n\n\n\

@@ -199,6 +199,20 @@ def test_selection_runs_the_tests_in_the_listed_order(pytester: pytest.Pytester,
     probed.result.stdout.fnmatch_lines(["*test_three.py::test_c PASSED*", "*test_three.py::test_a PASSED*"])
 
 
+def test_selection_takes_the_whole_function_for_an_id_that_is_gone(
+    pytester: pytest.Pytester, probe: Callable[..., Probed]
+) -> None:
+    pytester.mkdir("unit[1]").joinpath("test_key.py").write_text(
+        "import pytest\n\nboth = pytest.mark.parametrize('key', ['a', 'b'])\n\n\n"
+        "@both\ndef test_one(key): pass\n\n\n@both\ndef test_two(key): pass\n\n\ndef test_three(): pass\n"
+    )
+    names = ["test_three", "test_two[gone]", "test_one[b]", "test_two[gone too]"]
+    probed = probe(select=[f"unit[1]/test_key.py::{name}" for name in names])
+    ran = [test.rpartition("::")[2] for test in probed.outcomes]
+    assert ran == ["test_three", "test_two[a]", "test_two[b]", "test_one[b]"]
+    assert probed.records[0]["left_out"] == 1
+
+
 def test_selection_keeps_a_test_whose_id_holds_a_line_separator(
     pytester: pytest.Pytester, probe: Callable[..., Probed]
 ) -> None:
