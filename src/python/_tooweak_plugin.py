@@ -124,7 +124,7 @@ class Probe:
         self.lines: dict[str, dict[str, set[int]]] = {}
         self.tests: dict[str, dict[str, object]] = {}
         self.setups: list[Setup] = []
-        # The last setup of each fixture, before those of the fixtures it overrides.
+        # The last setup of each fixture and those of the fixtures it overrides.
         self.behind: dict[object, list[Setup]] = {}
         self.testpaths: list[str] = []
         self.current: dict[str, set[int]] | None = None
@@ -256,20 +256,23 @@ class Probe:
         test = self.current
         if test is None:
             return (yield)
-        behind = self.behind[fixturedef] = list(self.behind.get(_active(request).get(fixturedef.argname), ()))
-        if request.scope == "function":
-            return (yield)
-        setup = Setup({}, [])
-        self.setups.append(setup)
-        behind.insert(0, setup)
-        self.current = setup.lines
-        sys.monitoring.restart_events()
+        own = []
+        if request.scope != "function":
+            own.append(Setup({}, []))
+            self.setups += own
+            self.current = own[0].lines
+            # Each line is reported once until then.
+            if test:
+                sys.monitoring.restart_events()
         try:
             return (yield)
         finally:
             self.current = test
-            for path, lines in setup.lines.items():
-                test.setdefault(path, set()).update(lines)
+            for setup in own:
+                for path, lines in setup.lines.items():
+                    test.setdefault(path, set()).update(lines)
+            # Only now is the fixture it overrides active, if it asked for that by name.
+            self.behind[fixturedef] = own + self.behind.get(_active(request).get(fixturedef.argname), [])
 
     @pytest.hookimpl(tryfirst=True)
     def pytest_runtest_teardown(self, item: pytest.Item) -> None:

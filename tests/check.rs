@@ -1236,6 +1236,11 @@ fn diff_checks_the_code_behind_a_shared_fixture_wherever_the_new_test_stands() {
         let scope = format!("@pytest.fixture(scope=\"{scope}\")\ndef got(got):\n    return got\n");
         format!("{scope}\n\ndef test_type(got):\n    assert isinstance(got, int)\n")
     };
+    let asked = |scope: &str| {
+        over(scope)
+            .replace("def got(got)", "def got(request)")
+            .replace("return got", "return request.getfixturevalue(\"got\")")
+    };
     let conftest = format!(
         "import pytest\nfrom lib import fee\n\n\n{}",
         scoped("session")
@@ -1247,6 +1252,8 @@ fn diff_checks_the_code_behind_a_shared_fixture_wherever_the_new_test_stands() {
         (&scoped("module"), old, asks),
         ("", &over("module"), new),
         ("", &over("function"), new),
+        ("", &asked("module"), new),
+        ("", &asked("function"), new),
         (
             module,
             "\n\ndef test_type():\n    assert isinstance(GOT[0], int)\n",
@@ -1271,6 +1278,34 @@ fn diff_checks_the_code_behind_a_shared_fixture_wherever_the_new_test_stands() {
         let (count, _) = diffed(&files, &[(name, old, &other)]);
         let autouse = if shared == module { 2 } else { 0 };
         assert_eq!(count, 2 + autouse, "{shared}{other}");
+    }
+}
+
+#[test]
+fn a_finding_behind_a_shared_fixture_names_no_test_if_several_use_it() {
+    let head = "import pytest\nfrom lib import fee\n\n\n\
+                @pytest.fixture(scope=\"module\")\ndef got():\n    return fee(2)\n";
+    let old = "\n\n@pytest.mark.parametrize(\"n\", [1, 2])\ndef test_type(got, n):\n    \
+               assert isinstance(got, int)\n";
+    let skips = old.replace("    assert", "    pytest.skip(\"later\")\n    assert");
+    let new = "\n\ndef test_positive(got):\n    assert got > 0\n";
+    for (old, new, named) in [
+        (old, new, None),
+        ("", new, Some("test_positive")),
+        ("", old, Some("test_type")),
+        (&*skips, new, Some("test_positive")),
+    ] {
+        let name = "tests/test_lib.py";
+        let project = library(&[(name, &format!("{head}{old}"))]);
+        let dir = project.path();
+        write(dir, name, &format!("{head}{old}{new}"));
+        for args in [&["check"][..], &["check", "--diff", "main"]] {
+            let out = tooweak(dir, args);
+            let printed = text(&out.stdout);
+            let line = printed.lines().find(|line| line.starts_with("  run by "));
+            let wanted = named.map(|test| format!("  run by {name}::{test}"));
+            assert_eq!(line, wanted.as_deref(), "{args:?} {old}{new}{printed}");
+        }
     }
 }
 

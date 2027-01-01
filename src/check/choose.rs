@@ -11,7 +11,7 @@ use super::text::{at_lines, counted, five_files, key, shown};
 use crate::config::Config;
 use crate::diff::FileChanges;
 use crate::mutate::{self, Function, Mutation};
-use crate::run::{Ran, TestInfo};
+use crate::run::{Fixture, Ran, TestInfo};
 
 /// A mutation chosen for checking, with the tests that executed its span.
 pub(super) struct Place<'a> {
@@ -21,6 +21,8 @@ pub(super) struct Place<'a> {
     pub(super) mutation: Mutation,
     // Borrowed: a suite of thousands of tests can execute thousands of places.
     pub(super) tests: Vec<&'a String>,
+    /// The shared fixtures whose setup executed its span.
+    pub(super) fixtures: Vec<&'a Fixture>,
     /// Whether `--diff` found a changed line in the span of a mutation of this one's line.
     pub(super) changed: bool,
 }
@@ -111,8 +113,8 @@ fn read(path: &Path) -> Result<Result<Source, String>, String> {
 /// The mutations to check, with the tests that executed each, those no test executed, and the files
 /// with few to check.
 ///
-/// With `changes`, only a mutation on a changed line or executed by a changed test is chosen; with
-/// `diff_only`, none outside the changed lines.
+/// With `changes`, only a mutation on a changed line or executed by a changed test or a shared fixture
+/// it used is chosen; with `diff_only`, none outside the changed lines.
 pub(super) fn choose<'a>(
     dir: &Path,
     files: &[PathBuf],
@@ -122,7 +124,8 @@ pub(super) fn choose<'a>(
     diff_only: bool,
 ) -> Result<Chosen<'a>, String> {
     let tests_changed = changes.map(|changes| changed_tests(dir, baseline, changes));
-    let coverage = coverage(baseline, passed, tests_changed.as_ref());
+    let coverage = coverage(baseline, passed);
+    let shared = shared(baseline, tests_changed.as_ref());
     let mut found: Vec<Place<'_>> = Vec::new();
     let (mut unchecked, mut warnings, mut skipped) = (Vec::new(), Vec::new(), 0);
     let code_files: Vec<&PathBuf> = files
@@ -134,9 +137,9 @@ pub(super) fn choose<'a>(
         .collect();
     let any_code = !code_files.is_empty();
     let none_ran = any_code
-        && !code_files
-            .iter()
-            .any(|file| coverage.contains_key(file.as_path()));
+        && !code_files.iter().any(|file| {
+            coverage.contains_key(file.as_path()) || !behind(&shared, file, WHOLE).is_empty()
+        });
     if none_ran {
         warnings.push(
             "no passing test ran any of the Python files to check; files under pytest's `testpaths` are \
@@ -147,9 +150,12 @@ pub(super) fn choose<'a>(
     }
     for path in code_files {
         let executed = coverage.get(path.as_path()).map_or(&[][..], Vec::as_slice);
+        let here = behind(&shared, path, WHOLE);
         let change = changes.and_then(|changes| changes.get(path));
         if let (None, Some(changed)) = (change, &tests_changed)
-            && (diff_only || !executed.iter().any(|(test, _)| changed.contains(*test)))
+            && (diff_only
+                || !(here.iter().any(|(_, used)| *used)
+                    || executed.iter().any(|(test, _)| changed.contains(*test))))
         {
             continue;
         }
@@ -163,9 +169,17 @@ pub(super) fn choose<'a>(
         };
         let earlier = found.len();
         for mutation in mutations {
-            let tests = covering(executed, mutation.span);
+            let mut tests = covering(executed, mutation.span);
+            let here = behind(&here, path, mutation.span);
+            // The test that set the fixture up was skipped.
+            if tests.is_empty() {
+                let users: BTreeSet<_> =
+                    here.iter().flat_map(|(shared, _)| &shared.tests).collect();
+                tests.extend(users);
+            }
             let edited = change.is_some_and(|file| file.touches(mutation.span, false));
             let chosen = edited
+                || here.iter().any(|(_, used)| *used)
                 || tests_changed
                     .as_ref()
                     .is_none_or(|changed| tests.iter().any(|test| changed.contains(*test)));
@@ -175,6 +189,7 @@ pub(super) fn choose<'a>(
                     source: Arc::clone(&source),
                     mutation,
                     tests,
+                    fixtures: here.into_iter().map(|(shared, _)| shared).collect(),
                     changed: edited,
                 });
             }
@@ -204,13 +219,7 @@ pub(super) fn choose<'a>(
     })
 }
 
-/// The code behind a shared fixture also belongs to one test that used it, a `changed` one if any: the
-/// test that ran it may have been skipped, or not have changed.
-fn coverage<'a>(
-    baseline: &'a Ran,
-    passed: &BTreeSet<String>,
-    changed: Option<&BTreeSet<String>>,
-) -> Coverage<'a> {
+fn coverage<'a>(baseline: &'a Ran, passed: &BTreeSet<String>) -> Coverage<'a> {
     let mut found: Coverage<'a> = BTreeMap::new();
     for (test, files) in &baseline.lines {
         if passed.contains(test) {
@@ -219,18 +228,30 @@ fn coverage<'a>(
             }
         }
     }
-    for fixture in &baseline.fixtures {
-        let mut users = fixture.tests.iter().filter(|test| passed.contains(*test));
-        let edited = users
-            .clone()
-            .find(|test| changed.is_some_and(|changed| changed.contains(*test)));
-        if let Some(test) = edited.or_else(|| users.next()) {
-            for (path, lines) in &fixture.lines {
-                found.entry(path).or_default().push((test, lines));
-            }
-        }
-    }
     found
+}
+
+/// A shared fixture and whether a changed test used it.
+type Shared<'a> = (&'a Fixture, bool);
+
+fn shared<'a>(baseline: &'a Ran, changed: Option<&BTreeSet<String>>) -> Vec<Shared<'a>> {
+    let used = |fixture: &Fixture| changed.is_some_and(|tests| !tests.is_disjoint(&fixture.tests));
+    let fixtures = baseline.fixtures.iter();
+    fixtures.map(|fixture| (fixture, used(fixture))).collect()
+}
+
+const WHOLE: (u32, u32) = (0, u32::MAX);
+
+/// Those of `shared` that ran a line of `span` in the file at `path`.
+fn behind<'a>(shared: &[Shared<'a>], path: &Path, span: (u32, u32)) -> Vec<Shared<'a>> {
+    let ran = |fixture: &Fixture| {
+        fixture
+            .lines
+            .get(path)
+            .is_some_and(|lines| runs(lines, span))
+    };
+    let found = shared.iter().filter(|(fixture, _)| ran(fixture));
+    found.copied().collect()
 }
 
 /// The warning about `files`, each after its number of mutations or lines without a test, if there are any.
@@ -313,14 +334,17 @@ fn changed_first(places: &mut [Place<'_>]) {
     places.sort_by_key(|place| !place.changed);
 }
 
+fn runs(lines: &BTreeSet<u32>, span: (u32, u32)) -> bool {
+    lines.range(span.0..=span.1).next().is_some()
+}
+
 /// The tests in `executed` that ran a line of `span`, in node id order.
 fn covering<'a>(executed: &[(&'a String, &BTreeSet<u32>)], span: (u32, u32)) -> Vec<&'a String> {
-    let tests: BTreeSet<&String> = executed
+    executed
         .iter()
-        .filter(|(_, lines)| lines.range(span.0..=span.1).next().is_some())
+        .filter(|(_, lines)| runs(lines, span))
         .map(|(test, _)| *test)
-        .collect();
-    tests.into_iter().collect()
+        .collect()
 }
 
 /// The tests that changed: those of [`changed_here`] and those that call a function [`changed_calls`]
@@ -357,19 +381,17 @@ fn changed_tests(
             .collect();
         found.extend(changed_here(path, file, &here, &undecorated, apart));
         let calls = changed_calls(file, &functions, undecorated, apart);
-        let shared = baseline.fixtures.iter().flat_map(|fixture| {
-            let tests = fixture.tests.iter();
-            tests.map(|test| (test, &fixture.lines))
-        });
-        for (test, files) in baseline.lines.iter().chain(shared) {
-            let called = files.get(path).is_some_and(|lines| {
-                let runs = |body: (u32, u32)| lines.range(body.0..=body.1).next().is_some();
-                calls.iter().any(|function| runs(function.body))
-            });
-            if called {
-                found.insert(test.clone());
-            }
-        }
+        let called = |files: &BTreeMap<PathBuf, BTreeSet<u32>>| {
+            let lines = files.get(path);
+            lines.is_some_and(|lines| calls.iter().any(|function| runs(lines, function.body)))
+        };
+        let callers = baseline.lines.iter().filter(|(_, files)| called(files));
+        found.extend(callers.map(|(test, _)| test.clone()));
+        let fixtures = baseline
+            .fixtures
+            .iter()
+            .filter(|fixture| called(&fixture.lines));
+        found.extend(fixtures.flat_map(|fixture| fixture.tests.iter().cloned()));
     }
     found
 }

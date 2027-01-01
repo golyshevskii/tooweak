@@ -429,7 +429,11 @@ fn finding(path: &str, line: &[&Place<'_>], in_changed: bool) -> String {
     }
     let tests: BTreeSet<&str> = line
         .iter()
-        .flat_map(|place| place.tests.iter().map(|test| test.as_str()))
+        .flat_map(|place| {
+            let users = place.fixtures.iter().flat_map(|fixture| &fixture.tests);
+            place.tests.iter().copied().chain(users)
+        })
+        .map(String::as_str)
         .collect();
     let functions: BTreeSet<&str> = tests.iter().map(|test| function(test)).collect();
     // One of several tests would be a guess at which one is weak.

@@ -114,7 +114,7 @@ fn run(
     // The changed lines are judged first and only by new processes, the baseline included, so nothing a
     // fork says can take back what is printed.
     let edited = only || touched(&files, changes);
-    let (baseline, server) = first_run(&runner, &watched, forks && !edited, &mut report.tally)?;
+    let (mut baseline, server) = first_run(&runner, &watched, forks && !edited, &mut report.tally)?;
     let runner = Runner {
         known: &baseline.collected,
         interrupted: Arc::clone(interrupted),
@@ -126,6 +126,10 @@ fn run(
         Some(before) => still_pass(before, &baseline)?,
         None => baseline_tests(&baseline).map_err(|why| why.message(None))?,
     };
+    baseline.fixtures.retain_mut(|fixture| {
+        fixture.tests.retain(|test| passed.contains(test));
+        !fixture.tests.is_empty()
+    });
     let mut chosen = choose(&dir, &files, &baseline, &passed, changes, only)?;
     report.tally.warnings = std::mem::take(&mut chosen.warnings);
     let places = &chosen.places;
@@ -246,6 +250,7 @@ mod tests {
             source: "x = a or b\n".into(),
             mutation: mutate::mutations("x = a or b\n").expect("parses").remove(0),
             tests: names.iter().collect(),
+            fixtures: Vec::new(),
             changed: false,
         }
     }

@@ -170,8 +170,8 @@ impl TestInfo {
 pub(crate) struct Fixture {
     /// The lines it executed, which [`Ran::lines`] has for the test that ran it.
     pub(crate) lines: BTreeMap<PathBuf, BTreeSet<u32>>,
-    /// The tests that used it, in the order they ran.
-    pub(crate) tests: Vec<String>,
+    /// The tests that used it.
+    pub(crate) tests: BTreeSet<String>,
 }
 
 /// One process's `<pid>.json`.
