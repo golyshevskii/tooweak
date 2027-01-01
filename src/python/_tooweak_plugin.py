@@ -5,6 +5,7 @@ Every process that runs tests writes `<pid>.json` into `TOOWEAK_OUT` once pytest
 variables name files with one entry per line:
 
 - `TOOWEAK_FILES`: real paths; records the lines of them each test executed, its place and its time.
+- `TOOWEAK_KNOWN`: ids of the first run, for tests with new ones.
 - `TOOWEAK_SELECT`: node ids; runs only those, in that order.
 
 Under xdist the controller records outcomes and the workers lines, so nothing is counted twice. A
@@ -69,6 +70,33 @@ def _definition(item: pytest.Item, function: Callable[..., object]) -> dict[str,
     return {"path": path, "defined": defined, "span": span}
 
 
+def _renamed(known: list[str], collected: list[str]) -> dict[str, str]:
+    """
+    Return the id in `known` of each test that has another one now.
+
+    The new ids of a function stand for its gone ones in order, if there are as many.
+    """
+
+    def by_function(tests: list[str], others: list[str]) -> dict[str, list[str]]:
+        found: dict[str, list[str]] = {}
+        left = set(others)
+        for test in tests:
+            if test not in left:
+                # A directory may have a bracket in its name.
+                path, _, name = test.partition("::")
+                found.setdefault(f"{path}::{name.partition('[')[0]}", []).append(test)
+        return found
+
+    gone = by_function(known, collected)
+    new = by_function(collected, known)
+    return {
+        test: before
+        for function, tests in new.items()
+        if len(tests) == len(gone.get(function, ()))
+        for test, before in zip(tests, gone[function], strict=True)
+    }
+
+
 class Probe:
     """One pytest session's record, written once when the session ends."""
 
@@ -79,6 +107,9 @@ class Probe:
         files = _read_lines("TOOWEAK_FILES")
         self.files = None if files is None else set(files)
         self.select = _read_lines("TOOWEAK_SELECT")
+        self.first = _read_lines("TOOWEAK_KNOWN") or []
+        self.renamed: dict[str, str] = {}
+        self.collected: list[str] = []
         self.left_out = 0
         self.outcomes: dict[str, str] = {}
         self.durations: dict[str, float] = {}
@@ -149,9 +180,9 @@ class Probe:
         select = request["select"]
         if select is not None:
             order = {test: index for index, test in enumerate(select)}
-            session.items[:] = [item for item in session.items if item.nodeid in order]
+            session.items[:] = [item for item in session.items if self._id(item) in order]
             if request["ordered"]:
-                session.items.sort(key=lambda item: order[item.nodeid])
+                session.items.sort(key=lambda item: order[self._id(item)])
 
     def _monitor(self) -> None:
         self.tool = _tooweak_fork.watch_lines("tooweak", self._line)
@@ -177,8 +208,15 @@ class Probe:
         self._choose(config, items)
         return result
 
+    def _id(self, test: pytest.Item | pytest.TestReport) -> str:
+        return self.renamed.get(test.nodeid, test.nodeid)
+
     def _choose(self, config: pytest.Config, items: list[pytest.Item]) -> None:
+        collected = [item.nodeid for item in items]
+        if self.first:
+            self.renamed = _renamed(self.first, collected)
         if self.files is not None:
+            self.collected = collected
             for item in items:
                 function = getattr(item, "function", None)
                 if function is not None:
@@ -186,12 +224,12 @@ class Probe:
         if self.select is None:
             return
         listed = {test: index for index, test in enumerate(self.select)}
-        dropped = [item for item in items if item.nodeid not in listed]
+        dropped = [item for item in items if self._id(item) not in listed]
         if dropped:
             self.left_out = len(dropped)
             config.hook.pytest_deselected(items=dropped)
-        items[:] = [item for item in items if item.nodeid in listed]
-        items.sort(key=lambda item: listed[item.nodeid])
+        items[:] = [item for item in items if self._id(item) in listed]
+        items.sort(key=lambda item: listed[self._id(item)])
 
     @pytest.hookimpl(trylast=True)
     def pytest_runtest_logstart(self, nodeid: str) -> None:
@@ -212,14 +250,15 @@ class Probe:
             return
         if self.files is not None:
             self.durations[report.nodeid] = self.durations.get(report.nodeid, 0.0) + report.duration
-        before = self.outcomes.get(report.nodeid)
+        test = self._id(report)
+        before = self.outcomes.get(test)
         if report.failed or before == "failed":
-            self.outcomes[report.nodeid] = "failed"
+            self.outcomes[test] = "failed"
         elif report.when == "call":
             passed = report.passed and not hasattr(report, "wasxfail")
-            self.outcomes[report.nodeid] = "passed" if passed else "skipped"
+            self.outcomes[test] = "passed" if passed else "skipped"
         elif report.skipped:
-            self.outcomes[report.nodeid] = "skipped"
+            self.outcomes[test] = "skipped"
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_sessionfinish(self, session: pytest.Session) -> object:
@@ -245,6 +284,7 @@ class Probe:
                 test: {path: sorted(lines) for path, lines in files.items()} for test, files in self.lines.items()
             },
             "tests": self.tests,
+            "collected": self.collected,
             "testpaths": self.testpaths,
             "left_out": self.left_out,
             "compiled": self.swapped or _compiled(self.marks),

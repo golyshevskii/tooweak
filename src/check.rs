@@ -103,6 +103,7 @@ fn run(
         command: &config.pytest,
         dir: &dir,
         workspace: &workspace,
+        known: &[],
         interrupted: Arc::clone(interrupted),
     };
     let forks =
@@ -113,7 +114,14 @@ fn run(
     // The changed lines are judged first and only by new processes, the baseline included, so nothing a
     // fork says can take back what is printed.
     let edited = only || touched(&files, changes);
-    let (baseline, mut server) = first_run(&runner, &watched, forks && !edited, &mut report.tally)?;
+    let (baseline, server) = first_run(&runner, &watched, forks && !edited, &mut report.tally)?;
+    let runner = Runner {
+        known: &baseline.collected,
+        interrupted: Arc::clone(interrupted),
+        ..runner
+    };
+    // Rebound to live no longer than the second `runner`, which may replace it.
+    let mut server = server;
     let passed = match before {
         Some(before) => still_pass(before, &baseline)?,
         None => baseline_tests(&baseline).map_err(|why| why.message(None))?,

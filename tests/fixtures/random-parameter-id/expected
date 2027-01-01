@@ -1,0 +1,9 @@
+# The id of a parametrized test is new in every process: the test is the one that had its place among the
+# tests of the function in the first run, whether it passes, skips itself or alone runs the line.
+src/names.py:2 TWK004 missed
+src/names.py:2 TWK005 noticed
+src/names.py:6 TWK004 missed
+src/names.py:6 TWK005 noticed
+src/names.py:10 TWK006 unknown not-run
+src/names.py:14 TWK006 unknown not-run
+src/names.py:18 TWK006 missed

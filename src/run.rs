@@ -173,6 +173,8 @@ struct Record {
     errors: Vec<String>,
     lines: BTreeMap<String, BTreeMap<PathBuf, Vec<u32>>>,
     tests: BTreeMap<String, TestInfo>,
+    #[serde(default)]
+    collected: Vec<String>,
     testpaths: Vec<PathBuf>,
     #[serde(default)]
     left_out: usize,
@@ -196,6 +198,8 @@ pub(crate) struct Ran {
     pub(crate) errors: Vec<String>,
     pub(crate) lines: BTreeMap<String, BTreeMap<PathBuf, BTreeSet<u32>>>,
     pub(crate) tests: BTreeMap<String, TestInfo>,
+    /// The node ids in pytest's order, in the baseline.
+    pub(crate) collected: Vec<String>,
     pub(crate) testpaths: BTreeSet<PathBuf>,
     /// How many of the tests pytest collected [`Select`] left out.
     pub(crate) left_out: usize,
@@ -228,6 +232,8 @@ pub(crate) struct Runner<'a> {
     pub(crate) command: &'a [String],
     pub(crate) dir: &'a Path,
     pub(crate) workspace: &'a Workspace,
+    /// What the baseline collected, empty before it: a parameter id may be new in every process.
+    pub(crate) known: &'a [String],
     pub(crate) interrupted: Arc<AtomicBool>,
 }
 
@@ -274,6 +280,11 @@ impl Runner<'_> {
             )
             .env("PYTEST_ADDOPTS", addopts(&dirs.cache))
             .env("TOOWEAK_OUT", &dirs.out);
+        if !self.known.is_empty() {
+            let list = self.workspace.dir.join("known");
+            fs::write(&list, lines(self.known.iter())).map_err(failed)?;
+            command.env("TOOWEAK_KNOWN", list);
+        }
         match mode {
             Mode::Map { files } => {
                 let list = self.workspace.dir.join("files");
@@ -439,6 +450,10 @@ fn collect(out: &Path) -> io::Result<Ran> {
             }
         }
         ran.tests.extend(record.tests);
+        // Every worker of xdist collects the same tests.
+        if ran.collected.is_empty() {
+            ran.collected = record.collected;
+        }
         ran.testpaths.extend(record.testpaths);
     }
     Ok(ran)
@@ -492,6 +507,7 @@ mod tests {
                 command: &command,
                 dir: dir.path(),
                 workspace: &workspace,
+                known: &[],
                 interrupted: Arc::new(AtomicBool::new(false)),
             };
             let ran = runner.run(&mutant(), None).expect("the run ends");
@@ -509,6 +525,7 @@ mod tests {
             command: &command,
             dir: dir.path(),
             workspace: &workspace,
+            known: &[],
             interrupted: Arc::new(AtomicBool::new(false)),
         };
         let ran = runner
@@ -530,6 +547,7 @@ mod tests {
             command: &command,
             dir: dir.path(),
             workspace: &workspace,
+            known: &[],
             interrupted: Arc::clone(&interrupted),
         };
         let flag = Arc::clone(&interrupted);
@@ -554,6 +572,7 @@ mod tests {
             command: &command,
             dir: dir.path(),
             workspace: &workspace,
+            known: &[],
             interrupted: Arc::new(AtomicBool::new(true)),
         };
         assert!(matches!(
@@ -574,6 +593,7 @@ mod tests {
             command: &command,
             dir: dir.path(),
             workspace: &workspace,
+            known: &[],
             interrupted: Arc::new(AtomicBool::new(false)),
         };
         let select = ["t::a".to_owned()];
