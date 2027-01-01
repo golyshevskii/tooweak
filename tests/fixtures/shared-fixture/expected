@@ -1,0 +1,4 @@
+# The test that sets the shared fixture up skips itself: the code behind the fixture still has a test, the
+# next one that uses it.
+src/prices.py:2 TWK005 noticed
+src/prices.py:2 TWK006 missed

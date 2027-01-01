@@ -122,7 +122,7 @@ pub(super) fn choose<'a>(
     diff_only: bool,
 ) -> Result<Chosen<'a>, String> {
     let tests_changed = changes.map(|changes| changed_tests(dir, baseline, changes));
-    let coverage = coverage(baseline, passed);
+    let coverage = coverage(baseline, passed, tests_changed.as_ref());
     let mut found: Vec<Place<'_>> = Vec::new();
     let (mut unchecked, mut warnings, mut skipped) = (Vec::new(), Vec::new(), 0);
     let code_files: Vec<&PathBuf> = files
@@ -204,11 +204,28 @@ pub(super) fn choose<'a>(
     })
 }
 
-fn coverage<'a>(baseline: &'a Ran, passed: &BTreeSet<String>) -> Coverage<'a> {
+/// The code behind a shared fixture also belongs to one test that used it, a `changed` one if any: the
+/// test that ran it may have been skipped, or not have changed.
+fn coverage<'a>(
+    baseline: &'a Ran,
+    passed: &BTreeSet<String>,
+    changed: Option<&BTreeSet<String>>,
+) -> Coverage<'a> {
     let mut found: Coverage<'a> = BTreeMap::new();
     for (test, files) in &baseline.lines {
         if passed.contains(test) {
             for (path, lines) in files {
+                found.entry(path).or_default().push((test, lines));
+            }
+        }
+    }
+    for fixture in &baseline.fixtures {
+        let mut users = fixture.tests.iter().filter(|test| passed.contains(*test));
+        let edited = users
+            .clone()
+            .find(|test| changed.is_some_and(|changed| changed.contains(*test)));
+        if let Some(test) = edited.or_else(|| users.next()) {
+            for (path, lines) in &fixture.lines {
                 found.entry(path).or_default().push((test, lines));
             }
         }
@@ -298,11 +315,12 @@ fn changed_first(places: &mut [Place<'_>]) {
 
 /// The tests in `executed` that ran a line of `span`, in node id order.
 fn covering<'a>(executed: &[(&'a String, &BTreeSet<u32>)], span: (u32, u32)) -> Vec<&'a String> {
-    executed
+    let tests: BTreeSet<&String> = executed
         .iter()
         .filter(|(_, lines)| lines.range(span.0..=span.1).next().is_some())
         .map(|(test, _)| *test)
-        .collect()
+        .collect();
+    tests.into_iter().collect()
 }
 
 /// The tests that changed: those of [`changed_here`] and those that call a function [`changed_calls`]
@@ -339,7 +357,11 @@ fn changed_tests(
             .collect();
         found.extend(changed_here(path, file, &here, &undecorated, apart));
         let calls = changed_calls(file, &functions, undecorated, apart);
-        for (test, files) in &baseline.lines {
+        let shared = baseline.fixtures.iter().flat_map(|fixture| {
+            let tests = fixture.tests.iter();
+            tests.map(|test| (test, &fixture.lines))
+        });
+        for (test, files) in baseline.lines.iter().chain(shared) {
             let called = files.get(path).is_some_and(|lines| {
                 let runs = |body: (u32, u32)| lines.range(body.0..=body.1).next().is_some();
                 calls.iter().any(|function| runs(function.body))

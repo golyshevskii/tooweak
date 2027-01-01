@@ -165,6 +165,15 @@ impl TestInfo {
     }
 }
 
+/// One setup of a fixture that tests share, such as one with `scope="module"` or `setUpClass`.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Fixture {
+    /// The lines it executed, which [`Ran::lines`] has for the test that ran it.
+    pub(crate) lines: BTreeMap<PathBuf, BTreeSet<u32>>,
+    /// The tests that used it, in the order they ran.
+    pub(crate) tests: Vec<String>,
+}
+
 /// One process's `<pid>.json`.
 #[derive(Debug, Default, Deserialize)]
 struct Record {
@@ -172,6 +181,8 @@ struct Record {
     durations: BTreeMap<String, f64>,
     errors: Vec<String>,
     lines: BTreeMap<String, BTreeMap<PathBuf, Vec<u32>>>,
+    #[serde(default)]
+    fixtures: Vec<Fixture>,
     tests: BTreeMap<String, TestInfo>,
     #[serde(default)]
     collected: Vec<String>,
@@ -197,6 +208,7 @@ pub(crate) struct Ran {
     /// Node ids pytest failed to collect.
     pub(crate) errors: Vec<String>,
     pub(crate) lines: BTreeMap<String, BTreeMap<PathBuf, BTreeSet<u32>>>,
+    pub(crate) fixtures: Vec<Fixture>,
     pub(crate) tests: BTreeMap<String, TestInfo>,
     /// The node ids in pytest's order, in the baseline.
     pub(crate) collected: Vec<String>,
@@ -449,6 +461,7 @@ fn collect(out: &Path) -> io::Result<Ran> {
                 merged.entry(path).or_default().extend(lines);
             }
         }
+        ran.fixtures.extend(record.fixtures);
         ran.tests.extend(record.tests);
         // Every worker of xdist collects the same tests.
         if ran.collected.is_empty() {
