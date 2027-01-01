@@ -291,6 +291,7 @@ stream.recv(1)
                 command: &command,
                 dir: dir.path(),
                 workspace: &workspace,
+                known: &[],
                 interrupted: Arc::new(AtomicBool::new(false)),
             };
             let (ran, server) = runner

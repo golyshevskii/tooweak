@@ -173,6 +173,8 @@ struct Record {
     errors: Vec<String>,
     lines: BTreeMap<String, BTreeMap<PathBuf, Vec<u32>>>,
     tests: BTreeMap<String, TestInfo>,
+    #[serde(default)]
+    collected: Vec<String>,
     testpaths: Vec<PathBuf>,
     #[serde(default)]
     left_out: usize,
@@ -196,6 +198,8 @@ pub(crate) struct Ran {
     pub(crate) errors: Vec<String>,
     pub(crate) lines: BTreeMap<String, BTreeMap<PathBuf, BTreeSet<u32>>>,
     pub(crate) tests: BTreeMap<String, TestInfo>,
+    /// The node ids in pytest's order, in the baseline.
+    pub(crate) collected: Vec<String>,
     pub(crate) testpaths: BTreeSet<PathBuf>,
     /// How many of the tests pytest collected [`Select`] left out.
     pub(crate) left_out: usize,
@@ -218,57 +222,18 @@ impl Ran {
         matches!(self.ended, Some(Ended::Exited(Some(0 | 1))))
     }
 
-    /// Whether each of `tests` passed: one whose id is gone, under a new id.
-    pub(crate) fn passed<'a>(&self, tests: impl Iterator<Item = &'a String> + Clone) -> bool {
-        // A test that kept its id and was skipped is not replaced by another one of its function.
-        let skipped = |test| {
-            self.outcomes
-                .get(test)
-                .is_some_and(|ended| *ended != Outcome::Passed)
-        };
-        self.completed() && !tests.clone().any(skipped) && self.lost(tests).is_empty()
+    pub(crate) fn passed(&self, tests: &[String]) -> bool {
+        let passes = |test| self.outcomes.get(test) == Some(&Outcome::Passed);
+        self.completed() && tests.iter().all(passes)
     }
-
-    /// The tests by which fewer of a function passed than `tests` has of it. Parameters are only counted, as
-    /// an id may hold a value that is new in every run.
-    pub(crate) fn lost<'a>(&self, tests: impl Iterator<Item = &'a String>) -> Vec<&'a str> {
-        let passes = |test: &str| self.outcomes.get(test) == Some(&Outcome::Passed);
-        let (same, others): (Vec<&str>, Vec<&str>) =
-            tests.map(String::as_str).partition(|test| passes(test));
-        if others.is_empty() {
-            return others;
-        }
-        let mut left: BTreeMap<&str, usize> = BTreeMap::new();
-        for test in self.outcomes.keys().filter(|test| passes(test)) {
-            *left.entry(function(test)).or_default() += 1;
-        }
-        let mut is_lost = |test: &&str| match left.get_mut(function(test)) {
-            Some(count) if *count > 0 => {
-                *count -= 1;
-                false
-            }
-            _ => true,
-        };
-        same.into_iter()
-            .chain(others)
-            .filter(|test| is_lost(test))
-            .collect()
-    }
-}
-
-/// The node id of the function of `test`, without its parameters.
-pub(crate) fn function(test: &str) -> &str {
-    // A directory may have a bracket in its name.
-    let name = test.find("::").unwrap_or(0);
-    test[name..]
-        .find('[')
-        .map_or(test, |bracket| &test[..name + bracket])
 }
 
 pub(crate) struct Runner<'a> {
     pub(crate) command: &'a [String],
     pub(crate) dir: &'a Path,
     pub(crate) workspace: &'a Workspace,
+    /// What the baseline collected, empty before it: a parameter id may be new in every process.
+    pub(crate) known: &'a [String],
     pub(crate) interrupted: Arc<AtomicBool>,
 }
 
@@ -315,6 +280,11 @@ impl Runner<'_> {
             )
             .env("PYTEST_ADDOPTS", addopts(&dirs.cache))
             .env("TOOWEAK_OUT", &dirs.out);
+        if !self.known.is_empty() {
+            let list = self.workspace.dir.join("known");
+            fs::write(&list, lines(self.known.iter())).map_err(failed)?;
+            command.env("TOOWEAK_KNOWN", list);
+        }
         match mode {
             Mode::Map { files } => {
                 let list = self.workspace.dir.join("files");
@@ -480,6 +450,10 @@ fn collect(out: &Path) -> io::Result<Ran> {
             }
         }
         ran.tests.extend(record.tests);
+        // Every worker of xdist collects the same tests.
+        if ran.collected.is_empty() {
+            ran.collected = record.collected;
+        }
         ran.testpaths.extend(record.testpaths);
     }
     Ok(ran)
@@ -533,6 +507,7 @@ mod tests {
                 command: &command,
                 dir: dir.path(),
                 workspace: &workspace,
+                known: &[],
                 interrupted: Arc::new(AtomicBool::new(false)),
             };
             let ran = runner.run(&mutant(), None).expect("the run ends");
@@ -550,6 +525,7 @@ mod tests {
             command: &command,
             dir: dir.path(),
             workspace: &workspace,
+            known: &[],
             interrupted: Arc::new(AtomicBool::new(false)),
         };
         let ran = runner
@@ -571,6 +547,7 @@ mod tests {
             command: &command,
             dir: dir.path(),
             workspace: &workspace,
+            known: &[],
             interrupted: Arc::clone(&interrupted),
         };
         let flag = Arc::clone(&interrupted);
@@ -595,6 +572,7 @@ mod tests {
             command: &command,
             dir: dir.path(),
             workspace: &workspace,
+            known: &[],
             interrupted: Arc::new(AtomicBool::new(true)),
         };
         assert!(matches!(
@@ -615,6 +593,7 @@ mod tests {
             command: &command,
             dir: dir.path(),
             workspace: &workspace,
+            known: &[],
             interrupted: Arc::new(AtomicBool::new(false)),
         };
         let select = ["t::a".to_owned()];

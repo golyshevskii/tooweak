@@ -45,7 +45,7 @@ a run and the order follows measured times, so two runs may name different tests
 | `unknown timeout` | The run took longer than its limit |
 | `unknown collect` | pytest could not collect a test file or load a `conftest.py`, and the mutation was not compiled or the control run failed the same way |
 | `unknown unfinished` | pytest did not finish its session |
-| `unknown not-run` | An expected test did not pass or did not run; one whose id is gone counts if another parameter of its function passed instead |
+| `unknown not-run` | An expected test did not pass or did not run |
 | `unknown not-compiled` | No test process compiled the mutated file |
 
 A file already at the path is removed when the check starts, `<file>.tests` too, and the new one appears only when the

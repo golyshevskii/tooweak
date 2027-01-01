@@ -178,7 +178,7 @@ fn ask_forks(
     let Some(control) = server.control(&failed, shared.timeout)? else {
         return Ok(Err(fork::BROKEN));
     };
-    if !control.passed(failed.iter()) {
+    if !control.passed(&failed) {
         return Ok(Err("the tests fail in the last fork"));
     }
     if let Some(one) = answers.values_mut().next() {

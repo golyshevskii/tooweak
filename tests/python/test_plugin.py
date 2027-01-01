@@ -199,18 +199,30 @@ def test_selection_runs_the_tests_in_the_listed_order(pytester: pytest.Pytester,
     probed.result.stdout.fnmatch_lines(["*test_three.py::test_c PASSED*", "*test_three.py::test_a PASSED*"])
 
 
-def test_selection_takes_the_whole_function_for_an_id_that_is_gone(
+def test_a_new_parameter_id_is_recorded_as_the_one_it_replaced(
     pytester: pytest.Pytester, probe: Callable[..., Probed]
 ) -> None:
     pytester.mkdir("unit[1]").joinpath("test_key.py").write_text(
-        "import pytest\n\nboth = pytest.mark.parametrize('key', ['a', 'b'])\n\n\n"
-        "@both\ndef test_one(key): pass\n\n\n@both\ndef test_two(key): pass\n\n\ndef test_three(): pass\n"
+        "import pytest\n\n"
+        "@pytest.mark.parametrize('key', ['new 1', 'kept', 'new 2'])\n"
+        "def test_one(key):\n    if key == 'new 2': pytest.skip()\n\n"
+        "@pytest.mark.parametrize('key', ['new 1', 'new 2'])\ndef test_fewer_before(key): pass\n\n"
+        "def test_two(): pass\n"
     )
-    names = ["test_three", "test_two[gone]", "test_one[b]", "test_two[gone too]"]
-    probed = probe(select=[f"unit[1]/test_key.py::{name}" for name in names])
-    ran = [test.rpartition("::")[2] for test in probed.outcomes]
-    assert ran == ["test_three", "test_two[a]", "test_two[b]", "test_one[b]"]
-    assert probed.records[0]["left_out"] == 1
+    names = ["test_one[old 1]", "test_one[old 2]", "test_one[kept]", "test_fewer_before[old]", "test_two"]
+    known = [f"unit[1]/test_key.py::{name}" for name in names]
+    outcomes = {test.rpartition("::")[2]: outcome for test, outcome in probe(known=known).outcomes.items()}
+    assert outcomes == {
+        "test_one[old 1]": "passed",
+        "test_one[kept]": "passed",
+        "test_one[old 2]": "skipped",
+        "test_fewer_before[new 1]": "passed",
+        "test_fewer_before[new 2]": "passed",
+        "test_two": "passed",
+    }
+    probed = probe(known=known, select=[known[4], known[1], known[0]])
+    assert [test.rpartition("::")[2] for test in probed.outcomes] == ["test_two", "test_one[old 2]", "test_one[old 1]"]
+    assert probed.records[0]["left_out"] == 3
 
 
 def test_selection_keeps_a_test_whose_id_holds_a_line_separator(
