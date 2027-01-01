@@ -2,7 +2,7 @@
 
 Thirty public Python projects, one approved pull request each, pinned with every test dependency.
 A build of `tooweak` runs `tooweak check --diff <base>` on them and is compared mutation by
-mutation with the baseline of `0.10.0` and with the last accepted build, when there is one. For work
+mutation with the baseline of `0.10.3` and with the last accepted build, when there is one. For work
 on tooweak itself; nothing here ships in the wheel.
 
 ## Records
@@ -75,25 +75,31 @@ address or the host is open; `CORPUS_PROBES="host:port ..."` adds targets of you
 - **Useful findings**: the share weighted by rule and the number of unlabeled findings, both in the
   report of every run.
 
-## State of 0.10.0
+## State of 0.10.3
 
 | Measure | Result |
 |---|---|
-| Useful findings of the first run | 62.9%, 190 of 302, all labeled |
-| The same on the first twenty records | 52.5%, 94 of 179 |
-| The same on the ten held out | 78.0%, 96 of 123; 61.2%, 41 of 67, without prettytable |
-| Findings in the changed lines themselves | 6 of 302; the others are in code that new or changed tests run |
-| Without a reliable answer in the first run | 136 of 3781 mutations, 103 of them in pluggy and pytest-bdd |
-| Stability, four full runs | 8 of 3783 verdicts differ, none in the ten: 5 by a timeout, and 3 in pytest-bdd were noticed in one run and missed in three |
-| Seconds summed over the records, the same runs | 2690 to 2783, a spread of 3.5% |
-| False findings in the ten | 0 of 123 |
+| Useful findings of the first run | 61.8%, 196 of 317, all labeled |
+| The same on the first twenty records | 51.3%, 99 of 193 |
+| The same on the ten held out | 78.2%, 97 of 124; 61.8%, 42 of 68, without prettytable |
+| Findings in the changed lines themselves | 6 of 317; the others are in code that new or changed tests run |
+| Without a reliable answer in the first run | 139 of 4073 mutations, 103 of them in pluggy and pytest-bdd |
+| Stability, four full runs | 5 of 4075 verdicts differ: 4 by a timeout, and 1 in django-rest-framework was missed in one run and noticed in three |
+| Seconds summed over the records, the same runs | 3129 to 3155, a spread of 0.8% |
+| False findings in the ten | 0 of 124 |
 
 The share of the ten is high because of one project: in prettytable 55 of 56 findings are useful, 25 of them in one
 constructor. Five of the ten have no findings. The three pull requests that change no tests have 12 mutations in all,
 every one noticed.
 
-Each of the 123 changes was also made in the file itself, and the whole suite passed twice with it. 88 of the mutations
-reported as noticed were made the same way, and plain pytest failed with every one.
+Each of the 124 changes, and of the 14 new ones in attrs, was also made in the file itself, and the whole suite passed
+twice with it. 88 of the mutations reported as noticed were made the same way, and plain pytest failed with every one.
+
+In django-rest-framework `missed` is the right answer for `relations.py:107:13`: `test_no_settings` also fails without a
+mutation if it runs after a test of its class that replaces the settings and does not restore them.
+
+attrs has 318 mutations instead of 26 and takes 357 s instead of 47 s: since `0.10.3` `--diff` also checks the code
+behind a shared fixture for every test that uses it.
 
 ## Baseline and accepted build
 
@@ -103,7 +109,7 @@ them. Take the runs themselves once on each machine, after moving the runs of an
 shows only the seconds when they came out as committed:
 
 ```console
-$ uv run --no-project python corpus/build.py v0.10.0
+$ uv run --no-project python corpus/build.py v0.10.3
 $ uv run --no-project python corpus/run.py corpus/out/tooweak-<commit> full --no-repeat --out corpus/baseline/1
 $ uv run --no-project python corpus/run.py corpus/out/tooweak-<commit> full --no-repeat --out corpus/baseline/2
 $ uv run --no-project python corpus/report.py baseline
