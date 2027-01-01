@@ -24,7 +24,7 @@ other code that new or changed tests run. Uncommitted and untracked files count.
 it stops after the first part (a changed test adds mutations to it too); exit code and counts omit the rest.
 - An edit inside a test changes that test; elsewhere in a test file, every test in it.
 - An edit inside a function of a helper in a test directory changes the tests that run it; elsewhere
-  in the helper, every test that runs any of its functions.
+  in the helper, every test that runs any of its functions. All tests that use a shared fixture run its setup.
 - Edits to `conftest.py` and doctests, and what a deleted test used to run, are not tracked.
 - A shallow clone lacks the merge base: set `fetch-depth: 0` for `actions/checkout`.
 

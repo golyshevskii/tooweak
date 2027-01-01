@@ -25,10 +25,14 @@ class Probed:
     records: list[dict[str, Any]]
     lines: dict[str, dict[str, set[int]]] = field(default_factory=dict)
     outcomes: dict[str, str] = field(default_factory=dict)
+    fixtures: list[tuple[dict[str, set[int]], list[str]]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         for record in self.records:
             self.outcomes.update(record["outcomes"])
+            for fixture in record.get("fixtures", ()):
+                lines = {Path(path).name: set(lines) for path, lines in fixture["lines"].items()}
+                self.fixtures.append((lines, fixture["tests"]))
             for test, files in record["lines"].items():
                 merged = self.lines.setdefault(test, {})
                 for path, lines in files.items():

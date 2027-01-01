@@ -1,0 +1,5 @@
+# The test that sets the shared fixture up skips itself: the code behind the fixture still has the other
+# tests that use it, but only if none ran that code itself, as one of them may skip itself too.
+src/prices.py:2 TWK005 noticed
+src/prices.py:2 TWK006 missed
+src/prices.py:6 TWK006 noticed

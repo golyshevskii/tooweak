@@ -1217,6 +1217,109 @@ fn only_fee() -> (usize, Vec<String>) {
     (2, vec!["src/lib.py:2: TWK006".into()])
 }
 
+// pytest sets a shared fixture up once, in the first test that needs it.
+#[test]
+fn diff_checks_the_code_behind_a_shared_fixture_wherever_the_new_test_stands() {
+    let name = "tests/test_lib.py";
+    let head = "import unittest\n\nimport pytest\nfrom lib import fee, tax\n\n\n";
+    let scoped = |scope: &str| {
+        format!("@pytest.fixture(scope=\"{scope}\")\ndef got():\n    return fee(2)\n")
+    };
+    let old = "\n\ndef test_type(got):\n    assert isinstance(got, int)\n";
+    let new = "\n\ndef test_positive(got):\n    assert got > 0\n";
+    let skips = "\n\ndef test_type(got):\n    pytest.skip(\"later\")\n";
+    let asks = "\n\ndef test_positive(request):\n    assert request.getfixturevalue(\"got\") > 0\n";
+    let module = "GOT = []\n\n\ndef setup_module():\n    GOT.append(fee(2))\n";
+    let class = "class TestFee(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n        \
+                 cls.got = fee(2)\n";
+    let over = |scope: &str| {
+        let scope = format!("@pytest.fixture(scope=\"{scope}\")\ndef got(got):\n    return got\n");
+        format!("{scope}\n\ndef test_type(got):\n    assert isinstance(got, int)\n")
+    };
+    let asked = |scope: &str| {
+        over(scope)
+            .replace("def got(got)", "def got(request)")
+            .replace("return got", "return request.getfixturevalue(\"got\")")
+    };
+    let conftest = format!(
+        "import pytest\nfrom lib import fee\n\n\n{}",
+        scoped("session")
+    );
+    for (shared, old, new) in [
+        (&*scoped("module"), old, new),
+        (&scoped("session"), old, new),
+        (&scoped("module"), skips, new),
+        (&scoped("module"), old, asks),
+        ("", &over("module"), new),
+        ("", &over("function"), new),
+        ("", &asked("module"), new),
+        ("", &asked("function"), new),
+        (
+            module,
+            "\n\ndef test_type():\n    assert isinstance(GOT[0], int)\n",
+            "\n\ndef test_positive():\n    assert GOT[0] > 0\n",
+        ),
+        (
+            class,
+            "\n    def test_a_type(self):\n        assert isinstance(self.got, int)\n",
+            "\n    def test_positive(self):\n        assert self.got > 0\n",
+        ),
+    ] {
+        let tests = format!("{head}{shared}{old}");
+        let files = [("tests/conftest.py", &*conftest), (name, &tests)];
+        for both in [format!("{old}{new}"), format!("{new}{old}")] {
+            assert_eq!(
+                diffed(&files, &[(name, old, &both)]),
+                only_fee(),
+                "{shared}{both}"
+            );
+        }
+        let other = format!("{old}\n\ndef test_tax():\n    assert tax(2) == 4\n");
+        let (count, _) = diffed(&files, &[(name, old, &other)]);
+        let autouse = if shared == module { 2 } else { 0 };
+        assert_eq!(count, 2 + autouse, "{shared}{other}");
+    }
+}
+
+#[test]
+fn a_finding_behind_a_shared_fixture_names_no_test_if_several_use_it() {
+    let head = "import pytest\nfrom lib import fee\n\n\n\
+                @pytest.fixture(scope=\"module\")\ndef got():\n    return fee(2)\n";
+    let old = "\n\n@pytest.mark.parametrize(\"n\", [1, 2])\ndef test_type(got, n):\n    \
+               assert isinstance(got, int)\n";
+    let skips = old.replace("    assert", "    pytest.skip(\"later\")\n    assert");
+    let new = "\n\ndef test_positive(got):\n    assert got > 0\n";
+    for (old, new, named) in [
+        (old, new, None),
+        ("", new, Some("test_positive")),
+        ("", old, Some("test_type")),
+        (&*skips, new, Some("test_positive")),
+    ] {
+        let name = "tests/test_lib.py";
+        let project = library(&[(name, &format!("{head}{old}"))]);
+        let dir = project.path();
+        write(dir, name, &format!("{head}{old}{new}"));
+        for args in [&["check"][..], &["check", "--diff", "main"]] {
+            let out = tooweak(dir, args);
+            let printed = text(&out.stdout);
+            let line = printed.lines().find(|line| line.starts_with("  run by "));
+            let wanted = named.map(|test| format!("  run by {name}::{test}"));
+            assert_eq!(line, wanted.as_deref(), "{args:?} {old}{new}{printed}");
+        }
+    }
+}
+
+#[test]
+fn diff_counts_every_test_that_uses_a_shared_fixture_of_a_changed_helper() {
+    let helpers = "from lib import fee\n\n\ndef made():\n    return fee(2)\n";
+    let tests = "import pytest\nfrom helpers import made\nfrom lib import tax\n\n\n\
+                 @pytest.fixture(scope=\"module\")\ndef got():\n    return made()\n\n\n\
+                 def test_fee(got):\n    assert got == 3\n\n\ndef test_tax(got):\n    assert tax(got) == 5\n";
+    let files = [("tests/helpers.py", helpers), ("tests/test_lib.py", tests)];
+    let edits = [("tests/helpers.py", "return fee(2)", "return fee(x=2)")];
+    assert_eq!(diffed(&files, &edits).0, 4);
+}
+
 #[test]
 fn diff_counts_a_helper_that_shares_its_file_with_an_inherited_test() {
     let helpers = "from lib import tax\n\n\ndef same(got):\n    assert got == 3\n\n\n\

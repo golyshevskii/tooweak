@@ -4,7 +4,7 @@ pytest plugin that tooweak loads through `PYTEST_PLUGINS`.
 Every process that runs tests writes `<pid>.json` into `TOOWEAK_OUT` once pytest unconfigures. These
 variables name files with one entry per line:
 
-- `TOOWEAK_FILES`: real paths; records the lines of them each test executed, its place and its time.
+- `TOOWEAK_FILES`: real paths; records the lines of them each test and shared fixture executed.
 - `TOOWEAK_KNOWN`: ids of the first run, for tests with new ones.
 - `TOOWEAK_SELECT`: node ids; runs only those, in that order.
 
@@ -25,7 +25,7 @@ import json
 import os
 import sys
 import types
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import _tooweak_fork
 import pytest
@@ -97,6 +97,13 @@ def _renamed(known: list[str], collected: list[str]) -> dict[str, str]:
     }
 
 
+class Setup(NamedTuple):
+    """One setup of a fixture that tests share."""
+
+    lines: dict[str, set[int]]
+    tests: list[str]
+
+
 class Probe:
     """One pytest session's record, written once when the session ends."""
 
@@ -116,6 +123,9 @@ class Probe:
         self.errors: list[str] = []
         self.lines: dict[str, dict[str, set[int]]] = {}
         self.tests: dict[str, dict[str, object]] = {}
+        self.setups: list[Setup] = []
+        # The last setup of each fixture and those of the fixtures it overrides.
+        self.behind: dict[object, list[Setup]] = {}
         self.testpaths: list[str] = []
         self.current: dict[str, set[int]] | None = None
         self.known: dict[str, str] = {path: path for path in self.files or ()}
@@ -241,6 +251,37 @@ class Probe:
     def pytest_runtest_logfinish(self) -> None:
         self.current = None
 
+    @pytest.hookimpl(wrapper=True, tryfirst=True)
+    def pytest_fixture_setup(self, fixturedef: pytest.FixtureDef[object], request: pytest.FixtureRequest) -> object:
+        test = self.current
+        if test is None:
+            return (yield)
+        own = []
+        if request.scope != "function":
+            own.append(Setup({}, []))
+            self.setups += own
+            self.current = own[0].lines
+            # Each line is reported once until then.
+            if test:
+                sys.monitoring.restart_events()
+        try:
+            return (yield)
+        finally:
+            self.current = test
+            for setup in own:
+                for path, lines in setup.lines.items():
+                    test.setdefault(path, set()).update(lines)
+            # Only now is the fixture it overrides active, if it asked for that by name.
+            self.behind[fixturedef] = own + self.behind.get(_active(request).get(fixturedef.argname), [])
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtest_teardown(self, item: pytest.Item) -> None:
+        # The test may have asked for a fixture in its body.
+        if self.current is not None:
+            for fixturedef in _active(getattr(item, "_request", None)).values():
+                for setup in self.behind.get(fixturedef, ()):
+                    setup.tests.append(item.nodeid)
+
     def pytest_collectreport(self, report: pytest.CollectReport) -> None:
         if report.failed and not self.worker:
             self.errors.append(report.nodeid)
@@ -283,6 +324,11 @@ class Probe:
             "lines": {
                 test: {path: sorted(lines) for path, lines in files.items()} for test, files in self.lines.items()
             },
+            "fixtures": [
+                {"lines": {path: sorted(lines) for path, lines in setup.lines.items()}, "tests": setup.tests}
+                for setup in self.setups
+                if setup.lines
+            ],
             "tests": self.tests,
             "collected": self.collected,
             "testpaths": self.testpaths,
@@ -290,6 +336,11 @@ class Probe:
             "compiled": self.swapped or _compiled(self.marks),
             "refused": self.refused,
         }
+
+
+def _active(request: object) -> dict[str, object]:
+    """Return the fixtures the test of `request` has used so far, by name."""
+    return getattr(request, "_fixture_defs", {})
 
 
 def _compiled(marks: str | None) -> bool:

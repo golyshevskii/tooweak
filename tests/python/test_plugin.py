@@ -48,6 +48,84 @@ def test_a_function_whose_body_shares_its_first_line_is_executed(
     assert probe(files=["calc.py"]).lines["test_calc.py::test_one"] == {"calc.py": {7}}
 
 
+def test_the_lines_of_a_shared_fixture_are_kept_with_each_test_that_uses_it(
+    pytester: pytest.Pytester, probe: Callable[..., Probed]
+) -> None:
+    pytester.makepyfile(
+        calc=CALC,
+        test_calc="""
+        import pytest
+
+        from calc import one, sign
+
+
+        @pytest.fixture(scope="module", params=[5, -5])
+        def got(request):
+            return sign(request.param)
+
+
+        @pytest.fixture
+        def own():
+            return one()
+
+
+        def test_first(got):
+            sign(1)
+
+
+        def test_second(own, got):
+            pass
+
+
+        def test_nothing():
+            pass
+        """,
+    )
+    probed = probe(files=["calc.py"])
+    probed.result.assert_outcomes(passed=5)
+    assert probed.lines["test_calc.py::test_first[5]"] == {"calc.py": {2, 3}}
+    assert probed.lines["test_calc.py::test_second[5]"] == {"calc.py": {7}}
+    assert probed.fixtures == [
+        ({"calc.py": {2, 3}}, ["test_calc.py::test_first[5]", "test_calc.py::test_second[5]"]),
+        ({"calc.py": {2, 4}}, ["test_calc.py::test_first[-5]", "test_calc.py::test_second[-5]"]),
+    ]
+
+
+def test_a_shared_fixture_has_the_lines_its_first_test_already_ran(
+    pytester: pytest.Pytester, probe: Callable[..., Probed]
+) -> None:
+    pytester.makepyfile(
+        calc=CALC,
+        test_calc="""
+        import pytest
+
+        from calc import one, sign
+
+
+        @pytest.fixture(scope="module")
+        def inner():
+            return sign(5)
+
+
+        @pytest.fixture(scope="module")
+        def outer(request):
+            return one() + request.getfixturevalue("inner")
+
+
+        def test_first(request):
+            sign(5)
+            request.getfixturevalue("outer")
+
+
+        def test_second(outer):
+            pass
+        """,
+    )
+    both = ["test_calc.py::test_first", "test_calc.py::test_second"]
+    fixtures = probe(files=["calc.py"]).fixtures
+    assert ({"calc.py": {2, 3, 7}}, both) in fixtures
+
+
 def test_code_run_by_collection_and_hooks_belongs_to_no_test(
     pytester: pytest.Pytester, probe: Callable[..., Probed]
 ) -> None:
